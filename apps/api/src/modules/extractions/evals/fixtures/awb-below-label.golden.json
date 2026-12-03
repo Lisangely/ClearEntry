@@ -1,0 +1,13 @@
+{
+  "id": "awb-below-label",
+  "documentType": "air_waybill",
+  "notes": "Sanitized fixture — values placed on the line below labels (boxed AWB style).",
+  "fields": {
+    "documentNumber": "HAWB-778812",
+    "shipper": "PACIFIC PARTS CO",
+    "consignee": "EAST COAST IMPORTS LLC",
+    "portOfLoading": "HKG",
+    "portOfDischarge": "JFK",
+    "flightNumber": "CX841"
+  }
+}

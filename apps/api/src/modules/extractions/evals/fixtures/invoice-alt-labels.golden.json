@@ -1,0 +1,16 @@
+{
+  "id": "invoice-alt-labels",
+  "documentType": "commercial_invoice",
+  "notes": "Sanitized fixture — alternate invoice labels (Inv #, Issue Date, Seller, Importer, Curr Code, Made In).",
+  "fields": {
+    "invoiceNumber": "CE-10442",
+    "invoiceDate": "03/14/2026",
+    "supplier": "ACME EXPORTS LTD",
+    "consignee": "CLEARENTRY BUYER INC",
+    "currency": "USD",
+    "countryOfOrigin": "China",
+    "invoiceTotal": 1250,
+    "purchaseOrderReference": "PO-8891"
+  },
+  "lineCountMin": 2
+}

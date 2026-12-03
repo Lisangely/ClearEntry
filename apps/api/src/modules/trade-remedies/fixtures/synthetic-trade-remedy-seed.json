@@ -1,0 +1,88 @@
+{
+  "_comment": "SYNTHETIC FIXTURE FOR SOFTWARE TESTS ONLY — NOT official USITC/Commerce/CBP tariff or AD/CVD records. Do not treat identifiers or rates as authoritative.",
+  "measures": [
+    {
+      "measureType": "section_301",
+      "officialIdentifier": "TEST-301-LIST-FIXTURE-A",
+      "description": "Synthetic Section 301 research fixture for China-origin vacuum vessels used only in ClearEntry automated tests.",
+      "countryScope": "China",
+      "htsScope": "9617.00.10.00",
+      "legalConditions": "Synthetic legal conditions placeholder requiring manual review of official USTR/CBP instructions.",
+      "effectiveFrom": "2018-09-24",
+      "effectiveTo": null,
+      "publicationDate": "2018-09-21",
+      "rawRateExpression": null,
+      "sourceUrl": "https://www.cbp.gov/trade",
+      "sourceDocument": "Synthetic fixture — replace with verified Federal Register / CBP reference before production use",
+      "dataStatus": "unverified",
+      "exclusionNotes": "Exclusions must be confirmed against official lists; none are asserted by this fixture.",
+      "cumulativeTreatment": "unknown"
+    },
+    {
+      "measureType": "chapter_99",
+      "officialIdentifier": "TEST-9903-FIXTURE",
+      "description": "Synthetic Chapter 99 research fixture linked to vacuum flask HTS for test evaluation only.",
+      "countryScope": "China",
+      "htsScope": "9617",
+      "legalConditions": "Chapter 99 notes and effective instructions must be reviewed in the official HTS edition.",
+      "effectiveFrom": "2018-09-24",
+      "effectiveTo": null,
+      "publicationDate": null,
+      "rawRateExpression": null,
+      "sourceUrl": "https://hts.usitc.gov/",
+      "sourceDocument": "Synthetic fixture — not an official Chapter 99 provision text",
+      "dataStatus": "unverified",
+      "exclusionNotes": "Possible exclusions are unknown in this fixture.",
+      "cumulativeTreatment": "unknown"
+    },
+    {
+      "measureType": "section_232",
+      "officialIdentifier": "TEST-232-STEEL-FIXTURE",
+      "description": "Synthetic Section 232 fixture for steel articles — used only to exercise non-match and expired-period logic.",
+      "countryScope": "All",
+      "htsScope": "7208",
+      "legalConditions": "Product characteristics such as steel derivation may be required.",
+      "effectiveFrom": "2018-03-23",
+      "effectiveTo": "2019-01-01",
+      "publicationDate": "2018-03-15",
+      "rawRateExpression": null,
+      "sourceUrl": "https://www.cbp.gov/trade",
+      "sourceDocument": "Synthetic expired Section 232 fixture",
+      "dataStatus": "historical",
+      "exclusionNotes": null,
+      "cumulativeTreatment": "unknown"
+    },
+    {
+      "measureType": "section_301",
+      "officialIdentifier": "TEST-301-FUTURE-FIXTURE",
+      "description": "Synthetic future-effective Section 301 fixture.",
+      "countryScope": "China",
+      "htsScope": "9617.00.10.00",
+      "legalConditions": null,
+      "effectiveFrom": "2099-01-01",
+      "effectiveTo": null,
+      "publicationDate": "2098-12-01",
+      "rawRateExpression": null,
+      "sourceUrl": "https://www.cbp.gov/trade",
+      "sourceDocument": "Synthetic future-effective fixture",
+      "dataStatus": "unverified",
+      "exclusionNotes": null,
+      "cumulativeTreatment": "unknown"
+    }
+  ],
+  "adcvdCases": [
+    {
+      "caseNumber": "TEST-A-000-000",
+      "caseType": "AD",
+      "country": "China",
+      "productDescription": "Synthetic vacuum flasks and related vessels for automated tests only",
+      "scopeText": "SYNTHETIC SCOPE: merchandise described as vacuum flasks or vacuum vessels. This text is not an official Commerce scope. Scope language controls applicability; HTS references do not.",
+      "orderStatus": "order",
+      "effectiveDate": "2020-01-01",
+      "htsReferences": "9617.00.10.00",
+      "sourceUrl": "https://access.trade.gov/adcvd",
+      "sourceDocument": "Synthetic AD case fixture — not a real Commerce case number",
+      "cashDepositNotes": "No cash deposit rate is asserted by this fixture."
+    }
+  ]
+}

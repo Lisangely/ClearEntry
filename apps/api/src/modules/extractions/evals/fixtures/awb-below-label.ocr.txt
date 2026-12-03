@@ -1,0 +1,21 @@
+AIR WAYBILL
+Not Negotiable
+HAWB No
+HAWB-778812
+Shipper
+PACIFIC PARTS CO
+Consignee
+EAST COAST IMPORTS LLC
+Airport of Departure
+HKG
+Airport of Destination
+JFK
+Flight Number
+CX841
+Gross Weight
+128.5 KG
+Number of Packages
+4
+Description of Goods
+Automotive spare parts
+Conditions of contract apply without recourse to the carrier.

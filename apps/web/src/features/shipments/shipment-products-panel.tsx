@@ -1,0 +1,729 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Link } from "react-router";
+import { Package, Pencil, Plus, Trash2 } from "lucide-react";
+import {
+  formatMinorAsCurrency,
+  htsAssignedValidationStatusLabel,
+  type HtsAssignedValidationBulkSummary,
+  type HtsAssignedValidationResult,
+  type HtsAssignedValidationStatus,
+  type Product,
+  type ProductComplianceWarning,
+  type ProductTotals,
+  type ShipmentDetails,
+} from "@clearentry/shared";
+import { ConfirmDialog } from "@/components/confirm-dialog";
+import { DataTable, type DataTableColumn } from "@/components/data-table";
+import { EmptyState } from "@/components/empty-state";
+import { LoadingIndicator } from "@/components/loading-indicator";
+import { SearchInput } from "@/components/search-input";
+import { StatusBadge } from "@/components/status-badge";
+import { SummaryCard } from "@/components/summary-card";
+import { useToast } from "@/components/toast-provider";
+import { Button } from "@/components/ui/button";
+import { DetailSection } from "@/features/shipments/shipment-detail-sections";
+import { ProductFormDialog } from "@/features/shipments/product-form";
+import { ApiError } from "@/services/api";
+import {
+  bulkHtsRecommendations,
+  bulkValidateAssignedHts,
+  listShipmentAssignedHtsValidations,
+} from "@/services/hts";
+import { getShipmentComplianceSummary } from "@/services/product-compliance";
+import {
+  createProduct,
+  deleteProduct,
+  listProducts,
+  updateProduct,
+} from "@/services/products";
+
+function validationTone(
+  status: HtsAssignedValidationStatus | "not_yet_validated",
+): "success" | "info" | "warning" | "danger" | "neutral" {
+  switch (status) {
+    case "plausible_review_required":
+      return "info";
+    case "potential_mismatch":
+    case "invalid_not_found":
+    case "outdated_code":
+      return "danger";
+    case "insufficient_information":
+    case "manual_review_required":
+      return "warning";
+    case "not_yet_validated":
+    default:
+      return "neutral";
+  }
+}
+
+interface ShipmentProductsPanelProps {
+  shipment: ShipmentDetails;
+  onTotalsChange?: (totals: ProductTotals) => void;
+  /** After invoice import: run HTS candidate search for products missing HTS. */
+  autoFindHts?: boolean;
+  onAutoFindHtsConsumed?: () => void;
+}
+
+type LoadState = "loading" | "ready" | "error";
+
+export function ShipmentProductsPanel({
+  shipment,
+  onTotalsChange,
+  autoFindHts = false,
+  onAutoFindHtsConsumed,
+}: ShipmentProductsPanelProps) {
+  const { pushToast } = useToast();
+  const [products, setProducts] = useState<Product[]>([]);
+  const [totals, setTotals] = useState<ProductTotals>({
+    productCount: shipment.productCount,
+    totalQuantity: shipment.totalQuantity,
+    totalDeclaredValue: shipment.totalDeclaredValue,
+    currency: shipment.currency,
+  });
+  const [warningsByProduct, setWarningsByProduct] = useState<
+    Record<string, ProductComplianceWarning[]>
+  >({});
+  const [validationsByProduct, setValidationsByProduct] = useState<
+    Record<string, HtsAssignedValidationResult>
+  >({});
+  const [validationFilter, setValidationFilter] = useState<string>("all");
+  const [bulkValidating, setBulkValidating] = useState(false);
+  const [bulkValidationSummary, setBulkValidationSummary] =
+    useState<HtsAssignedValidationBulkSummary | null>(null);
+  const [loadState, setLoadState] = useState<LoadState>("loading");
+  const [error, setError] = useState<string | null>(null);
+  const [search, setSearch] = useState("");
+  const [formOpen, setFormOpen] = useState(false);
+  const [bulkMatching, setBulkMatching] = useState(false);
+  const autoFindStartedRef = useRef(false);
+
+  const runBulkHtsMatch = useCallback(
+    async (productIds?: string[]) => {
+      setBulkMatching(true);
+      try {
+        const result = await bulkHtsRecommendations(shipment.id, {
+          productIds,
+          limitPerProduct: 8,
+        });
+        const needsInfo = result.data.rows.filter(
+          (row) => row.requiresAdditionalInformation,
+        ).length;
+        const missingStill = result.data.rows.filter(
+          (row) => !row.topSuggestedHtsCode,
+        ).length;
+        const metalWarnedProductIds = new Set(
+          Object.entries(warningsByProduct)
+            .filter(([, warnings]) =>
+              warnings.some(
+                (warning) => warning.warningType === "metal_worksheet",
+              ),
+            )
+            .map(([productId]) => productId),
+        );
+        const metalCount = (productIds ?? products.map((product) => product.id))
+          .filter((id) => metalWarnedProductIds.has(id)).length;
+        pushToast({
+          tone: "success",
+          title: "HTS candidates ready",
+          description: `${result.data.rows.length} product(s) searched in the USITC edition. ${needsInfo} need more info${missingStill ? `; ${missingStill} had no strong hit` : ""}. Use Find HTS Matches per row to review — nothing was auto-approved.`,
+        });
+        if (metalCount > 0) {
+          pushToast({
+            tone: "warning",
+            durationMs: 7000,
+            title: "⚠ May Need Steel Worksheet",
+            description: `${metalCount} product(s) in this bulk run have active metal-content warnings. Review material composition and worksheet needs per product — Section 232 is not applied automatically.`,
+          });
+        }
+      } catch (err) {
+        pushToast({
+          tone: "error",
+          title: "Bulk matching failed",
+          description:
+            err instanceof ApiError
+              ? err.message
+              : "Unable to match products",
+        });
+      } finally {
+        setBulkMatching(false);
+      }
+    },
+    [products, pushToast, shipment.id, warningsByProduct],
+  );
+  const [formMode, setFormMode] = useState<"create" | "edit">("create");
+  const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<Product | null>(null);
+
+  const loadProducts = useCallback(async () => {
+    setLoadState("loading");
+    setError(null);
+
+    try {
+      const response = await listProducts(shipment.id, search);
+      setProducts(response.data);
+      setTotals(response.meta);
+      onTotalsChange?.(response.meta);
+      try {
+        const summary = await getShipmentComplianceSummary(shipment.id);
+        const grouped: Record<string, ProductComplianceWarning[]> = {};
+        for (const warning of summary.warnings) {
+          if (warning.outdated) continue;
+          if (
+            warning.status === "resolved" ||
+            warning.status === "not_applicable"
+          ) {
+            continue;
+          }
+          const list = grouped[warning.productId] ?? [];
+          list.push(warning);
+          grouped[warning.productId] = list;
+        }
+        setWarningsByProduct(grouped);
+      } catch {
+        setWarningsByProduct({});
+      }
+      try {
+        const validations = await listShipmentAssignedHtsValidations(
+          shipment.id,
+        );
+        const byProduct: Record<string, HtsAssignedValidationResult> = {};
+        for (const row of validations) {
+          byProduct[row.productId] = row;
+        }
+        setValidationsByProduct(byProduct);
+      } catch {
+        setValidationsByProduct({});
+      }
+      setLoadState("ready");
+    } catch (err) {
+      const message =
+        err instanceof ApiError ? err.message : "Unable to load products";
+      setError(message);
+      setLoadState("error");
+    }
+  }, [shipment.id, search, onTotalsChange]);
+
+  useEffect(() => {
+    const handle = window.setTimeout(() => {
+      void loadProducts();
+    }, 250);
+    return () => window.clearTimeout(handle);
+  }, [loadProducts]);
+
+  useEffect(() => {
+    if (!autoFindHts) {
+      autoFindStartedRef.current = false;
+      return;
+    }
+    if (autoFindStartedRef.current || loadState !== "ready" || bulkMatching) {
+      return;
+    }
+    autoFindStartedRef.current = true;
+    const missingHtsIds = products
+      .filter((product) => !product.htsCode?.trim())
+      .map((product) => product.id);
+    const targetIds =
+      missingHtsIds.length > 0
+        ? missingHtsIds
+        : products.map((product) => product.id);
+    if (targetIds.length === 0) {
+      onAutoFindHtsConsumed?.();
+      return;
+    }
+    void (async () => {
+      await runBulkHtsMatch(targetIds);
+      onAutoFindHtsConsumed?.();
+    })();
+  }, [
+    autoFindHts,
+    bulkMatching,
+    loadState,
+    onAutoFindHtsConsumed,
+    products,
+    runBulkHtsMatch,
+  ]);
+
+  async function handleSubmit(values: Record<string, unknown>) {
+    setSubmitting(true);
+    try {
+      if (formMode === "create") {
+        const response = await createProduct(shipment.id, values);
+        setTotals(response.meta);
+        onTotalsChange?.(response.meta);
+        pushToast({
+          tone: "success",
+          title: "Product added",
+          description: `${String(values.sku)} was saved successfully.`,
+        });
+      } else if (selectedProduct) {
+        const response = await updateProduct(selectedProduct.id, values);
+        setTotals(response.meta);
+        onTotalsChange?.(response.meta);
+        pushToast({
+          tone: "success",
+          title: "Product updated",
+          description: `${response.data.sku} was updated successfully.`,
+        });
+      }
+
+      setFormOpen(false);
+      setSelectedProduct(null);
+      await loadProducts();
+    } catch (err) {
+      const message =
+        err instanceof ApiError ? err.message : "Unable to save product";
+      pushToast({
+        tone: "error",
+        title: "Save failed",
+        description: message,
+      });
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleValidateAllHts() {
+    setBulkValidating(true);
+    try {
+      const summary = await bulkValidateAssignedHts(shipment.id);
+      setBulkValidationSummary(summary);
+      const byProduct: Record<string, HtsAssignedValidationResult> = {};
+      for (const row of summary.results) {
+        byProduct[row.productId] = row;
+      }
+      setValidationsByProduct(byProduct);
+      pushToast({
+        tone: "success",
+        title: "HTS validation complete",
+        description: `${summary.productsWithHtsCodes} code(s) checked — ${summary.potentialMismatches} potential mismatch(es), ${summary.invalidOrOutdated} invalid/outdated. Existing codes were not changed.`,
+      });
+    } catch (err) {
+      pushToast({
+        tone: "error",
+        title: "Bulk validation failed",
+        description:
+          err instanceof ApiError ? err.message : "Unable to validate HTS codes",
+      });
+    } finally {
+      setBulkValidating(false);
+    }
+  }
+
+  const filteredProducts = useMemo(() => {
+    if (validationFilter === "all") return products;
+    return products.filter((product) => {
+      const validation = validationsByProduct[product.id];
+      if (validationFilter === "not_yet_validated") {
+        return Boolean(product.htsCode?.trim()) && !validation;
+      }
+      return validation?.status === validationFilter;
+    });
+  }, [products, validationFilter, validationsByProduct]);
+
+  async function handleDelete() {
+    if (!deleteTarget) {
+      return;
+    }
+
+    try {
+      const response = await deleteProduct(deleteTarget.id);
+      setTotals(response.meta);
+      onTotalsChange?.(response.meta);
+      pushToast({
+        tone: "success",
+        title: "Product deleted",
+        description: `${deleteTarget.sku} was removed from this shipment.`,
+      });
+      setDeleteTarget(null);
+      await loadProducts();
+    } catch (err) {
+      const message =
+        err instanceof ApiError ? err.message : "Unable to delete product";
+      pushToast({
+        tone: "error",
+        title: "Delete failed",
+        description: message,
+      });
+    }
+  }
+
+  const columns = useMemo<DataTableColumn<Product>[]>(
+    () => [
+      {
+        id: "sku",
+        header: "SKU",
+        cell: (row) => (
+          <span className="font-mono text-xs tracking-wide">{row.sku}</span>
+        ),
+      },
+      {
+        id: "productName",
+        header: "Product Name",
+        cell: (row) => row.productName || "—",
+      },
+      {
+        id: "description",
+        header: "Description",
+        cell: (row) => row.description,
+      },
+      {
+        id: "origin",
+        header: "Country of Origin",
+        cell: (row) => row.countryOfOrigin,
+      },
+      {
+        id: "hts",
+        header: "HTS Code",
+        cell: (row) => row.htsCode || "—",
+      },
+      {
+        id: "htsValidation",
+        header: "HTS Validation",
+        cell: (row) => {
+          const validation = validationsByProduct[row.id];
+          if (!row.htsCode?.trim() && !validation) {
+            return <span className="text-muted-foreground">—</span>;
+          }
+          const status = validation?.status ?? "not_yet_validated";
+          return (
+            <StatusBadge
+              tone={validationTone(status)}
+              title={validation?.explanation ?? "Not yet validated"}
+            >
+              {htsAssignedValidationStatusLabel(status)}
+            </StatusBadge>
+          );
+        },
+      },
+      {
+        id: "compliance",
+        header: "Compliance Warnings",
+        cell: (row) => {
+          const warnings = warningsByProduct[row.id] ?? [];
+          if (warnings.length === 0) {
+            return <span className="text-muted-foreground">—</span>;
+          }
+          return (
+            <div className="flex max-w-[260px] flex-wrap gap-1">
+              {warnings.map((warning) => {
+                const materials = Array.isArray(warning.details?.detectedMaterials)
+                  ? (warning.details.detectedMaterials as string[]).join(", ")
+                  : warning.category;
+                const tooltip = [
+                  warning.title,
+                  materials ? `Material: ${materials}` : null,
+                  `Evidence: ${warning.evidenceType}`,
+                  warning.metalStatus
+                    ? `Metal status: ${warning.metalStatus}`
+                    : null,
+                  warning.explanation,
+                  warning.missingInformation.length > 0
+                    ? `Missing: ${warning.missingInformation.join("; ")}`
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join("\n");
+                return (
+                  <StatusBadge
+                    key={warning.id}
+                    tone={
+                      warning.warningType === "fda_review"
+                        ? "warning"
+                        : warning.warningType === "usmca_origin"
+                          ? "info"
+                          : "danger"
+                    }
+                    title={tooltip}
+                  >
+                    {warning.warningType === "metal_worksheet"
+                      ? `⚠ ${warning.title}`
+                      : warning.title}
+                  </StatusBadge>
+                );
+              })}
+            </div>
+          );
+        },
+      },
+      {
+        id: "quantity",
+        header: "Quantity",
+        cell: (row) => `${row.quantity} ${row.unitOfMeasure}`,
+      },
+      {
+        id: "unitPrice",
+        header: "Unit Price",
+        cell: (row) => formatMinorAsCurrency(row.unitPrice, row.currency),
+      },
+      {
+        id: "total",
+        header: "Total Value",
+        cell: (row) => (
+          <span className="font-medium">
+            {formatMinorAsCurrency(row.lineTotal, row.currency)}
+          </span>
+        ),
+      },
+      {
+        id: "actions",
+        header: "Actions",
+        className: "w-[1%] whitespace-nowrap",
+        cell: (row) => (
+          <div className="flex flex-wrap items-center gap-1">
+            <Link
+              to={`/shipments/${shipment.id}/products/${row.id}/hts-matches`}
+              className="inline-flex h-7 items-center rounded-lg px-2.5 text-[0.8rem] font-medium text-foreground hover:bg-muted"
+            >
+              Find HTS Matches
+            </Link>
+            <Link
+              to={`/shipments/${shipment.id}/products/${row.id}/hts-review`}
+              className="inline-flex h-7 items-center rounded-lg px-2.5 text-[0.8rem] font-medium text-foreground hover:bg-muted"
+            >
+              Review HTS Classification
+            </Link>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label={`Edit ${row.sku}`}
+              onClick={() => {
+                setFormMode("edit");
+                setSelectedProduct(row);
+                setFormOpen(true);
+              }}
+            >
+              <Pencil className="size-4" />
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label={`Delete ${row.sku}`}
+              onClick={() => setDeleteTarget(row)}
+            >
+              <Trash2 className="size-4" />
+            </Button>
+          </div>
+        ),
+      },
+    ],
+    [shipment.id, validationsByProduct, warningsByProduct],
+  );
+
+  return (
+    <div className="space-y-6">
+      <section className="grid gap-4 sm:grid-cols-3">
+        <SummaryCard
+          title="Total Products"
+          value={totals.productCount}
+          description="Line items on this shipment"
+          icon={Package}
+        />
+        <SummaryCard
+          title="Total Quantity"
+          value={totals.totalQuantity}
+          description="Sum of product quantities"
+        />
+        <SummaryCard
+          title="Declared Product Total"
+          value={formatMinorAsCurrency(
+            totals.totalDeclaredValue,
+            totals.currency,
+          )}
+          description={`Sum of line totals in ${totals.currency}`}
+        />
+      </section>
+
+      <DetailSection
+        title="Products"
+        description="Includes lines imported from commercial invoices and products added manually. Use Find HTS Matches to search the official USITC edition — codes are never auto-approved."
+      >
+        <div className="mt-4 space-y-4">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <SearchInput
+              placeholder="Search products"
+              aria-label="Search products"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+            />
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={bulkMatching || products.length === 0}
+                onClick={() => void runBulkHtsMatch()}
+              >
+                {bulkMatching
+                  ? "Matching..."
+                  : "Find HTS Matches for All Products"}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={bulkValidating || products.length === 0}
+                onClick={() => void handleValidateAllHts()}
+              >
+                {bulkValidating ? "Validating..." : "Validate All HTS Codes"}
+              </Button>
+              <Button
+                onClick={() => {
+                  setFormMode("create");
+                  setSelectedProduct(null);
+                  setFormOpen(true);
+                }}
+              >
+                <Plus className="size-4" />
+                Add product
+              </Button>
+            </div>
+          </div>
+
+          {bulkValidationSummary ? (
+            <div className="grid gap-2 rounded-lg border border-border bg-muted/20 p-3 text-xs sm:grid-cols-4 lg:grid-cols-7">
+              <div>
+                <p className="text-muted-foreground">Total Products</p>
+                <p className="font-medium">{bulkValidationSummary.totalProducts}</p>
+              </div>
+              <div>
+                <p className="text-muted-foreground">With HTS Codes</p>
+                <p className="font-medium">
+                  {bulkValidationSummary.productsWithHtsCodes}
+                </p>
+              </div>
+              <div>
+                <p className="text-muted-foreground">Plausible</p>
+                <p className="font-medium">
+                  {bulkValidationSummary.plausibleReviewRequired}
+                </p>
+              </div>
+              <div>
+                <p className="text-muted-foreground">Mismatches</p>
+                <p className="font-medium">
+                  {bulkValidationSummary.potentialMismatches}
+                </p>
+              </div>
+              <div>
+                <p className="text-muted-foreground">Invalid/Outdated</p>
+                <p className="font-medium">
+                  {bulkValidationSummary.invalidOrOutdated}
+                </p>
+              </div>
+              <div>
+                <p className="text-muted-foreground">Needs Info</p>
+                <p className="font-medium">
+                  {bulkValidationSummary.needsMoreInformation}
+                </p>
+              </div>
+              <div>
+                <p className="text-muted-foreground">Not Yet Validated</p>
+                <p className="font-medium">
+                  {bulkValidationSummary.notYetValidated}
+                </p>
+              </div>
+            </div>
+          ) : null}
+
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            <label className="text-muted-foreground" htmlFor="hts-val-filter">
+              Filter by HTS Validation
+            </label>
+            <select
+              id="hts-val-filter"
+              className="h-8 rounded-lg border border-border bg-background px-2 text-sm"
+              value={validationFilter}
+              onChange={(event) => setValidationFilter(event.target.value)}
+            >
+              <option value="all">All</option>
+              <option value="plausible_review_required">Plausible — Review</option>
+              <option value="potential_mismatch">Potential Mismatch</option>
+              <option value="invalid_not_found">Invalid Code</option>
+              <option value="outdated_code">Outdated Code</option>
+              <option value="insufficient_information">Needs Information</option>
+              <option value="manual_review_required">Manual Review Required</option>
+              <option value="not_yet_validated">Not Yet Validated</option>
+            </select>
+          </div>
+
+          {loadState === "loading" ? (
+            <div className="rounded-xl border border-border bg-muted/20 px-6 py-14">
+              <LoadingIndicator label="Loading products" />
+            </div>
+          ) : null}
+
+          {loadState === "error" ? (
+            <EmptyState
+              icon={Package}
+              title="Unable to load products"
+              description={error ?? "Something went wrong while loading products."}
+              action={
+                <Button type="button" onClick={() => void loadProducts()}>
+                  Retry
+                </Button>
+              }
+              className="border-0 bg-muted/30 py-12 shadow-none"
+            />
+          ) : null}
+
+          {loadState === "ready" ? (
+            <DataTable
+              columns={columns}
+              rows={filteredProducts}
+              getRowId={(row) => row.id}
+              emptyIcon={Package}
+              emptyTitle={
+                validationFilter === "all"
+                  ? "No products yet"
+                  : "No products match this validation filter"
+              }
+              emptyDescription={
+                validationFilter === "all"
+                  ? "Add the first product line to calculate declared product totals for this shipment."
+                  : "Try another HTS validation status or clear the filter."
+              }
+              emptyAction={
+                <Button
+                  onClick={() => {
+                    setFormMode("create");
+                    setSelectedProduct(null);
+                    setFormOpen(true);
+                  }}
+                >
+                  <Plus className="size-4" />
+                  Add product
+                </Button>
+              }
+            />
+          ) : null}
+        </div>
+      </DetailSection>
+
+      <ProductFormDialog
+        open={formOpen}
+        mode={formMode}
+        product={selectedProduct}
+        currency={shipment.currency}
+        submitting={submitting}
+        onOpenChange={setFormOpen}
+        onSubmit={handleSubmit}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setDeleteTarget(null);
+          }
+        }}
+        title="Delete product?"
+        description={`Remove ${deleteTarget?.sku ?? "this product"} from the shipment. This cannot be undone.`}
+        confirmLabel="Delete"
+        tone="danger"
+        onConfirm={() => {
+          void handleDelete();
+        }}
+      />
+    </div>
+  );
+}

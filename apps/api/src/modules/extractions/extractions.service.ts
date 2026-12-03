@@ -1,0 +1,1174 @@
+import type { DatabaseSync } from "node:sqlite";
+import { and, desc, eq, or } from "drizzle-orm";
+import {
+  allocateUniqueSkus,
+  buildExtractionValidation,
+  buildPackingListValidation,
+  classificationAttributesFromExtractedLine,
+  emptyPackingList,
+  hasBlockingValidationErrors,
+  isProductLineExtractionKind,
+  packingRequiredMissing,
+  productDescriptionFromExtractedLine,
+  productNameFromExtractedLine,
+  recalculateLineMajor,
+  toMinorUnits,
+  type ExtractedInvoice,
+  type ExtractedLine,
+  type ExtractedPackingList,
+  type ExtractedTransportDocument,
+  type ImportExtractionInput,
+  type PackingLine,
+  type RejectExtractionInput,
+  type UpdateExtractionDraftInput,
+  type UpdatePackingListDraftInput,
+  type UpdateTransportDraftInput,
+  emptyTransportDocument,
+} from "@clearentry/shared";
+import {
+  type Database,
+  db as defaultDb,
+  sqlite as defaultSqlite,
+} from "../../database/client";
+import { createId } from "../../database/ids";
+import {
+  documentComparisons,
+  documentExtractions,
+  documents,
+  productClassificationAttributes,
+  products,
+  shipments,
+} from "../../database/schema";
+import { HttpError } from "../../lib/http-error";
+import { runSqliteTransactionAsync } from "../../lib/sqlite-transaction";
+import {
+  createDocumentStorage,
+  getDocumentStorage,
+} from "../../storage";
+import type { ObjectStorage } from "../../storage/object-storage";
+import { getShipmentProductTotals } from "../products/products.totals";
+import { mapExtraction } from "./extractions.mapper";
+import { createLocalDeterministicProvider } from "./providers/local-deterministic";
+import type { ExtractionProvider } from "./providers/types";
+import { createProductComplianceScreeningService } from "../product-compliance/product-compliance.service";
+import { createProductWebResearchService } from "../hts/product-web-research.service";
+import { createHtsAssignedValidationService } from "../hts/hts-assigned-validation.service";
+import { requiredMissing } from "./parsers/tabular-invoice";
+
+function normalizeOptional(value: string | null | undefined) {
+  if (value == null) {
+    return null;
+  }
+  const trimmed = value.trim();
+  return trimmed === "" ? null : trimmed;
+}
+
+function withRecalculatedLines(lines: ExtractedLine[]): ExtractedLine[] {
+  return lines.map((line) => ({
+    ...line,
+    selected: line.selected !== false,
+    manuallyEdited: Boolean(line.manuallyEdited),
+    lineTotal: recalculateLineMajor(line.quantity, line.unitPrice),
+  }));
+}
+
+function withPackingLines(lines: PackingLine[]): PackingLine[] {
+  return lines.map((line) => ({
+    ...line,
+    selected: line.selected !== false,
+    manuallyEdited: Boolean(line.manuallyEdited),
+    unitPrice: line.unitPrice ?? null,
+    // Preserve Ext.Bid / extended value from customs schedules and edits.
+    // Never wipe OCR or manually entered line totals on save/extract.
+    lineTotal: line.lineTotal ?? null,
+    countryOfOrigin: line.countryOfOrigin ?? null,
+    documentHtsCode: line.documentHtsCode ?? null,
+    fdaReference: line.fdaReference ?? null,
+    productName: line.productName ?? null,
+    packages: line.packages ?? null,
+    grossWeight: line.grossWeight ?? null,
+    netWeight: line.netWeight ?? null,
+    dimensions: line.dimensions ?? null,
+    packageReferences: line.packageReferences ?? null,
+  }));
+}
+
+async function markComparisonsOutdatedForDocuments(
+  database: Database,
+  documentIds: string[],
+) {
+  if (documentIds.length === 0) {
+    return;
+  }
+  await database
+    .update(documentComparisons)
+    .set({
+      status: "outdated",
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(documentComparisons.status, "active"),
+        or(
+          ...documentIds.flatMap((documentId) => [
+            eq(documentComparisons.invoiceDocumentId, documentId),
+            eq(documentComparisons.packingListDocumentId, documentId),
+          ]),
+        ),
+      ),
+    );
+}
+
+export function createExtractionsService(options?: {
+  database?: Database;
+  storage?: ObjectStorage;
+  provider?: ExtractionProvider;
+  sqlite?: DatabaseSync;
+}) {
+  const database = options?.database ?? defaultDb;
+  const storage = options?.storage ?? getDocumentStorage();
+  const provider = options?.provider ?? createLocalDeterministicProvider();
+  const sqliteHandle = options?.sqlite ?? defaultSqlite;
+  const compliance = createProductComplianceScreeningService({ database });
+  const webResearch = createProductWebResearchService({ database });
+  const assignedHtsValidation = createHtsAssignedValidationService({
+    database,
+  });
+
+  async function findDocumentRow(documentId: string) {
+    const rows = await database
+      .select({
+        document: documents,
+        shipmentCurrency: shipments.currency,
+        shipmentReference: shipments.reference,
+        companyId: shipments.companyId,
+      })
+      .from(documents)
+      .innerJoin(shipments, eq(shipments.id, documents.shipmentId))
+      .where(eq(documents.id, documentId))
+      .limit(1);
+    return rows[0] ?? null;
+  }
+
+  async function findExtractionRow(id: string) {
+    const rows = await database
+      .select({
+        extraction: documentExtractions,
+        document: {
+          originalFilename: documents.originalFilename,
+          mimeType: documents.mimeType,
+          documentType: documents.documentType,
+        },
+        shipmentCurrency: shipments.currency,
+      })
+      .from(documentExtractions)
+      .innerJoin(documents, eq(documents.id, documentExtractions.documentId))
+      .innerJoin(shipments, eq(shipments.id, documentExtractions.shipmentId))
+      .where(eq(documentExtractions.id, id))
+      .limit(1);
+    return rows[0] ?? null;
+  }
+
+  async function findLatestForDocument(documentId: string) {
+    const rows = await database
+      .select({
+        extraction: documentExtractions,
+        document: {
+          originalFilename: documents.originalFilename,
+          mimeType: documents.mimeType,
+          documentType: documents.documentType,
+        },
+        shipmentCurrency: shipments.currency,
+      })
+      .from(documentExtractions)
+      .innerJoin(documents, eq(documents.id, documentExtractions.documentId))
+      .innerJoin(shipments, eq(shipments.id, documentExtractions.shipmentId))
+      .where(eq(documentExtractions.documentId, documentId))
+      .orderBy(desc(documentExtractions.createdAt))
+      .limit(1);
+    return rows[0] ?? null;
+  }
+
+  function mapRow(
+    row: NonNullable<Awaited<ReturnType<typeof findExtractionRow>>>,
+  ) {
+    return mapExtraction(
+      row.extraction,
+      row.document,
+      row.shipmentCurrency,
+    );
+  }
+
+  return {
+    async extractFromDocument(documentId: string) {
+      const existing = await findDocumentRow(documentId);
+      if (!existing) {
+        throw new HttpError(404, "Document not found");
+      }
+
+      const buffer = await storage.getObject(existing.document.storageKey);
+      const result = await provider.extract({
+        buffer,
+        mimeType: existing.document.mimeType,
+        originalFilename: existing.document.originalFilename,
+        documentType: existing.document.documentType,
+        documentId: existing.document.id,
+      });
+
+      const id = createId();
+      const now = new Date();
+      const extractionKind = result.extractionKind;
+      const invoice: ExtractedInvoice = {
+        ...result.invoice,
+        countryOfOrigin: result.invoice.countryOfOrigin ?? null,
+        lines: withRecalculatedLines(result.invoice.lines),
+      };
+      const packingList = isProductLineExtractionKind(extractionKind)
+        ? {
+            ...(result.packingList ?? emptyPackingList()),
+            lines: withPackingLines(result.packingList?.lines ?? []),
+          }
+        : null;
+
+      await database.insert(documentExtractions).values({
+        id,
+        documentId: existing.document.id,
+        shipmentId: existing.document.shipmentId,
+        status: result.status,
+        provider: result.provider,
+        format: result.format,
+        extractionKind,
+        invoiceNumber:
+          extractionKind === "commercial_invoice"
+            ? invoice.invoiceNumber
+            : null,
+        invoiceDate:
+          extractionKind === "commercial_invoice" ? invoice.invoiceDate : null,
+        supplier: isProductLineExtractionKind(extractionKind)
+          ? packingList!.supplier
+          : invoice.supplier,
+        consignee: isProductLineExtractionKind(extractionKind)
+          ? packingList!.consignee
+          : invoice.consignee,
+        currency:
+          extractionKind === "commercial_invoice" ? invoice.currency : null,
+        countryOfOrigin: isProductLineExtractionKind(extractionKind)
+          ? packingList!.countryOfOrigin
+          : invoice.countryOfOrigin ?? null,
+        invoiceTotalMinor:
+          extractionKind === "commercial_invoice" && invoice.invoiceTotal != null
+            ? toMinorUnits(invoice.invoiceTotal)
+            : null,
+        packingListNumber: packingList?.packingListNumber ?? null,
+        packingListDate: packingList?.packingListDate ?? null,
+        shipmentReference: packingList?.shipmentReference ?? null,
+        totalPackages: packingList?.totalPackages ?? null,
+        totalGrossWeight: packingList?.totalGrossWeight ?? null,
+        totalNetWeight: packingList?.totalNetWeight ?? null,
+        weightUnit: packingList?.weightUnit ?? null,
+        linesJson: JSON.stringify(
+          isProductLineExtractionKind(extractionKind)
+            ? packingList!.lines
+            : invoice.lines,
+        ),
+        originalInvoiceJson: JSON.stringify(
+          extractionKind === "commercial_invoice"
+            ? invoice
+            : {
+                invoiceNumber: null,
+                invoiceDate: null,
+                supplier: null,
+                consignee: null,
+                currency: null,
+                countryOfOrigin: null,
+                invoiceTotal: null,
+                lines: [],
+              },
+        ),
+        originalPackingJson: isProductLineExtractionKind(extractionKind)
+          ? JSON.stringify(packingList)
+          : null,
+        transportJson: result.transport
+          ? JSON.stringify(result.transport)
+          : null,
+        originalTransportJson: result.transport
+          ? JSON.stringify(result.transport)
+          : null,
+        jobId: null,
+        modelId: result.modelId ?? null,
+        detectedDocumentType: existing.document.documentType,
+        confirmedDocumentType: existing.document.documentType,
+        detectionMethod: "user_selected",
+        detectionWarningsJson: "[]",
+        processingDurationMs: result.processingDurationMs ?? null,
+        textExtractionMethod: result.textExtractionMethod ?? null,
+        warningsJson: JSON.stringify(result.warnings),
+        errorsJson: JSON.stringify(result.errors),
+        missingFieldsJson: JSON.stringify(result.missingFields),
+        resultJson: JSON.stringify(result),
+        rawTextExcerpt: result.rawTextExcerpt,
+        manualMappingsJson: "[]",
+        warningsAcknowledged: false,
+        rejectedReason: null,
+        importedProductIdsJson: "[]",
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      const created = await findExtractionRow(id);
+      if (!created) {
+        throw new HttpError(500, "Extraction was not saved");
+      }
+
+      return { data: mapRow(created) };
+    },
+
+    async getById(id: string) {
+      const existing = await findExtractionRow(id);
+      if (!existing) {
+        throw new HttpError(404, "Extraction not found");
+      }
+      return { data: mapRow(existing) };
+    },
+
+    async getLatestForDocument(documentId: string) {
+      const document = await findDocumentRow(documentId);
+      if (!document) {
+        throw new HttpError(404, "Document not found");
+      }
+      const latest = await findLatestForDocument(documentId);
+      if (!latest) {
+        throw new HttpError(404, "Extraction not found");
+      }
+      return { data: mapRow(latest) };
+    },
+
+    async listForDocument(documentId: string) {
+      const document = await findDocumentRow(documentId);
+      if (!document) {
+        throw new HttpError(404, "Document not found");
+      }
+
+      const rows = await database
+        .select({
+          extraction: documentExtractions,
+          document: {
+            originalFilename: documents.originalFilename,
+            mimeType: documents.mimeType,
+            documentType: documents.documentType,
+          },
+          shipmentCurrency: shipments.currency,
+        })
+        .from(documentExtractions)
+        .innerJoin(documents, eq(documents.id, documentExtractions.documentId))
+        .innerJoin(shipments, eq(shipments.id, documentExtractions.shipmentId))
+        .where(eq(documentExtractions.documentId, documentId))
+        .orderBy(desc(documentExtractions.createdAt));
+
+      return {
+        data: rows.map((row) => mapRow(row)),
+      };
+    },
+
+    async updateDraft(
+      id: string,
+      input:
+        | UpdateExtractionDraftInput
+        | UpdatePackingListDraftInput
+        | UpdateTransportDraftInput,
+    ) {
+      const existing = await findExtractionRow(id);
+      if (!existing) {
+        throw new HttpError(404, "Extraction not found");
+      }
+
+      if (
+        existing.extraction.status === "approved" ||
+        existing.extraction.status === "rejected"
+      ) {
+        throw new HttpError(
+          409,
+          "Approved or rejected reviews cannot be edited. Run extraction again to create a new review.",
+        );
+      }
+
+      if (
+        existing.extraction.status === "unsupported" ||
+        existing.extraction.status === "failed"
+      ) {
+        throw new HttpError(
+          409,
+          "Failed extractions cannot be edited for review",
+        );
+      }
+
+      const now = new Date();
+
+      if (
+        existing.extraction.extractionKind === "bill_of_lading" ||
+        existing.extraction.extractionKind === "air_waybill" ||
+        existing.extraction.extractionKind === "transport_document"
+      ) {
+        const transportInput = input as UpdateTransportDraftInput;
+        const current = existing.extraction.transportJson
+          ? (JSON.parse(
+              existing.extraction.transportJson,
+            ) as ExtractedTransportDocument)
+          : emptyTransportDocument();
+        const transport: ExtractedTransportDocument = {
+          ...current,
+          ...Object.fromEntries(
+            Object.entries(transportInput).filter(
+              ([key, value]) =>
+                key !== "acknowledgeWarnings" &&
+                key !== "applyToShipment" &&
+                value !== undefined,
+            ),
+          ),
+          containerNumbers:
+            transportInput.containerNumbers ?? current.containerNumbers,
+          sealNumbers: transportInput.sealNumbers ?? current.sealNumbers,
+          mode: transportInput.mode ?? current.mode,
+        };
+
+        await database
+          .update(documentExtractions)
+          .set({
+            supplier: transport.shipper,
+            consignee: transport.consignee,
+            totalPackages: transport.totalPackages,
+            totalGrossWeight: transport.grossWeight,
+            weightUnit: transport.weightUnit,
+            transportJson: JSON.stringify(transport),
+            warningsAcknowledged: Boolean(transportInput.acknowledgeWarnings),
+            status:
+              existing.extraction.status === "ready_for_review"
+                ? "in_review"
+                : existing.extraction.status,
+            updatedAt: now,
+          })
+          .where(eq(documentExtractions.id, id));
+
+        const updated = await findExtractionRow(id);
+        if (!updated) {
+          throw new HttpError(500, "Extraction was not updated");
+        }
+        return { data: mapRow(updated) };
+      }
+
+      if (isProductLineExtractionKind(existing.extraction.extractionKind)) {
+        const packingInput = input as UpdatePackingListDraftInput;
+        const currentLines = JSON.parse(
+          existing.extraction.linesJson,
+        ) as PackingLine[];
+        const packingList: ExtractedPackingList = {
+          packingListNumber:
+            packingInput.packingListNumber !== undefined
+              ? normalizeOptional(packingInput.packingListNumber)
+              : existing.extraction.packingListNumber,
+          packingListDate:
+            packingInput.packingListDate !== undefined
+              ? normalizeOptional(packingInput.packingListDate)
+              : existing.extraction.packingListDate,
+          supplier:
+            packingInput.supplier !== undefined
+              ? normalizeOptional(packingInput.supplier)
+              : existing.extraction.supplier,
+          consignee:
+            packingInput.consignee !== undefined
+              ? normalizeOptional(packingInput.consignee)
+              : existing.extraction.consignee,
+          shipmentReference:
+            packingInput.shipmentReference !== undefined
+              ? normalizeOptional(packingInput.shipmentReference)
+              : existing.extraction.shipmentReference,
+          countryOfOrigin:
+            packingInput.countryOfOrigin !== undefined
+              ? normalizeOptional(packingInput.countryOfOrigin)
+              : existing.extraction.countryOfOrigin,
+          totalPackages:
+            packingInput.totalPackages !== undefined
+              ? packingInput.totalPackages
+              : existing.extraction.totalPackages,
+          totalGrossWeight:
+            packingInput.totalGrossWeight !== undefined
+              ? packingInput.totalGrossWeight
+              : existing.extraction.totalGrossWeight,
+          totalNetWeight:
+            packingInput.totalNetWeight !== undefined
+              ? packingInput.totalNetWeight
+              : existing.extraction.totalNetWeight,
+          weightUnit:
+            packingInput.weightUnit !== undefined
+              ? normalizeOptional(packingInput.weightUnit)
+              : existing.extraction.weightUnit,
+          lines: withPackingLines(packingInput.lines ?? currentLines),
+        };
+
+        await database
+          .update(documentExtractions)
+          .set({
+            packingListNumber: packingList.packingListNumber,
+            packingListDate: packingList.packingListDate,
+            supplier: packingList.supplier,
+            consignee: packingList.consignee,
+            shipmentReference: packingList.shipmentReference,
+            countryOfOrigin: packingList.countryOfOrigin,
+            totalPackages: packingList.totalPackages,
+            totalGrossWeight: packingList.totalGrossWeight,
+            totalNetWeight: packingList.totalNetWeight,
+            weightUnit: packingList.weightUnit,
+            linesJson: JSON.stringify(packingList.lines),
+            missingFieldsJson: JSON.stringify(
+              packingRequiredMissing(packingList),
+            ),
+            warningsAcknowledged:
+              packingInput.acknowledgeWarnings === undefined
+                ? existing.extraction.warningsAcknowledged
+                : Boolean(packingInput.acknowledgeWarnings),
+            status: "in_review",
+            updatedAt: now,
+          })
+          .where(eq(documentExtractions.id, id));
+      } else {
+        const invoiceInput = input as UpdateExtractionDraftInput;
+        const currentLines = JSON.parse(
+          existing.extraction.linesJson,
+        ) as ExtractedLine[];
+
+        const invoice: ExtractedInvoice = {
+          invoiceNumber:
+            invoiceInput.invoiceNumber !== undefined
+              ? normalizeOptional(invoiceInput.invoiceNumber)
+              : existing.extraction.invoiceNumber,
+          invoiceDate:
+            invoiceInput.invoiceDate !== undefined
+              ? normalizeOptional(invoiceInput.invoiceDate)
+              : existing.extraction.invoiceDate,
+          supplier:
+            invoiceInput.supplier !== undefined
+              ? normalizeOptional(invoiceInput.supplier)
+              : existing.extraction.supplier,
+          consignee:
+            invoiceInput.consignee !== undefined
+              ? normalizeOptional(invoiceInput.consignee)
+              : existing.extraction.consignee,
+          currency:
+            invoiceInput.currency !== undefined
+              ? invoiceInput.currency
+              : existing.extraction.currency,
+          countryOfOrigin:
+            invoiceInput.countryOfOrigin !== undefined
+              ? normalizeOptional(invoiceInput.countryOfOrigin)
+              : existing.extraction.countryOfOrigin,
+          invoiceTotal:
+            invoiceInput.invoiceTotal !== undefined
+              ? invoiceInput.invoiceTotal
+              : existing.extraction.invoiceTotalMinor == null
+                ? null
+                : existing.extraction.invoiceTotalMinor / 100,
+          lines: withRecalculatedLines(invoiceInput.lines ?? currentLines),
+        };
+
+        await database
+          .update(documentExtractions)
+          .set({
+            invoiceNumber: invoice.invoiceNumber,
+            invoiceDate: invoice.invoiceDate,
+            supplier: invoice.supplier,
+            consignee: invoice.consignee,
+            currency: invoice.currency,
+            countryOfOrigin: invoice.countryOfOrigin ?? null,
+            invoiceTotalMinor:
+              invoice.invoiceTotal == null
+                ? null
+                : toMinorUnits(invoice.invoiceTotal),
+            linesJson: JSON.stringify(invoice.lines),
+            missingFieldsJson: JSON.stringify(requiredMissing(invoice)),
+            warningsAcknowledged:
+              invoiceInput.acknowledgeWarnings === undefined
+                ? existing.extraction.warningsAcknowledged
+                : Boolean(invoiceInput.acknowledgeWarnings),
+            status: "in_review",
+            updatedAt: now,
+          })
+          .where(eq(documentExtractions.id, id));
+      }
+
+      const updated = await findExtractionRow(id);
+      if (!updated) {
+        throw new HttpError(404, "Extraction not found");
+      }
+
+      return { data: mapRow(updated) };
+    },
+
+    async reject(id: string, input: RejectExtractionInput = {}) {
+      const existing = await findExtractionRow(id);
+      if (!existing) {
+        throw new HttpError(404, "Extraction not found");
+      }
+
+      if (existing.extraction.status === "approved") {
+        throw new HttpError(409, "Approved extractions cannot be rejected");
+      }
+
+      const now = new Date();
+      await database
+        .update(documentExtractions)
+        .set({
+          status: "rejected",
+          rejectedReason: normalizeOptional(input.reason),
+          rejectedAt: now,
+          updatedAt: now,
+        })
+        .where(eq(documentExtractions.id, id));
+
+      const updated = await findExtractionRow(id);
+      if (!updated) {
+        throw new HttpError(404, "Extraction not found");
+      }
+      return { data: mapRow(updated) };
+    },
+
+    async importApproved(id: string, input: ImportExtractionInput = {}) {
+      const existing = await findExtractionRow(id);
+      if (!existing) {
+        throw new HttpError(404, "Extraction not found");
+      }
+
+      if (existing.extraction.status === "approved") {
+        throw new HttpError(
+          409,
+          "This extraction was already approved and imported. Extract again to create a new review draft.",
+        );
+      }
+
+      if (
+        existing.extraction.status !== "ready_for_review" &&
+        existing.extraction.status !== "in_review"
+      ) {
+        throw new HttpError(
+          409,
+          "Only reviews that are ready or in progress can be approved",
+        );
+      }
+
+      if (isProductLineExtractionKind(existing.extraction.extractionKind)) {
+        return this.approvePackingList(id, existing, input);
+      }
+
+      const shipmentRows = await database
+        .select({
+          id: shipments.id,
+          currency: shipments.currency,
+        })
+        .from(shipments)
+        .where(eq(shipments.id, existing.extraction.shipmentId))
+        .limit(1);
+      const shipment = shipmentRows[0];
+      if (!shipment) {
+        throw new HttpError(404, "Shipment not found");
+      }
+
+      const lines = withRecalculatedLines(
+        JSON.parse(existing.extraction.linesJson) as ExtractedLine[],
+      );
+      const selectedKeys = input.lineKeys ? new Set(input.lineKeys) : null;
+      const linesToImport = lines.filter((line) => {
+        if (selectedKeys) {
+          return selectedKeys.has(line.lineKey);
+        }
+        return line.selected !== false;
+      });
+
+      if (linesToImport.length === 0) {
+        throw new HttpError(400, "Select at least one product line to import");
+      }
+
+      const invoice: ExtractedInvoice = {
+        invoiceNumber: existing.extraction.invoiceNumber,
+        invoiceDate: existing.extraction.invoiceDate,
+        supplier: existing.extraction.supplier,
+        consignee: existing.extraction.consignee,
+        currency: existing.extraction.currency,
+        countryOfOrigin: existing.extraction.countryOfOrigin,
+        invoiceTotal:
+          existing.extraction.invoiceTotalMinor == null
+            ? null
+            : existing.extraction.invoiceTotalMinor / 100,
+        lines: lines.map((line) => ({
+          ...line,
+          selected: linesToImport.some(
+            (candidate) => candidate.lineKey === line.lineKey,
+          ),
+        })),
+      };
+
+      const validation = buildExtractionValidation({
+        invoice,
+        shipmentCurrency: shipment.currency,
+        warningsAcknowledged:
+          Boolean(existing.extraction.warningsAcknowledged) ||
+          Boolean(input.acknowledgeWarnings),
+        documentType:
+          existing.extraction.confirmedDocumentType ??
+          existing.extraction.detectedDocumentType ??
+          existing.document?.documentType ??
+          null,
+      });
+
+      if (hasBlockingValidationErrors(validation)) {
+        throw new HttpError(400, "Blocking validation errors prevent approval", {
+          issues: validation
+            .filter(
+              (issue) =>
+                issue.severity === "error" || issue.severity === "missing",
+            )
+            .map((issue) => issue.message),
+          validation,
+        });
+      }
+
+      const hasWarnings = validation.some(
+        (issue) => issue.severity === "warning",
+      );
+      if (
+        hasWarnings &&
+        !existing.extraction.warningsAcknowledged &&
+        !input.acknowledgeWarnings
+      ) {
+        throw new HttpError(
+          400,
+          "Acknowledge invoice warnings before approving",
+          { validation },
+        );
+      }
+
+      const alreadyImported = await database
+        .select({ id: products.id })
+        .from(products)
+        .where(eq(products.sourceExtractionId, id))
+        .limit(1);
+      if (alreadyImported[0]) {
+        throw new HttpError(
+          409,
+          "Products from this extraction were already imported",
+        );
+      }
+
+      const existingSkuRows = await database
+        .select({ sku: products.sku })
+        .from(products)
+        .where(eq(products.shipmentId, shipment.id));
+      const allocatedSkus = allocateUniqueSkus(
+        linesToImport.map((line) => line.sku),
+        existingSkuRows.map((row) => row.sku),
+      );
+
+      const invoiceNumber = normalizeOptional(existing.extraction.invoiceNumber);
+      const importedProductIds: string[] = [];
+      const now = new Date();
+
+      await runSqliteTransactionAsync(sqliteHandle, async () => {
+        for (let i = 0; i < linesToImport.length; i += 1) {
+          const line = linesToImport[i]!;
+          const originalSku = line.sku!.trim();
+          const sku = allocatedSkus[i]!;
+          const productId = createId();
+          importedProductIds.push(productId);
+          const baseNote = invoiceNumber
+            ? `Imported from commercial invoice ${invoiceNumber}`
+            : "Imported from commercial invoice extraction";
+          const note =
+            sku.toLowerCase() === originalSku.toLowerCase()
+              ? baseNote
+              : `${baseNote}. Original product code: ${originalSku}`;
+          const description = productDescriptionFromExtractedLine(line);
+          if (!description) {
+            throw new HttpError(
+              400,
+              `Line ${line.lineKey} is missing a product description`,
+              { field: "description", lineKey: line.lineKey },
+            );
+          }
+          await database.insert(products).values({
+            id: productId,
+            shipmentId: shipment.id,
+            sku,
+            productName: productNameFromExtractedLine(line),
+            description,
+            // Document HS is stored in classification attributes only — never
+            // auto-applied as a confirmed product HTS code.
+            htsCode: null,
+            countryOfOrigin: line.countryOfOrigin!.trim(),
+            quantity: line.quantity!,
+            unitOfMeasure: (line.unitOfMeasure ?? "EA").trim(),
+            unitPrice: toMinorUnits(line.unitPrice!),
+            grossWeight: null,
+            netWeight: null,
+            notes: note,
+            sourceDocumentId: existing.extraction.documentId,
+            sourceExtractionId: existing.extraction.id,
+            sourceLineKey: line.lineKey,
+            createdAt: now,
+            updatedAt: now,
+          });
+
+          const attributes = classificationAttributesFromExtractedLine(line);
+          if (Object.keys(attributes).length > 0) {
+            await database.insert(productClassificationAttributes).values({
+              productId,
+              attributesJson: JSON.stringify(attributes),
+              updatedAt: now,
+            });
+          }
+        }
+
+        await database
+          .update(documentExtractions)
+          .set({
+            status: "approved",
+            warningsAcknowledged: true,
+            importedProductIdsJson: JSON.stringify(importedProductIds),
+            importedAt: now,
+            updatedAt: now,
+          })
+          .where(eq(documentExtractions.id, id));
+      });
+
+      await markComparisonsOutdatedForDocuments(database, [
+        existing.extraction.documentId,
+      ]);
+
+      try {
+        await compliance.screenProductsByIds(importedProductIds);
+      } catch {
+        // Advisory screening must not block invoice import.
+      }
+
+      for (const productId of importedProductIds) {
+        webResearch.scheduleAutomaticResearchBackground(
+          productId,
+          "product_import",
+        );
+        assignedHtsValidation.scheduleValidationBackground(productId);
+      }
+
+      const updated = await findExtractionRow(id);
+      if (!updated) {
+        throw new HttpError(500, "Extraction import did not persist");
+      }
+
+      const meta = await getShipmentProductTotals(
+        database,
+        shipment.id,
+        shipment.currency,
+      );
+
+      return {
+        data: {
+          extraction: mapRow(updated),
+          importedProductIds,
+        },
+        meta,
+      };
+    },
+
+    async approvePackingList(
+      id: string,
+      existing: NonNullable<Awaited<ReturnType<typeof findExtractionRow>>>,
+      input: ImportExtractionInput = {},
+    ) {
+      const packingList: ExtractedPackingList = {
+        packingListNumber: existing.extraction.packingListNumber,
+        packingListDate: existing.extraction.packingListDate,
+        supplier: existing.extraction.supplier,
+        consignee: existing.extraction.consignee,
+        shipmentReference: existing.extraction.shipmentReference,
+        countryOfOrigin: existing.extraction.countryOfOrigin,
+        totalPackages: existing.extraction.totalPackages,
+        totalGrossWeight: existing.extraction.totalGrossWeight,
+        totalNetWeight: existing.extraction.totalNetWeight,
+        weightUnit: existing.extraction.weightUnit,
+        lines: withPackingLines(
+          JSON.parse(existing.extraction.linesJson) as PackingLine[],
+        ),
+      };
+
+      const validation = buildPackingListValidation({ packingList });
+      if (hasBlockingValidationErrors(validation)) {
+        throw new HttpError(
+          400,
+          "Blocking validation errors prevent packing list approval",
+          {
+            issues: validation
+              .filter(
+                (issue) =>
+                  issue.severity === "error" || issue.severity === "missing",
+              )
+              .map((issue) => issue.message),
+            validation,
+          },
+        );
+      }
+
+      const hasWarnings = validation.some(
+        (issue) => issue.severity === "warning",
+      );
+      if (
+        hasWarnings &&
+        !existing.extraction.warningsAcknowledged &&
+        !input.acknowledgeWarnings
+      ) {
+        throw new HttpError(
+          400,
+          "Acknowledge packing list warnings before approving",
+          { validation },
+        );
+      }
+
+      const shipmentRows = await database
+        .select({
+          id: shipments.id,
+          currency: shipments.currency,
+        })
+        .from(shipments)
+        .where(eq(shipments.id, existing.extraction.shipmentId))
+        .limit(1);
+      const shipment = shipmentRows[0];
+      if (!shipment) {
+        throw new HttpError(404, "Shipment not found");
+      }
+
+      const alreadyImported = await database
+        .select({ id: products.id })
+        .from(products)
+        .where(eq(products.sourceExtractionId, id))
+        .limit(1);
+      if (alreadyImported[0]) {
+        throw new HttpError(
+          409,
+          "Products from this packing list were already imported",
+        );
+      }
+
+      const selectedKeys = input.lineKeys ? new Set(input.lineKeys) : null;
+      const linesToImport = packingList.lines.filter((line) => {
+        if (selectedKeys) {
+          return selectedKeys.has(line.lineKey);
+        }
+        return line.selected !== false;
+      });
+      if (linesToImport.length === 0) {
+        throw new HttpError(
+          400,
+          "Select at least one packing list line to import as products",
+        );
+      }
+
+      for (const line of linesToImport) {
+        const origin =
+          line.countryOfOrigin?.trim() ||
+          packingList.countryOfOrigin?.trim() ||
+          null;
+        if (!origin) {
+          throw new HttpError(
+            400,
+            `Line ${line.lineKey} is missing country of origin. Set it on the line or packing list header before approving.`,
+            { field: "countryOfOrigin", lineKey: line.lineKey },
+          );
+        }
+        if (!line.description?.trim() && !line.sku?.trim()) {
+          throw new HttpError(
+            400,
+            `Line ${line.lineKey} needs a SKU or description to import as a product`,
+            { field: "description", lineKey: line.lineKey },
+          );
+        }
+      }
+
+      const desiredSkus = linesToImport.map((line, index) =>
+        packingLineImportSku(line, index),
+      );
+      const existingSkuRows = await database
+        .select({ sku: products.sku })
+        .from(products)
+        .where(eq(products.shipmentId, shipment.id));
+      const allocatedSkus = allocateUniqueSkus(
+        desiredSkus,
+        existingSkuRows.map((row) => row.sku),
+      );
+
+      const packingListNumber = normalizeOptional(packingList.packingListNumber);
+      const importedProductIds: string[] = [];
+      const now = new Date();
+
+      await runSqliteTransactionAsync(sqliteHandle, async () => {
+        for (let i = 0; i < linesToImport.length; i += 1) {
+          const line = linesToImport[i]!;
+          const originalSku = desiredSkus[i]!;
+          const sku = allocatedSkus[i]!;
+          const productId = createId();
+          importedProductIds.push(productId);
+          const description =
+            productDescriptionFromExtractedLine(line) ||
+            line.sku?.trim() ||
+            originalSku;
+          const countryOfOrigin = (
+            line.countryOfOrigin?.trim() ||
+            packingList.countryOfOrigin?.trim() ||
+            ""
+          ).trim();
+          const unitPriceMajor =
+            line.unitPrice != null && Number.isFinite(line.unitPrice)
+              ? line.unitPrice
+              : 0;
+          const isCustoms =
+            existing.extraction.extractionKind === "customs_product_list";
+          const baseNote = isCustoms
+            ? packingListNumber
+              ? `Imported from customs product list ${packingListNumber}`
+              : "Imported from customs product list extraction"
+            : packingListNumber
+              ? `Imported from packing list ${packingListNumber}`
+              : "Imported from packing list extraction";
+          const priceNote =
+            line.unitPrice == null
+              ? isCustoms
+                ? " Extended line value was preserved separately; unit price was not on the document and was set to 0 for product import."
+                : " Unit price was not on the packing list and was set to 0 for product import."
+              : "";
+          const uomMissing = !line.unitOfMeasure?.trim();
+          const uomNote =
+            uomMissing && isCustoms
+              ? " Unit of measure was not on the customs product list; stored as EA for product persistence only."
+              : "";
+          const skuNote =
+            sku.toLowerCase() === originalSku.toLowerCase()
+              ? ""
+              : ` Original code: ${originalSku}.`;
+          const sectionNote = line.sectionLabel?.trim()
+            ? ` Section: ${line.sectionLabel.trim()}.`
+            : "";
+          const docHtsNote = line.documentHtsCode?.trim()
+            ? ` Document HTS ${line.documentHtsCode.trim()} preserved for comparison (not auto-applied).`
+            : "";
+          await database.insert(products).values({
+            id: productId,
+            shipmentId: shipment.id,
+            sku,
+            productName: productNameFromExtractedLine(line),
+            description,
+            // Never overwrite with document HTS — leave null for ClearEntry recommendations.
+            htsCode: null,
+            countryOfOrigin,
+            quantity: line.quantity!,
+            unitOfMeasure: (line.unitOfMeasure?.trim() || "EA").trim(),
+            unitPrice: toMinorUnits(unitPriceMajor),
+            grossWeight: line.grossWeight ?? null,
+            netWeight: line.netWeight ?? null,
+            notes:
+              `${baseNote}.${priceNote}${uomNote}${sectionNote}${docHtsNote}${skuNote}`.trim(),
+            sourceDocumentId: existing.extraction.documentId,
+            sourceExtractionId: existing.extraction.id,
+            sourceLineKey: line.lineKey,
+            createdAt: now,
+            updatedAt: now,
+          });
+
+          const attributes = classificationAttributesFromExtractedLine({
+            ...line,
+            documentHtsCode:
+              line.documentHtsCode ??
+              (line.sku &&
+              /^\d{4}(\.\d{2}){0,3}$/.test(line.sku.replace(/\s/g, ""))
+                ? line.sku.replace(/\s/g, "")
+                : null),
+          });
+          if (Object.keys(attributes).length > 0) {
+            await database.insert(productClassificationAttributes).values({
+              productId,
+              attributesJson: JSON.stringify(attributes),
+              updatedAt: now,
+            });
+          }
+        }
+
+        await database
+          .update(documentExtractions)
+          .set({
+            status: "approved",
+            warningsAcknowledged: true,
+            importedProductIdsJson: JSON.stringify(importedProductIds),
+            importedAt: now,
+            updatedAt: now,
+          })
+          .where(eq(documentExtractions.id, id));
+      });
+
+      await markComparisonsOutdatedForDocuments(database, [
+        existing.extraction.documentId,
+      ]);
+
+      try {
+        await compliance.screenProductsByIds(importedProductIds);
+      } catch {
+        // Advisory screening must not block packing list approval.
+      }
+
+      for (const productId of importedProductIds) {
+        webResearch.scheduleAutomaticResearchBackground(
+          productId,
+          "product_import",
+        );
+        assignedHtsValidation.scheduleValidationBackground(productId);
+      }
+
+      const updated = await findExtractionRow(id);
+      if (!updated) {
+        throw new HttpError(500, "Packing list approval did not persist");
+      }
+
+      const meta = await getShipmentProductTotals(
+        database,
+        shipment.id,
+        shipment.currency,
+      );
+
+      return {
+        data: {
+          extraction: mapRow(updated),
+          importedProductIds,
+        },
+        meta,
+      };
+    },
+  };
+}
+
+function packingLineImportSku(line: PackingLine, index: number) {
+  if (line.sku?.trim()) {
+    return line.sku.trim();
+  }
+  if (line.description?.trim()) {
+    return line.description
+      .trim()
+      .slice(0, 48)
+      .replace(/\s+/g, "_")
+      .replace(/[^\w.\-#]/g, "");
+  }
+  return `PL-LINE-${index + 1}`;
+}
+
+export const extractionsService = createExtractionsService();
+
+export function createExtractionsServiceWithRoots(options: {
+  database: Database;
+  documentsRoot: string;
+}) {
+  return createExtractionsService({
+    database: options.database,
+    storage: createDocumentStorage(options.documentsRoot),
+  });
+}

@@ -1,0 +1,3 @@
+Packing List Number,Packing List Date,Supplier,Consignee,Shipment Reference,Country of Origin,Total Packages,Total Gross Weight,Total Net Weight,Weight Unit,SKU,Description,Quantity,Unit of Measure,Packages,Gross Weight,Net Weight,Dimensions,Package References
+PL-CE-2001,2026-03-16,Shenzhen Bright Components,Atlas Import Partners,SHP-1001,China,15,420,390,KG,LCD-24,24-inch LED monitor,100,EA,10,280,260,60x40x40,CTN-1-10
+PL-CE-2001,2026-03-16,Shenzhen Bright Components,Atlas Import Partners,SHP-1001,China,15,420,390,KG,KB-101,Wired USB keyboard,400,EA,5,140,130,40x30x30,CTN-11-15

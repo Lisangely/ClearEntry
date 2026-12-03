@@ -1,0 +1,15 @@
+COMMERCIAL INVOICE
+ACME EXPORTS LTD
+Inv # CE-10442
+Issue Date: 03/14/2026
+Seller: ACME EXPORTS LTD
+Importer: CLEARENTRY BUYER INC
+Curr Code: USD
+Made In: China
+Incoterms: FOB
+Customer Order: PO-8891
+Total Invoice Amount: 1,250.00
+
+Item Description Qty Unit Price Amount Origin
+SKU-100 Widget A 10 50.00 500.00 CN
+SKU-200 Widget B 15 50.00 750.00 CN

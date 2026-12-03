@@ -1,0 +1,40 @@
+{
+  "name": "@clearentry/api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch --env-file-if-exists=.env src/index.ts",
+    "start": "tsx --env-file-if-exists=.env src/index.ts",
+    "build": "tsc --noEmit",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "db:generate": "drizzle-kit generate",
+    "db:migrate": "tsx --env-file-if-exists=.env src/database/migrate.ts",
+    "db:init": "tsx --env-file-if-exists=.env src/database/migrate.ts",
+    "db:seed": "tsx --env-file-if-exists=.env src/database/seed-demo.ts",
+    "db:inspect": "node --env-file-if-exists=.env ./scripts/inspect-db.mjs"
+  },
+  "dependencies": {
+    "@clearentry/shared": "*",
+    "@hono/node-server": "^2.1.6",
+    "@napi-rs/canvas": "^0.1.80",
+    "drizzle-orm": "^0.45.4",
+    "hono": "^4.13.17",
+    "pdf-lib": "^1.17.1",
+    "pdf-parse": "^2.4.5",
+    "pdfjs-dist": "^5.4.296",
+    "pdfkit": "^0.20.2",
+    "tesseract.js": "^7.0.0",
+    "xlsx": "^0.18.5",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.1",
+    "@types/pdfkit": "^0.17.7",
+    "drizzle-kit": "^0.31.11",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.0"
+  }
+}

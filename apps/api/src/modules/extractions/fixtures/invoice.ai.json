@@ -1,0 +1,22 @@
+{
+  "invoiceNumber": "AI-INV-1001",
+  "invoiceDate": "2026-03-01",
+  "supplier": "Mock Supplier Co",
+  "consignee": "ClearEntry Buyer LLC",
+  "currency": "USD",
+  "countryOfOrigin": "CN",
+  "invoiceTotal": 250,
+  "lines": [
+    {
+      "sku": "AI-SKU-1",
+      "description": "Mock widget",
+      "quantity": 10,
+      "unitOfMeasure": "EA",
+      "unitPrice": 25,
+      "lineTotal": 250,
+      "countryOfOrigin": "CN"
+    }
+  ],
+  "warnings": [],
+  "missingFields": []
+}

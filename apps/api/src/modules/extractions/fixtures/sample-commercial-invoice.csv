@@ -1,0 +1,3 @@
+Invoice Number,Invoice Date,Supplier,Consignee,Currency,Invoice Total,SKU,Description,Quantity,Unit of Measure,Unit Price,Line Total,Country of Origin
+INV-CE-1001,2026-03-15,Shenzhen Bright Components,Atlas Import Partners,USD,14950.00,LCD-24,24-inch LED monitor,100,EA,89.50,8950.00,China
+INV-CE-1001,2026-03-15,Shenzhen Bright Components,Atlas Import Partners,USD,14950.00,KB-101,Wired USB keyboard,400,EA,15.00,6000.00,China

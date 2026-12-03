@@ -1,0 +1,26 @@
+node_modules/
+dist/
+.vite/
+coverage/
+*.tsbuildinfo
+
+.env
+.env.local
+.env.*.local
+
+storage/*.sqlite
+storage/*.sqlite-journal
+storage/*.sqlite-wal
+storage/*.sqlite-shm
+storage/documents/**
+!storage/documents/.gitkeep
+
+.DS_Store
+Thumbs.db
+*.log
+
+# Local OCR / extraction debug artifacts
+tmp-*
+apps/tmp-*
+apps/api/tmp-*
+eng.traineddata

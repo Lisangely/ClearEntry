@@ -1,0 +1,27 @@
+{
+  "name": "clearentry",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "concurrently -k -n api,web -c blue,green \"npm run dev -w @clearentry/api\" \"npm run dev -w @clearentry/web\"",
+    "dev:api": "npm run dev -w @clearentry/api",
+    "dev:web": "npm run dev -w @clearentry/web",
+    "build": "npm run build -w @clearentry/shared && npm run build -w @clearentry/api && npm run build -w @clearentry/web",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "db:generate": "npm run db:generate -w @clearentry/api",
+    "db:migrate": "npm run db:migrate -w @clearentry/api",
+    "db:init": "npm run db:init -w @clearentry/api",
+    "db:seed": "npm run db:seed -w @clearentry/api"
+  },
+  "devDependencies": {
+    "concurrently": "^10.0.7"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
