@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Link, useParams } from "react-router";
+import { Link, useNavigate, useParams } from "react-router";
 import {
   emptyTransportDocument,
   type DocumentExtraction,
@@ -17,11 +17,14 @@ import { useToast } from "@/components/toast-provider";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { AssignSelectedValuePanel } from "@/features/documents/assign-selected-value-panel";
+import { DocumentApprovalOverlay } from "@/features/documents/document-approval-overlay";
 import {
   DocumentPreviewPane,
   type DocumentPreviewHighlight,
   type DocumentSelectionMode,
 } from "@/features/documents/document-preview-pane";
+import { formatApprovalError } from "@/features/documents/format-approval-error";
+import { useDocumentApproval } from "@/features/documents/use-document-approval";
 import { ApiError } from "@/services/api";
 import {
   applyTransportFields,
@@ -39,6 +42,10 @@ type LoadState = "loading" | "ready" | "error";
 export function TransportDocumentReviewPage() {
   const { shipmentId = "", documentId = "" } = useParams();
   const { pushToast } = useToast();
+  const navigate = useNavigate();
+  const approval = useDocumentApproval(
+    "Unable to apply transportation fields",
+  );
   const [loadState, setLoadState] = useState<LoadState>("loading");
   const [error, setError] = useState<string | null>(null);
   const [extraction, setExtraction] = useState<DocumentExtraction | null>(null);
@@ -211,31 +218,39 @@ export function TransportDocumentReviewPage() {
 
   async function handleConfirmApply() {
     if (!extractionId || !shipmentUpdatedAt) return;
-    try {
-      const result = await applyTransportFields(documentId, {
-        extractionId,
-        expectedShipmentUpdatedAt: shipmentUpdatedAt,
-        fields: selectedChanges.map((row) => ({
-          field: row.field,
-          value: proposed[row.field] || null,
-        })),
-      });
-      setConfirmOpen(false);
-      pushToast({
-        tone: "success",
-        title: "Shipment updated",
-        description: `Applied ${result.appliedFields.length} field(s).`,
-      });
-      await load();
-    } catch (err) {
+    const result = await approval.runApproval(async () => {
+      try {
+        const applied = await applyTransportFields(documentId, {
+          extractionId,
+          expectedShipmentUpdatedAt: shipmentUpdatedAt,
+          fields: selectedChanges.map((row) => ({
+            field: row.field,
+            value: proposed[row.field] || null,
+          })),
+        });
+        setConfirmOpen(false);
+        pushToast({
+          tone: "success",
+          title: "Document approved",
+          description: `Applied ${applied.appliedFields.length} field(s). Opening Shipment Details.`,
+        });
+        navigate(`/shipments/${shipmentId}`);
+      } catch (err) {
+        throw new Error(
+          formatApprovalError(err, "Unable to apply transportation fields"),
+        );
+      }
+    });
+
+    if (result.duplicate) return;
+    if (!result.ok) {
       pushToast({
         tone: "error",
         title: "Update failed",
         description:
-          err instanceof ApiError
-            ? err.message
-            : "Unable to apply transportation fields",
+          result.error ?? "Unable to apply transportation fields",
       });
+      approval.reset();
     }
   }
 
@@ -543,7 +558,7 @@ export function TransportDocumentReviewPage() {
             </Button>
             <Button
               type="button"
-              disabled={selectedChanges.length === 0}
+              disabled={selectedChanges.length === 0 || approval.isBusy}
               onClick={() => setConfirmOpen(true)}
             >
               Apply Selected Fields to Shipment
@@ -565,13 +580,20 @@ export function TransportDocumentReviewPage() {
         </div>
       </div>
 
+      <DocumentApprovalOverlay
+        phase={approval.phase}
+        label="Approving Document..."
+      />
+
       <ConfirmDialog
         open={confirmOpen}
         onOpenChange={setConfirmOpen}
         title="Confirm shipment updates"
         description={`You are about to update ${selectedChanges.length} shipment field${selectedChanges.length === 1 ? "" : "s"} using information extracted from this document.`}
-        confirmLabel="Confirm Updates"
+        confirmLabel={approval.isBusy ? "Approving..." : "Confirm Updates"}
         cancelLabel="Cancel"
+        busy={approval.isBusy}
+        keepOpenOnConfirm
         onConfirm={() => void handleConfirmApply()}
       >
         <ul className="mt-3 space-y-1 text-sm text-muted-foreground">

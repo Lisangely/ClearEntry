@@ -19,6 +19,11 @@ interface ConfirmDialogProps {
   tone?: "default" | "danger";
   onConfirm?: () => void;
   children?: ReactNode;
+  /** When true, confirm/cancel stay disabled and the dialog does not auto-close. */
+  busy?: boolean;
+  confirmDisabled?: boolean;
+  /** Keep the dialog open after confirm (e.g. while an async approval runs). */
+  keepOpenOnConfirm?: boolean;
 }
 
 export function ConfirmDialog({
@@ -31,9 +36,18 @@ export function ConfirmDialog({
   tone = "default",
   onConfirm,
   children,
+  busy = false,
+  confirmDisabled = false,
+  keepOpenOnConfirm = false,
 }: ConfirmDialogProps) {
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (busy && !next) return;
+        onOpenChange(next);
+      }}
+    >
       <DialogContent>
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
@@ -41,14 +55,21 @@ export function ConfirmDialog({
         </DialogHeader>
         {children}
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>
+          <Button
+            variant="outline"
+            disabled={busy}
+            onClick={() => onOpenChange(false)}
+          >
             {cancelLabel}
           </Button>
           <Button
             variant={tone === "danger" ? "destructive" : "default"}
+            disabled={busy || confirmDisabled}
             onClick={() => {
               onConfirm?.();
-              onOpenChange(false);
+              if (!keepOpenOnConfirm && !busy) {
+                onOpenChange(false);
+              }
             }}
           >
             {confirmLabel}

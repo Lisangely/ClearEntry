@@ -19,11 +19,14 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { AssignSelectedValuePanel } from "@/features/documents/assign-selected-value-panel";
+import { DocumentApprovalOverlay } from "@/features/documents/document-approval-overlay";
 import {
   DocumentPreviewPane,
   type DocumentPreviewHighlight,
   type DocumentSelectionMode,
 } from "@/features/documents/document-preview-pane";
+import { formatApprovalError } from "@/features/documents/format-approval-error";
+import { useDocumentApproval } from "@/features/documents/use-document-approval";
 import { ApiError } from "@/services/api";
 import {
   approveDocumentReview,
@@ -55,7 +58,8 @@ export function PackingListReviewPage() {
   const [error, setError] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [approving, setApproving] = useState(false);
+  const approval = useDocumentApproval("Unable to approve packing list");
+  const approving = approval.isBusy;
   const [extracting, setExtracting] = useState(false);
   const [acknowledgeWarnings, setAcknowledgeWarnings] = useState(false);
   const [approveOpen, setApproveOpen] = useState(false);
@@ -469,34 +473,40 @@ export function PackingListReviewPage() {
   }
 
   async function handleApprove() {
-    setApproving(true);
-    try {
-      if (dirty || canEdit) {
-        await updateDocumentReview(documentId, buildDraftPayload());
+    const result = await approval.runApproval(async () => {
+      try {
+        if (dirty || canEdit) {
+          await updateDocumentReview(documentId, buildDraftPayload());
+        }
+        const response = await approveDocumentReview(documentId, {
+          acknowledgeWarnings: true,
+        });
+        hydrate(response.data.extraction);
+        pushToast({
+          tone: "success",
+          title: "Document approved",
+          description:
+            response.data.importedProductIds.length === 1
+              ? "Approved document and imported 1 product into this shipment."
+              : `Approved document and imported ${response.data.importedProductIds.length} products into this shipment.`,
+        });
+        setApproveOpen(false);
+        navigate(`/shipments/${shipmentId}`);
+      } catch (err) {
+        throw new Error(
+          formatApprovalError(err, "Unable to approve packing list"),
+        );
       }
-      const response = await approveDocumentReview(documentId, {
-        acknowledgeWarnings: true,
-      });
-      hydrate(response.data.extraction);
-      pushToast({
-        tone: "success",
-        title: "Packing list approved",
-        description:
-          response.data.importedProductIds.length === 1
-            ? "Approved packing list and imported 1 product into this shipment."
-            : `Approved packing list and imported ${response.data.importedProductIds.length} products into this shipment.`,
-      });
-      setApproveOpen(false);
-      navigate(`/shipments/${shipmentId}`);
-    } catch (err) {
+    });
+
+    if (result.duplicate) return;
+    if (!result.ok) {
       pushToast({
         tone: "error",
         title: "Approval failed",
-        description:
-          err instanceof ApiError ? err.message : "Unable to approve packing list",
+        description: result.error ?? "Unable to approve packing list",
       });
-    } finally {
-      setApproving(false);
+      approval.reset();
     }
   }
 
@@ -1372,12 +1382,16 @@ export function PackingListReviewPage() {
         </div>
       )}
 
+      <DocumentApprovalOverlay phase={approval.phase} />
+
       <ConfirmDialog
         open={approveOpen}
         onOpenChange={setApproveOpen}
         title="Approve packing list?"
         description="Selected packing lines will be imported as shipment products (unit price 0 when missing). Packing data is also saved for document comparison."
         confirmLabel={approving ? "Approving..." : "Approve"}
+        busy={approving}
+        keepOpenOnConfirm
         onConfirm={() => {
           void handleApprove();
         }}

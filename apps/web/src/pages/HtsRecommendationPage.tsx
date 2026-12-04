@@ -728,23 +728,37 @@ export function HtsRecommendationPage() {
             </h2>
             <StatusBadge
               tone={
-                assignedValidation.status === "plausible_review_required"
-                  ? "info"
-                  : assignedValidation.status === "potential_mismatch" ||
-                      assignedValidation.status === "invalid_not_found" ||
-                      assignedValidation.status === "outdated_code"
-                    ? "danger"
-                    : "warning"
+                assignedValidation.status === "appears_appropriate"
+                  ? "success"
+                  : assignedValidation.status === "plausible_review_required"
+                    ? "info"
+                    : assignedValidation.status === "potential_mismatch" ||
+                        assignedValidation.status === "invalid_not_found" ||
+                        assignedValidation.status === "outdated_code"
+                      ? "danger"
+                      : "warning"
               }
             >
               {htsAssignedValidationStatusLabel(assignedValidation.status)}
             </StatusBadge>
           </div>
+          {assignedValidation.status === "appears_appropriate" ? (
+            <p className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-900">
+              Advisory only: the document/submitted HTS matches the top credible
+              candidate and passed compatibility checks. This is not a legal
+              certification. Nothing was auto-approved.
+            </p>
+          ) : null}
           {assignedValidation.status === "potential_mismatch" ||
           assignedValidation.status === "invalid_not_found" ||
           assignedValidation.status === "outdated_code" ? (
             <p className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-950">
               The submitted HTS code may not be appropriate for this product.
+            </p>
+          ) : null}
+          {assignedValidation.htsEditionLabel ? (
+            <p className="text-xs text-muted-foreground">
+              USITC edition: {assignedValidation.htsEditionLabel}
             </p>
           ) : null}
           <div className="grid gap-3 text-sm md:grid-cols-2">

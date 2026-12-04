@@ -41,6 +41,8 @@ function validationTone(
   status: HtsAssignedValidationStatus | "not_yet_validated",
 ): "success" | "info" | "warning" | "danger" | "neutral" {
   switch (status) {
+    case "appears_appropriate":
+      return "success";
     case "plausible_review_required":
       return "info";
     case "potential_mismatch":
@@ -581,7 +583,7 @@ export function ShipmentProductsPanel({
           </div>
 
           {bulkValidationSummary ? (
-            <div className="grid gap-2 rounded-lg border border-border bg-muted/20 p-3 text-xs sm:grid-cols-4 lg:grid-cols-7">
+            <div className="grid gap-2 rounded-lg border border-border bg-muted/20 p-3 text-xs sm:grid-cols-4 lg:grid-cols-8">
               <div>
                 <p className="text-muted-foreground">Total Products</p>
                 <p className="font-medium">{bulkValidationSummary.totalProducts}</p>
@@ -590,6 +592,12 @@ export function ShipmentProductsPanel({
                 <p className="text-muted-foreground">With HTS Codes</p>
                 <p className="font-medium">
                   {bulkValidationSummary.productsWithHtsCodes}
+                </p>
+              </div>
+              <div>
+                <p className="text-muted-foreground">Appears Appropriate</p>
+                <p className="font-medium">
+                  {bulkValidationSummary.appearsAppropriate}
                 </p>
               </div>
               <div>
@@ -636,11 +644,16 @@ export function ShipmentProductsPanel({
               onChange={(event) => setValidationFilter(event.target.value)}
             >
               <option value="all">All</option>
+              <option value="appears_appropriate">
+                HTS Code Appears Appropriate
+              </option>
               <option value="plausible_review_required">Plausible — Review</option>
-              <option value="potential_mismatch">Potential Mismatch</option>
+              <option value="potential_mismatch">Potential HTS Mismatch</option>
               <option value="invalid_not_found">Invalid Code</option>
               <option value="outdated_code">Outdated Code</option>
-              <option value="insufficient_information">Needs Information</option>
+              <option value="insufficient_information">
+                Needs More Information
+              </option>
               <option value="manual_review_required">Manual Review Required</option>
               <option value="not_yet_validated">Not Yet Validated</option>
             </select>

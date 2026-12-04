@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 export const HTS_ASSIGNED_VALIDATION_STATUSES = [
+  "appears_appropriate",
   "plausible_review_required",
   "potential_mismatch",
   "invalid_not_found",
@@ -31,7 +32,7 @@ export type HtsAssignedValidationDecision = z.infer<
 >;
 
 export const HTS_ASSIGNED_VALIDATION_ALGORITHM_VERSION =
-  "assigned-hts-validation-v1";
+  "assigned-hts-validation-v2";
 
 export const htsAssignedAlternativeSchema = z.object({
   htsCode: z.string(),
@@ -106,6 +107,7 @@ export type HtsAssignedValidationDecisionInput = z.infer<
 export const htsAssignedValidationBulkSummarySchema = z.object({
   totalProducts: z.number().int().nonnegative(),
   productsWithHtsCodes: z.number().int().nonnegative(),
+  appearsAppropriate: z.number().int().nonnegative(),
   plausibleReviewRequired: z.number().int().nonnegative(),
   potentialMismatches: z.number().int().nonnegative(),
   invalidOrOutdated: z.number().int().nonnegative(),
@@ -122,16 +124,18 @@ export function htsAssignedValidationStatusLabel(
   status: HtsAssignedValidationStatus,
 ) {
   switch (status) {
+    case "appears_appropriate":
+      return "HTS Code Appears Appropriate";
     case "plausible_review_required":
       return "Plausible — Review";
     case "potential_mismatch":
-      return "Potential Mismatch";
+      return "Potential HTS Mismatch";
     case "invalid_not_found":
       return "Invalid Code";
     case "outdated_code":
       return "Outdated Code";
     case "insufficient_information":
-      return "Needs Information";
+      return "Needs More Information";
     case "manual_review_required":
       return "Manual Review Required";
     case "not_yet_validated":

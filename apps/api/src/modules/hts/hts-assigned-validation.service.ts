@@ -24,6 +24,7 @@ import {
 } from "../../database/schema";
 import { HttpError } from "../../lib/http-error";
 import { parseOrThrow } from "../../lib/parse";
+import { refineAssignedValidationWithTopCandidate } from "./hts-assigned-confirmation";
 import { evaluateAssignedHtsCompatibility } from "./hts-assigned-compatibility";
 import {
   buildHtsIndexRow,
@@ -282,6 +283,7 @@ export function createHtsAssignedValidationService(options?: {
     shipmentId: string;
     submittedHtsCode: string;
     compatibility: ReturnType<typeof evaluateAssignedHtsCompatibility>;
+    refinement: ReturnType<typeof refineAssignedValidationWithTopCandidate>;
     alternatives: HtsAssignedAlternative[];
     documentHtsCode: string | null;
     edition: { id: string; editionLabel: string };
@@ -304,16 +306,16 @@ export function createHtsAssignedValidationService(options?: {
       normalizedSubmittedCode: input.compatibility.normalizedSubmittedCode,
       officialDescription: input.compatibility.officialDescription,
       hierarchyPath: input.compatibility.hierarchyPath,
-      status: input.compatibility.status,
-      explanation: input.compatibility.explanation,
+      status: input.refinement.status,
+      explanation: input.refinement.explanation,
       supportingEvidenceJson: JSON.stringify(
-        input.compatibility.supportingEvidence,
+        input.refinement.supportingEvidence,
       ),
       conflictingCharacteristicsJson: JSON.stringify(
-        input.compatibility.conflictingCharacteristics,
+        input.refinement.conflictingCharacteristics,
       ),
       missingInformationJson: JSON.stringify(
-        input.compatibility.missingInformation,
+        input.refinement.missingInformation,
       ),
       officialSourcesJson: JSON.stringify(input.compatibility.officialSources),
       codeKind: input.compatibility.codeKind,
@@ -430,29 +432,66 @@ export function createHtsAssignedValidationService(options?: {
       byNormalized: index.byNormalized,
     });
 
+    const query = buildHtsSearchQuery(
+      row.product.description,
+      mergedAttributes,
+      { productName: row.product.productName },
+    );
+    const ranked = query
+      ? rankHtsCandidates({
+          rows: index.rows,
+          byNormalized: index.byNormalized,
+          queryText: query,
+          attributes: {
+            ...mergedAttributes,
+            productType:
+              row.product.productName ?? mergedAttributes.productType ?? null,
+          },
+          limit: 8,
+          documentHtsHint: documentHint,
+        })
+      : { recommended: [] as ReturnType<typeof rankHtsCandidates>["recommended"] };
+
+    const topCredible = ranked.recommended.filter(
+      (candidate) =>
+        candidate.candidateLabel === "strong_candidate" ||
+        candidate.candidateLabel === "possible_candidate",
+    );
+
+    const refinement = refineAssignedValidationWithTopCandidate({
+      compatibility,
+      topCredible,
+    });
+
     const shouldSuggestAlternatives =
       options?.forceAlternatives === true ||
-      compatibility.status === "potential_mismatch" ||
-      compatibility.status === "invalid_not_found" ||
-      compatibility.status === "outdated_code" ||
-      compatibility.status === "manual_review_required";
+      refinement.status === "potential_mismatch" ||
+      refinement.status === "invalid_not_found" ||
+      refinement.status === "outdated_code" ||
+      refinement.status === "manual_review_required" ||
+      refinement.status === "insufficient_information" ||
+      refinement.status === "plausible_review_required";
 
-    const alternatives = shouldSuggestAlternatives
-      ? buildAlternatives({
-          compatibility,
-          index,
-          attributes: mergedAttributes,
-          productName: row.product.productName,
-          description: row.product.description,
-          submittedNormalized: compatibility.normalizedSubmittedCode,
-        })
-      : [];
+    const alternatives =
+      refinement.status === "appears_appropriate"
+        ? []
+        : shouldSuggestAlternatives
+          ? buildAlternatives({
+              compatibility,
+              index,
+              attributes: mergedAttributes,
+              productName: row.product.productName,
+              description: row.product.description,
+              submittedNormalized: compatibility.normalizedSubmittedCode,
+            })
+          : [];
 
     return persistValidation({
       productId: row.product.id,
       shipmentId: row.product.shipmentId,
       submittedHtsCode: submitted,
       compatibility,
+      refinement,
       alternatives,
       documentHtsCode,
       edition: {
@@ -547,6 +586,9 @@ export function createHtsAssignedValidationService(options?: {
       const summary: HtsAssignedValidationBulkSummary = {
         totalProducts: productRows.length,
         productsWithHtsCodes: withCodes.length,
+        appearsAppropriate: results.filter(
+          (row) => row.status === "appears_appropriate",
+        ).length,
         plausibleReviewRequired: results.filter(
           (row) => row.status === "plausible_review_required",
         ).length,

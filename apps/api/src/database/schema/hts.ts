@@ -396,7 +396,7 @@ export const htsAssignedCodeValidations = sqliteTable(
     uniqueIndex("hts_assigned_code_validations_product_uidx").on(table.productId),
     check(
       "hts_assigned_code_validations_status_check",
-      sql`${table.status} in ('plausible_review_required', 'potential_mismatch', 'invalid_not_found', 'outdated_code', 'insufficient_information', 'manual_review_required', 'not_yet_validated')`,
+      sql`${table.status} in ('appears_appropriate', 'plausible_review_required', 'potential_mismatch', 'invalid_not_found', 'outdated_code', 'insufficient_information', 'manual_review_required', 'not_yet_validated')`,
     ),
     check(
       "hts_assigned_code_validations_decision_check",

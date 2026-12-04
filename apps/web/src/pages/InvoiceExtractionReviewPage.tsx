@@ -31,11 +31,14 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { AssignSelectedValuePanel } from "@/features/documents/assign-selected-value-panel";
+import { DocumentApprovalOverlay } from "@/features/documents/document-approval-overlay";
 import {
   DocumentPreviewPane,
   type DocumentPreviewHighlight,
   type DocumentSelectionMode,
 } from "@/features/documents/document-preview-pane";
+import { formatApprovalError } from "@/features/documents/format-approval-error";
+import { useDocumentApproval } from "@/features/documents/use-document-approval";
 import { ApiError } from "@/services/api";
 import {
   approveDocumentReview,
@@ -87,7 +90,8 @@ export function InvoiceExtractionReviewPage() {
   const [error, setError] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [approving, setApproving] = useState(false);
+  const approval = useDocumentApproval("Unable to approve review");
+  const approving = approval.isBusy;
   const [extracting, setExtracting] = useState(false);
   const [acknowledgeWarnings, setAcknowledgeWarnings] = useState(false);
   const [approveOpen, setApproveOpen] = useState(false);
@@ -402,44 +406,40 @@ export function InvoiceExtractionReviewPage() {
   }
 
   async function handleApprove() {
-    setApproving(true);
-    try {
-      if (dirty || canEdit) {
-        await updateDocumentReview(documentId, buildDraftPayload());
+    const result = await approval.runApproval(async () => {
+      try {
+        if (dirty || canEdit) {
+          await updateDocumentReview(documentId, buildDraftPayload());
+        }
+        const response = await approveDocumentReview(documentId, {
+          lineKeys: lines
+            .filter((line) => line.selected !== false)
+            .map((l) => l.lineKey),
+          acknowledgeWarnings: true,
+        });
+        hydrate(response.data.extraction);
+        const importedCount = response.data.importedProductIds.length;
+        pushToast({
+          tone: "success",
+          title: "Document approved",
+          description: `${importedCount} product line(s) imported. Opening Shipment Details.`,
+        });
+        setApproveOpen(false);
+        navigate(`/shipments/${shipmentId}`);
+      } catch (err) {
+        throw new Error(formatApprovalError(err, "Unable to approve review"));
       }
-      const response = await approveDocumentReview(documentId, {
-        lineKeys: lines.filter((line) => line.selected !== false).map((l) => l.lineKey),
-        acknowledgeWarnings: true,
-      });
-      hydrate(response.data.extraction);
-      const importedCount = response.data.importedProductIds.length;
-      pushToast({
-        tone: "success",
-        title: "Products imported",
-        description: `${importedCount} product line(s) from the document were added to Products (HTS still empty). Opening Products to find HTS matches.`,
-      });
-      setApproveOpen(false);
-      navigate(
-        `/shipments/${shipmentId}?tab=products&findHts=1&imported=${importedCount}`,
-      );
-    } catch (err) {
-      const details =
-        err instanceof ApiError &&
-        err.details &&
-        typeof err.details === "object" &&
-        "issues" in err.details &&
-        Array.isArray((err.details as { issues?: unknown }).issues)
-          ? (err.details as { issues: string[] }).issues.join(" · ")
-          : null;
+    });
+
+    if (result.duplicate) return;
+    if (!result.ok) {
       pushToast({
         tone: "error",
         title: "Approval failed",
-        description:
-          details ||
-          (err instanceof ApiError ? err.message : "Unable to approve review"),
+        description: result.error ?? "Unable to approve review",
       });
-    } finally {
-      setApproving(false);
+      // Stay on review; preserve corrections; allow retry.
+      approval.reset();
     }
   }
 
@@ -1280,6 +1280,8 @@ export function InvoiceExtractionReviewPage() {
         </div>
       )}
 
+      <DocumentApprovalOverlay phase={approval.phase} />
+
       <ConfirmDialog
         open={approveOpen}
         onOpenChange={setApproveOpen}
@@ -1288,7 +1290,9 @@ export function InvoiceExtractionReviewPage() {
           toMinorUnits(calculatedTotal),
           currency || shipment?.currency || "USD",
         )} into this shipment. Existing manual products will not be changed.`}
-        confirmLabel={approving ? "Importing..." : "Approve & Import"}
+        confirmLabel={approving ? "Approving..." : "Approve & Import"}
+        busy={approving}
+        keepOpenOnConfirm
         onConfirm={() => {
           void handleApprove();
         }}
