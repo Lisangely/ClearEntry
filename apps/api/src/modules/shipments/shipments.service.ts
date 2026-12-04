@@ -8,6 +8,8 @@ import { type Database, db as defaultDb } from "../../database/client";
 import { createId } from "../../database/ids";
 import { companies, documents, shipments } from "../../database/schema";
 import { HttpError } from "../../lib/http-error";
+import { getDocumentStorage } from "../../storage";
+import type { ObjectStorage } from "../../storage/object-storage";
 import { recordAuditEvent } from "../audit/audit.service";
 import { getShipmentProductTotals } from "../products/products.totals";
 import { mapShipment } from "./shipments.mapper";
@@ -41,7 +43,10 @@ function isForeignKeyError(error: unknown) {
   return error.message.toLowerCase().includes("foreign key");
 }
 
-export function createShipmentsService(database: Database = defaultDb) {
+export function createShipmentsService(
+  database: Database = defaultDb,
+  storage: ObjectStorage = getDocumentStorage(),
+) {
   async function findCompany(companyId: string) {
     const rows = await database
       .select({
@@ -383,6 +388,55 @@ export function createShipmentsService(database: Database = defaultDb) {
       );
 
       return this.getById(id);
+    },
+
+    async remove(id: string) {
+      const existingRows = await database
+        .select()
+        .from(shipments)
+        .where(eq(shipments.id, id))
+        .limit(1);
+      const existing = existingRows[0];
+      if (!existing) {
+        throw new HttpError(404, "Shipment not found");
+      }
+
+      const documentRows = await database
+        .select({
+          id: documents.id,
+          storageKey: documents.storageKey,
+        })
+        .from(documents)
+        .where(eq(documents.shipmentId, id));
+
+      for (const document of documentRows) {
+        try {
+          await storage.deleteObject(document.storageKey);
+        } catch {
+          // Best-effort file cleanup; DB cascade still removes the document row.
+        }
+      }
+
+      await database.delete(shipments).where(eq(shipments.id, id));
+
+      await recordAuditEvent(
+        {
+          entityType: "shipment",
+          entityId: id,
+          shipmentId: null,
+          action: "deleted",
+          summary: `Shipment ${existing.reference} deleted`,
+          previousValues: {
+            reference: existing.reference,
+            status: existing.status,
+            companyId: existing.companyId,
+            documentCount: documentRows.length,
+          },
+        },
+        database,
+      );
+
+      return { data: { id, reference: existing.reference } };
     },
   };
 }

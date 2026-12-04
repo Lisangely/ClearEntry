@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Link, useParams, useSearchParams } from "react-router";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import {
   ArrowLeft,
   ClipboardCheck,
@@ -11,6 +11,7 @@ import {
   Pencil,
   RefreshCw,
   Ship,
+  Trash2,
 } from "lucide-react";
 import {
   SHIPMENT_STATUSES,
@@ -20,6 +21,7 @@ import {
   type ShipmentDetails,
   type ShipmentStatus,
 } from "@clearentry/shared";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import { EmptyState } from "@/components/empty-state";
 import { LoadingIndicator } from "@/components/loading-indicator";
 import { StatusBadge } from "@/components/status-badge";
@@ -50,7 +52,11 @@ import {
 } from "@/features/shipments/shipment-status";
 import { ApiError } from "@/services/api";
 import { listCompanies } from "@/services/companies";
-import { getShipment, updateShipment } from "@/services/shipments";
+import {
+  deleteShipment,
+  getShipment,
+  updateShipment,
+} from "@/services/shipments";
 
 type LoadState = "loading" | "ready" | "not_found" | "error";
 type ShipmentTab =
@@ -88,6 +94,7 @@ const tabItems: TabItem<ShipmentTab>[] = [
 
 export function ShipmentDetailPage() {
   const { shipmentId = "" } = useParams();
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { pushToast } = useToast();
   const [shipment, setShipment] = useState<ShipmentDetails | null>(null);
@@ -101,6 +108,8 @@ export function ShipmentDetailPage() {
   const [statusOpen, setStatusOpen] = useState(false);
   const [nextStatus, setNextStatus] = useState<ShipmentStatus>("draft");
   const [statusSaving, setStatusSaving] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   const loadShipment = useCallback(async () => {
     if (!shipmentId) {
@@ -219,6 +228,35 @@ export function ShipmentDetailPage() {
       });
     } finally {
       setStatusSaving(false);
+    }
+  }
+
+  async function handleDelete() {
+    if (!shipment || deleting) {
+      return;
+    }
+
+    setDeleting(true);
+    try {
+      const deleted = await deleteShipment(shipment.id);
+      pushToast({
+        tone: "success",
+        title: "Shipment deleted",
+        description: `${deleted.reference} was permanently removed.`,
+      });
+      setDeleteOpen(false);
+      navigate("/shipments");
+    } catch (err) {
+      pushToast({
+        tone: "error",
+        title: "Delete failed",
+        description:
+          err instanceof ApiError
+            ? err.message
+            : "Unable to delete shipment",
+      });
+    } finally {
+      setDeleting(false);
     }
   }
 
@@ -363,6 +401,15 @@ export function ShipmentDetailPage() {
                 <Pencil className="size-4" />
                 Edit Shipment
               </Button>
+              <Button
+                variant="outline"
+                className="border-red-200 text-red-700 hover:bg-red-50"
+                onClick={() => setDeleteOpen(true)}
+                disabled={deleting}
+              >
+                <Trash2 className="size-4" />
+                Delete Shipment
+              </Button>
             </div>
           </div>
         </div>
@@ -466,6 +513,24 @@ export function ShipmentDetailPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <ConfirmDialog
+        open={deleteOpen}
+        onOpenChange={(open) => {
+          if (!deleting) {
+            setDeleteOpen(open);
+          }
+        }}
+        title="Delete shipment?"
+        description={`${shipment.reference} and its products, documents, and related review data will be permanently removed. This cannot be undone.`}
+        confirmLabel={deleting ? "Deleting..." : "Delete Shipment"}
+        tone="danger"
+        busy={deleting}
+        keepOpenOnConfirm
+        onConfirm={() => {
+          void handleDelete();
+        }}
+      />
     </div>
   );
 }

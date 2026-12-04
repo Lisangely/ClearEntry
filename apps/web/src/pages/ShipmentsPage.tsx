@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router";
-import { Eye, Pencil, RefreshCw, Ship } from "lucide-react";
+import { Eye, Pencil, RefreshCw, Ship, Trash2 } from "lucide-react";
 import {
   SHIPMENT_STATUSES,
   type Company,
@@ -8,6 +8,7 @@ import {
   type Shipment,
   type ShipmentStatus,
 } from "@clearentry/shared";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import { DataTable, type DataTableColumn } from "@/components/data-table";
 import { EmptyState } from "@/components/empty-state";
 import { FilterControls } from "@/components/filter-controls";
@@ -37,6 +38,7 @@ import { ApiError } from "@/services/api";
 import { listCompanies } from "@/services/companies";
 import {
   createShipment,
+  deleteShipment,
   listShipments,
   updateShipment,
 } from "@/services/shipments";
@@ -67,6 +69,8 @@ export function ShipmentsPage() {
   const [statusTarget, setStatusTarget] = useState<Shipment | null>(null);
   const [nextStatus, setNextStatus] = useState<ShipmentStatus>("draft");
   const [statusSaving, setStatusSaving] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<Shipment | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
     const companyId = searchParams.get("companyId");
@@ -193,6 +197,35 @@ export function ShipmentsPage() {
     }
   }
 
+  async function handleDelete() {
+    if (!deleteTarget || deleting) {
+      return;
+    }
+
+    setDeleting(true);
+    try {
+      const deleted = await deleteShipment(deleteTarget.id);
+      pushToast({
+        tone: "success",
+        title: "Shipment deleted",
+        description: `${deleted.reference} was permanently removed.`,
+      });
+      setDeleteTarget(null);
+      await loadShipments();
+    } catch (err) {
+      pushToast({
+        tone: "error",
+        title: "Delete failed",
+        description:
+          err instanceof ApiError
+            ? err.message
+            : "Unable to delete shipment",
+      });
+    } finally {
+      setDeleting(false);
+    }
+  }
+
   const columns = useMemo<DataTableColumn<Shipment>[]>(
     () => [
       {
@@ -294,6 +327,15 @@ export function ShipmentsPage() {
               }}
             >
               <RefreshCw className="size-4" />
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label={`Delete ${row.reference}`}
+              onClick={() => setDeleteTarget(row)}
+            >
+              <Trash2 className="size-4 text-red-600" />
             </Button>
           </div>
         ),
@@ -488,6 +530,28 @@ export function ShipmentsPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        onOpenChange={(open) => {
+          if (!open && !deleting) {
+            setDeleteTarget(null);
+          }
+        }}
+        title="Delete shipment?"
+        description={
+          deleteTarget
+            ? `${deleteTarget.reference} and its products, documents, and related review data will be permanently removed. This cannot be undone.`
+            : "This shipment will be permanently removed."
+        }
+        confirmLabel={deleting ? "Deleting..." : "Delete Shipment"}
+        tone="danger"
+        busy={deleting}
+        keepOpenOnConfirm
+        onConfirm={() => {
+          void handleDelete();
+        }}
+      />
     </div>
   );
 }

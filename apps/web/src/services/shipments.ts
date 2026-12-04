@@ -68,6 +68,16 @@ export async function updateShipment(
   return response.data;
 }
 
+export async function deleteShipment(
+  id: string,
+): Promise<{ id: string; reference: string }> {
+  const response = await apiRequest<{ data: { id: string; reference: string } }>(
+    `/api/shipments/${id}`,
+    { method: "DELETE" },
+  );
+  return response.data;
+}
+
 function serializeShipmentPayload(
   input: CreateShipmentInput | UpdateShipmentInput | ListShipmentsQuery,
 ) {

@@ -173,6 +173,38 @@ describe("shipments API", () => {
     });
   });
 
+  it("deletes a shipment and returns 404 afterwards", async () => {
+    const company = await createCompany();
+    const created = await createShipment(company.id);
+    expect(created.response.status).toBe(201);
+    const shipmentId = created.body.data.id;
+
+    const app = createApp();
+    const deleted = await app.request(`/api/shipments/${shipmentId}`, {
+      method: "DELETE",
+    });
+    expect(deleted.status).toBe(200);
+    const deletedBody = (await deleted.json()) as {
+      data: { id: string; reference: string };
+    };
+    expect(deletedBody.data).toMatchObject({
+      id: shipmentId,
+      reference: created.reference,
+    });
+
+    // Already removed from tracking list so afterEach does not fail.
+    const trackedIndex = createdShipmentIds.indexOf(shipmentId);
+    if (trackedIndex >= 0) createdShipmentIds.splice(trackedIndex, 1);
+
+    const missing = await app.request(`/api/shipments/${shipmentId}`);
+    expect(missing.status).toBe(404);
+
+    const missingDelete = await app.request(`/api/shipments/${shipmentId}`, {
+      method: "DELETE",
+    });
+    expect(missingDelete.status).toBe(404);
+  });
+
   it("rejects invalid company references and invalid input", async () => {
     const app = createApp();
 

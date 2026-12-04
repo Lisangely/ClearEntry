@@ -51,6 +51,11 @@ export function createShipmentRoutes(
     return context.json({ data });
   });
 
+  routes.delete("/shipments/:id", async (context) => {
+    const result = await service.remove(context.req.param("id"));
+    return context.json(result);
+  });
+
   return routes;
 }
 
