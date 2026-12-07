@@ -22,10 +22,13 @@ export interface SupabaseAuthOptions {
   /** When false, missing Authorization is allowed (local MVP). */
   required: boolean;
   /**
-   * Resolve company memberships for a Supabase user id.
+   * Resolve company memberships for a Supabase user id (email optional fallback).
    * Injected so SQLite/Postgres backends can supply their own lookup.
    */
-  resolveMemberships: (supabaseUserId: string) => Promise<
+  resolveMemberships: (
+    supabaseUserId: string,
+    email?: string | null,
+  ) => Promise<
     Array<{ companyId: string; role: MembershipRole; status: string }>
   >;
 }
@@ -85,9 +88,12 @@ export function createSupabaseAuthMiddleware(options: SupabaseAuthOptions) {
         throw new HttpError(401, "Invalid or expired authentication token");
       }
 
-      const memberships = await options.resolveMemberships(data.user.id);
+      const memberships = await options.resolveMemberships(
+        data.user.id,
+        data.user.email,
+      );
       const active = memberships.filter(
-        (membership) => membership.status === "active",
+        (membership) => membership.status.trim().toLowerCase() === "active",
       );
 
       if (options.required && active.length === 0) {

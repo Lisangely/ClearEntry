@@ -74,6 +74,10 @@ describe("Supabase auth middleware", () => {
       error: null,
     });
 
+    const resolveMemberships = vi.fn(async () => [
+      { companyId: "co-1", role: "admin" as const, status: " Active " },
+    ]);
+
     const app = new Hono<{ Variables: AppVariables }>();
     app.use(
       "*",
@@ -81,9 +85,7 @@ describe("Supabase auth middleware", () => {
         url: "https://example.supabase.co",
         serviceRoleKey: "service-role",
         required: true,
-        resolveMemberships: async () => [
-          { companyId: "co-1", role: "admin", status: "active" },
-        ],
+        resolveMemberships,
       }),
     );
     app.get("/x", (c) => {
@@ -100,5 +102,46 @@ describe("Supabase auth middleware", () => {
     });
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ companyIds: ["co-1"] });
+    expect(resolveMemberships).toHaveBeenCalledWith(
+      "user-1",
+      "tester@example.com",
+    );
+  });
+
+  it("rejects authenticated users without an active membership", async () => {
+    getUser.mockResolvedValue({
+      data: {
+        user: { id: "user-2", email: "nobody@example.com" },
+      },
+      error: null,
+    });
+
+    const app = new Hono<{ Variables: AppVariables }>();
+    app.onError((error, c) => {
+      if (error instanceof HttpError) {
+        return c.json({ error: error.message }, error.status as 403);
+      }
+      return c.json({ error: "fail" }, 500);
+    });
+    app.use(
+      "*",
+      createSupabaseAuthMiddleware({
+        url: "https://example.supabase.co",
+        serviceRoleKey: "service-role",
+        required: true,
+        resolveMemberships: async () => [
+          { companyId: "co-1", role: "member", status: "disabled" },
+        ],
+      }),
+    );
+    app.get("/x", (c) => c.json({ ok: true }));
+
+    const res = await app.request("/x", {
+      headers: { Authorization: "Bearer good-token" },
+    });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({
+      error: "No active company membership",
+    });
   });
 });
