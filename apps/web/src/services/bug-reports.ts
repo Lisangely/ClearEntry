@@ -4,37 +4,20 @@ import type {
   CreateBugReportInput,
   UpdateBugReportInput,
 } from "@clearentry/shared";
-
-async function readError(response: Response) {
-  try {
-    const body = (await response.json()) as { error?: string };
-    return body.error || `Request failed (${response.status})`;
-  } catch {
-    return `Request failed (${response.status})`;
-  }
-}
+import { apiRequest } from "@/services/api";
 
 export async function createBugReport(
   input: CreateBugReportInput,
 ): Promise<BugReport> {
-  const response = await fetch("/api/bug-reports", {
+  const body = await apiRequest<{ data: BugReport }>("/api/bug-reports", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input),
   });
-  if (!response.ok) {
-    throw new Error(await readError(response));
-  }
-  const body = (await response.json()) as { data: BugReport };
   return body.data;
 }
 
 export async function listBugReports(): Promise<BugReport[]> {
-  const response = await fetch("/api/bug-reports");
-  if (!response.ok) {
-    throw new Error(await readError(response));
-  }
-  const body = (await response.json()) as BugReportListResponse;
+  const body = await apiRequest<BugReportListResponse>("/api/bug-reports");
   return body.data;
 }
 
@@ -42,14 +25,9 @@ export async function updateBugReport(
   id: string,
   input: UpdateBugReportInput,
 ): Promise<BugReport> {
-  const response = await fetch(`/api/bug-reports/${id}`, {
+  const body = await apiRequest<{ data: BugReport }>(`/api/bug-reports/${id}`, {
     method: "PATCH",
-    headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input),
   });
-  if (!response.ok) {
-    throw new Error(await readError(response));
-  }
-  const body = (await response.json()) as { data: BugReport };
   return body.data;
 }

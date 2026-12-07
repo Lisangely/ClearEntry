@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { logger } from "hono/logger";
+import { authConfigRoutes } from "./auth/auth-config.routes";
 import {
   createSupabaseAuthMiddleware,
   type AppVariables,
@@ -87,6 +88,7 @@ export function createApp(options?: {
   );
 
   app.route("/api", healthRoutes);
+  app.route("/api", authConfigRoutes);
 
   if (env.supabaseUrl && env.supabaseServiceRoleKey) {
     const authMiddleware = createSupabaseAuthMiddleware({
@@ -96,13 +98,15 @@ export function createApp(options?: {
       resolveMemberships: resolveCompanyMemberships,
     });
     app.use("/api/*", async (context, next) => {
-      // Render / load balancers must reach health/version without a JWT.
+      // Public bootstrap + Render health checks must work without a JWT.
       const path = context.req.path;
       if (
         path === "/api/health" ||
         path === "/health" ||
         path === "/api/version" ||
-        path === "/version"
+        path === "/version" ||
+        path === "/api/auth/config" ||
+        path === "/auth/config"
       ) {
         await next();
         return;

@@ -4,7 +4,7 @@ import type {
   DocumentType,
   ShipmentDocument,
 } from "@clearentry/shared";
-import { ApiError, apiRequest } from "@/services/api";
+import { ApiError, apiRequest, authorizedFetch } from "@/services/api";
 
 export interface ListDocumentsParams {
   search?: string;
@@ -65,10 +65,13 @@ export async function uploadShipmentDocument(
     body.append("notes", input.notes.trim());
   }
 
-  const response = await fetch(`/api/shipments/${shipmentId}/documents`, {
-    method: "POST",
-    body,
-  });
+  const response = await authorizedFetch(
+    `/api/shipments/${shipmentId}/documents`,
+    {
+      method: "POST",
+      body,
+    },
+  );
 
   if (!response.ok) {
     let message = `Upload failed (${response.status})`;
@@ -112,7 +115,7 @@ export async function fetchDocumentBlob(
   const url = inline
     ? `${document.downloadUrl}?inline=1`
     : document.downloadUrl;
-  const response = await fetch(url);
+  const response = await authorizedFetch(url);
   if (!response.ok) {
     throw new Error(`Unable to download document (${response.status})`);
   }

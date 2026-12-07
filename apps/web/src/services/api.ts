@@ -1,3 +1,5 @@
+import { getAccessToken } from "@/auth/access-token";
+
 export class ApiError extends Error {
   readonly status: number;
   readonly details?: unknown;
@@ -15,16 +17,35 @@ interface ApiErrorBody {
   details?: unknown;
 }
 
+/** Attach the current Supabase access token when present. */
+export function withAuthHeaders(init?: HeadersInit): Headers {
+  const headers = new Headers(init);
+  const accessToken = getAccessToken();
+  if (accessToken && !headers.has("Authorization")) {
+    headers.set("Authorization", `Bearer ${accessToken}`);
+  }
+  return headers;
+}
+
+export async function authorizedFetch(path: string, init?: RequestInit) {
+  return fetch(path, {
+    ...init,
+    headers: withAuthHeaders(init?.headers),
+  });
+}
+
 export async function apiRequest<T>(
   path: string,
   init?: RequestInit,
 ): Promise<T> {
-  const response = await fetch(path, {
+  const headers = withAuthHeaders(init?.headers);
+  if (!headers.has("Content-Type") && !(init?.body instanceof FormData)) {
+    headers.set("Content-Type", "application/json");
+  }
+
+  const response = await authorizedFetch(path, {
     ...init,
-    headers: {
-      "Content-Type": "application/json",
-      ...(init?.headers ?? {}),
-    },
+    headers,
   });
 
   if (!response.ok) {

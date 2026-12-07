@@ -29,7 +29,7 @@ import type {
   UpdateHtsReviewInput,
   VerifiedMatchLabel,
 } from "@clearentry/shared";
-import { apiRequest } from "@/services/api";
+import { apiRequest, authorizedFetch } from "@/services/api";
 
 export async function listHtsEditions() {
   const response = await apiRequest<HtsEditionListResponse>("/api/hts/editions");
@@ -513,7 +513,7 @@ export async function importHtsReference(input: {
   }
   form.set("importToken", input.importToken);
 
-  const response = await fetch("/api/hts/editions/import", {
+  const response = await authorizedFetch("/api/hts/editions/import", {
     method: "POST",
     body: form,
   });
