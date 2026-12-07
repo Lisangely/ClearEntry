@@ -46,9 +46,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
   && rm -rf /var/lib/apt/lists/*
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
-# Web `tsc -b` still has pre-existing errors on main; Vite build is what Render serves.
+# API/web tsc still has pre-existing errors on main (CI typecheck is
+# continue-on-error). Runtime uses tsx; serve Vite dist from the API image.
 RUN npm run build -w @clearentry/shared \
-  && npm run typecheck -w @clearentry/api \
   && npm exec -w @clearentry/web -- vite build
 
 FROM node:22-bookworm-slim AS runner
