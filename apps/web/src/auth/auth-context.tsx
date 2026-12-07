@@ -6,8 +6,10 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { useNavigate } from "react-router";
 import type { Session, SupabaseClient, User } from "@supabase/supabase-js";
 import { setAccessTokenGetter } from "@/auth/access-token";
+import { setUnauthorizedHandler } from "@/auth/unauthorized";
 import { getSupabaseBrowserClient } from "@/lib/supabase";
 import { getAuthConfig, type AuthConfig } from "@/services/auth-config";
 
@@ -31,7 +33,35 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+async function resolveTrustedSession(
+  client: SupabaseClient,
+  authRequired: boolean,
+): Promise<Session | null> {
+  const { data, error: sessionError } = await client.auth.getSession();
+  if (sessionError) {
+    throw sessionError;
+  }
+
+  let nextSession = data.session;
+  if (!nextSession) {
+    return null;
+  }
+
+  // Local storage can hold a residual session that looks unexpired but is
+  // rejected by Auth/API. When auth is required, validate with Auth server.
+  if (authRequired) {
+    const { data: userData, error: userError } = await client.auth.getUser();
+    if (userError || !userData.user) {
+      await client.auth.signOut({ scope: "local" });
+      return null;
+    }
+  }
+
+  return nextSession;
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
+  const navigate = useNavigate();
   const [status, setStatus] = useState<AuthStatus>("loading");
   const [error, setError] = useState<string | null>(null);
   const [config, setConfig] = useState<AuthConfig | null>(null);
@@ -65,17 +95,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         });
         setSupabase(client);
 
-        const { data, error: sessionError } = await client.auth.getSession();
+        const nextSession = await resolveTrustedSession(
+          client,
+          nextConfig.authRequired,
+        );
         if (cancelled) return;
-        if (sessionError) {
-          throw sessionError;
-        }
 
-        setSession(data.session);
+        setSession(nextSession);
 
         const { data: subscription } = client.auth.onAuthStateChange(
-          (_event, nextSession) => {
-            setSession(nextSession);
+          (_event, nextAuthSession) => {
+            setSession(nextAuthSession);
           },
         );
         unsubscribe = () => subscription.subscription.unsubscribe();
@@ -101,6 +131,33 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setAccessTokenGetter(() => session?.access_token ?? null);
     return () => setAccessTokenGetter(null);
   }, [session]);
+
+  useEffect(() => {
+    const authRequired = config?.authRequired ?? false;
+    setUnauthorizedHandler(() => {
+      // Only force login when AUTH_REQUIRED is on; local optional-auth stays open.
+      if (!authRequired) {
+        return;
+      }
+
+      setSession(null);
+      void supabase?.auth.signOut({ scope: "local" }).catch(() => {
+        // Ignore local sign-out failures; redirect still clears the shell.
+      });
+
+      if (window.location.pathname === "/login") {
+        return;
+      }
+
+      const from = `${window.location.pathname}${window.location.search}`;
+      navigate("/login", {
+        replace: true,
+        state: { from },
+      });
+    });
+
+    return () => setUnauthorizedHandler(null);
+  }, [config?.authRequired, navigate, supabase]);
 
   const value = useMemo<AuthContextValue>(
     () => ({
@@ -135,11 +192,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       },
       async refresh() {
         if (!supabase) return;
-        const { data, error: refreshError } = await supabase.auth.getSession();
-        if (refreshError) {
-          throw refreshError;
-        }
-        setSession(data.session);
+        const nextSession = await resolveTrustedSession(
+          supabase,
+          config?.authRequired ?? false,
+        );
+        setSession(nextSession);
       },
     }),
     [config, error, session, status, supabase],

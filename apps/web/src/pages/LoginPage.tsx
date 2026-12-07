@@ -44,7 +44,7 @@ export function LoginPage() {
     return <Navigate to={resolveReturnTo(location.state)} replace />;
   }
 
-  const authConfigured = Boolean(supabase);
+  const authConfigured = Boolean(supabase) && status === "ready";
   const returnTo = resolveReturnTo(location.state);
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
