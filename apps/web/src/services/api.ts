@@ -1,4 +1,5 @@
 import { getAccessToken } from "@/auth/access-token";
+import { notifyUnauthorized } from "@/auth/unauthorized";
 
 export class ApiError extends Error {
   readonly status: number;
@@ -17,6 +18,16 @@ interface ApiErrorBody {
   details?: unknown;
 }
 
+/** Paths that may return 401 without meaning the SPA session is invalid. */
+function shouldIgnoreUnauthorized(path: string) {
+  return (
+    path === "/api/auth/config" ||
+    path.startsWith("/api/auth/config?") ||
+    path === "/auth/config" ||
+    path.startsWith("/auth/config?")
+  );
+}
+
 /** Attach the current Supabase access token when present. */
 export function withAuthHeaders(init?: HeadersInit): Headers {
   const headers = new Headers(init);
@@ -28,10 +39,16 @@ export function withAuthHeaders(init?: HeadersInit): Headers {
 }
 
 export async function authorizedFetch(path: string, init?: RequestInit) {
-  return fetch(path, {
+  const response = await fetch(path, {
     ...init,
     headers: withAuthHeaders(init?.headers),
   });
+
+  if (response.status === 401 && !shouldIgnoreUnauthorized(path)) {
+    notifyUnauthorized();
+  }
+
+  return response;
 }
 
 export async function apiRequest<T>(
