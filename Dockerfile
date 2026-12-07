@@ -1,6 +1,8 @@
 # ClearEntry — single Free Web Service image (API + Vite web).
 # Includes native canvas deps for PDF→PNG OCR (tesseract.js).
 # Do not bake secrets into the image; pass them as Render env vars.
+# npm workspaces hoist deps to /app/node_modules — do not COPY nested
+# workspace node_modules paths (they often do not exist after npm ci).
 
 FROM node:22-bookworm-slim AS deps
 WORKDIR /app
@@ -43,9 +45,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     librsvg2-dev \
   && rm -rf /var/lib/apt/lists/*
 COPY --from=deps /app/node_modules ./node_modules
-COPY --from=deps /app/apps/api/node_modules ./apps/api/node_modules
-COPY --from=deps /app/apps/web/node_modules ./apps/web/node_modules
-COPY --from=deps /app/packages/shared/node_modules ./packages/shared/node_modules
 COPY . .
 # Web `tsc -b` still has pre-existing errors on main; Vite build is what Render serves.
 RUN npm run build -w @clearentry/shared \
@@ -59,11 +58,9 @@ ENV HOST=0.0.0.0
 ENV PORT=3001
 ENV SERVE_WEB=true
 ENV APP_CHANNEL=beta
-# Prefer Postgres + Supabase Storage on Render (ephemeral disk).
-# Until full route cutover, Render may use sqlite for functional smoke;
-# set DATABASE_PROVIDER explicitly in the Render dashboard.
-ENV DATABASE_PROVIDER=postgres
-ENV STORAGE_PROVIDER=supabase
+# Default Dockerfile hints; Render dashboard env overrides for Free smoke.
+ENV DATABASE_PROVIDER=sqlite
+ENV STORAGE_PROVIDER=local
 ARG APP_BUILD_ID=local
 ARG APP_BUILD_DATE
 ENV APP_BUILD_ID=$APP_BUILD_ID
@@ -80,15 +77,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
   && rm -rf /var/lib/apt/lists/* \
   && useradd --system --uid 10001 --create-home clearentry
 COPY --from=deps /app/node_modules ./node_modules
-COPY --from=deps /app/apps/api/node_modules ./apps/api/node_modules
-COPY --from=deps /app/packages/shared/node_modules ./packages/shared/node_modules
 COPY package.json package-lock.json ./
 COPY apps/api ./apps/api
 COPY packages/shared ./packages/shared
 COPY scripts ./scripts
 COPY --from=build /app/apps/web/dist ./apps/web/dist
+# Ensure sqlite/local storage paths exist for Free smoke (ephemeral).
+RUN mkdir -p storage/documents \
+  && chown -R clearentry:clearentry /app
 USER clearentry
 EXPOSE 3001
 HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
   CMD node -e "fetch('http://127.0.0.1:'+(process.env.PORT||3001)+'/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
-CMD ["npm", "run", "start", "-w", "@clearentry/api"]
+# Migrate local SQLite on boot for Free smoke (ephemeral disk); no-op when already applied.
+CMD ["sh", "-c", "npm run db:migrate -w @clearentry/api && npm run start -w @clearentry/api"]
