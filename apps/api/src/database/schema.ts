@@ -12,6 +12,7 @@ export type {
 } from "./constants";
 
 export { companies } from "./schema/companies";
+export { bugReports } from "./schema/bug-reports";
 export { shipments } from "./schema/shipments";
 export { products } from "./schema/products";
 export { documents } from "./schema/documents";

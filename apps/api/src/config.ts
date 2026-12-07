@@ -79,6 +79,18 @@ const envSchema = z.object({
   ),
   /** Optional override for OCR / PDF temp files (defaults to os.tmpdir()). */
   OCR_TEMP_DIR: z.preprocess(emptyToUndefined, z.string().optional()),
+  /** Visible build badge + soft-update id (set by CI / Render). */
+  APP_BUILD_ID: z.preprocess(emptyToUndefined, z.string().optional()),
+  APP_BUILD_DATE: z.preprocess(emptyToUndefined, z.string().optional()),
+  APP_CHANNEL: z.preprocess((value) => {
+    if (typeof value !== "string" || value.trim() === "") return undefined;
+    return value.trim().toLowerCase();
+  }, z.enum(["local", "beta", "production"]).optional()),
+  /** Serve Vite dist from the API process (single Render Free service). */
+  SERVE_WEB: z.preprocess((value) => {
+    if (typeof value !== "string" || value.trim() === "") return undefined;
+    return value.trim().toLowerCase();
+  }, z.enum(["true", "false", "1", "0"]).optional()),
   AI_EXTRACTION_ENABLED: z.preprocess((value) => {
     if (typeof value !== "string" || value.trim() === "") return undefined;
     return value.trim().toLowerCase();
@@ -191,6 +203,10 @@ const parsed = envSchema.parse({
   MAX_UPLOAD_BYTES: process.env.MAX_UPLOAD_BYTES,
   HTS_IMPORT_TOKEN: process.env.HTS_IMPORT_TOKEN,
   OCR_TEMP_DIR: process.env.OCR_TEMP_DIR,
+  APP_BUILD_ID: process.env.APP_BUILD_ID,
+  APP_BUILD_DATE: process.env.APP_BUILD_DATE,
+  APP_CHANNEL: process.env.APP_CHANNEL,
+  SERVE_WEB: process.env.SERVE_WEB,
   AI_EXTRACTION_ENABLED: process.env.AI_EXTRACTION_ENABLED,
   AI_PROVIDER: process.env.AI_PROVIDER,
   AI_MODEL: process.env.AI_MODEL,
@@ -246,6 +262,13 @@ export const env = {
   ocrTempDir: parsed.OCR_TEMP_DIR
     ? resolveRepoPath(parsed.OCR_TEMP_DIR)
     : null,
+  appBuildId: parsed.APP_BUILD_ID ?? null,
+  appBuildDate: parsed.APP_BUILD_DATE ?? null,
+  appChannel: parsed.APP_CHANNEL ?? null,
+  serveWeb:
+    parsed.SERVE_WEB === "true" ||
+    parsed.SERVE_WEB === "1" ||
+    (parsed.SERVE_WEB == null && process.env.NODE_ENV === "production"),
   aiExtractionEnabled:
     parsed.AI_EXTRACTION_ENABLED === "true" ||
     parsed.AI_EXTRACTION_ENABLED === "1",

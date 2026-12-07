@@ -1,6 +1,8 @@
 import { Link } from "react-router";
 import { Menu } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { ReportBugDialog } from "@/components/report-bug-dialog";
+import { VersionBadge } from "@/components/version-badge";
 import { getNavItemByPath } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
 
@@ -8,9 +10,19 @@ interface TopbarProps {
   pathname: string;
   onMenuClick: () => void;
   className?: string;
+  versionLabel?: string | null;
+  versionChannel?: "local" | "beta" | "production";
+  buildId?: string | null;
 }
 
-export function Topbar({ pathname, onMenuClick, className }: TopbarProps) {
+export function Topbar({
+  pathname,
+  onMenuClick,
+  className,
+  versionLabel,
+  versionChannel = "local",
+  buildId,
+}: TopbarProps) {
   const current = getNavItemByPath(pathname);
   const isCompanyDetail = /^\/companies\/[^/]+$/.test(pathname);
   const isShipmentDetail = /^\/shipments\/[^/]+$/.test(pathname);
@@ -78,10 +90,11 @@ export function Topbar({ pathname, onMenuClick, className }: TopbarProps) {
         </div>
 
         <div className="flex items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700">
-            <span className="size-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
-            Local
-          </span>
+          <ReportBugDialog buildId={buildId} triggerClassName="hidden sm:inline-flex" />
+          <VersionBadge
+            label={versionLabel ?? "ClearEntry Local — loading…"}
+            channel={versionChannel}
+          />
         </div>
       </div>
     </header>
