@@ -131,15 +131,25 @@ export function mapPackingHeaderIndexes(headers: string[]) {
     [PackingHeaderField, string[]]
   >) {
     let bestIndex = -1;
-    let bestAliasLength = -1;
+    let bestScore = -1;
     normalized.forEach((header, index) => {
       for (const alias of aliases) {
+        const exact = header === alias;
+        const partial = !exact && header.includes(alias);
+        // "Total Packages" must not steal line-level Packages / Gross Weight columns.
         if (
-          (header === alias || header.includes(alias)) &&
-          alias.length > bestAliasLength
+          partial &&
+          header.startsWith("total ") &&
+          !alias.startsWith("total ")
         ) {
+          continue;
+        }
+        if (!exact && !partial) continue;
+        // Prefer exact header matches over substring matches of equal/longer totals.
+        const score = exact ? alias.length + 1_000 : alias.length;
+        if (score > bestScore) {
           bestIndex = index;
-          bestAliasLength = alias.length;
+          bestScore = score;
         }
       }
     });
@@ -147,7 +157,7 @@ export function mapPackingHeaderIndexes(headers: string[]) {
       claims.push({
         field,
         index: bestIndex,
-        aliasLength: bestAliasLength,
+        aliasLength: bestScore,
       });
     }
   }

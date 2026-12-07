@@ -202,8 +202,9 @@ export function repairOcrTariffToken(raw: string) {
     .replace(/^[Ss]{2}/, "85")
     .replace(/^[Bb][Ss5]/, "85")
     // 8528 often OCR'd as s8s5 / s8s528 (echoed "28"): "s8s528.59.0000" → 8528.59.0000
-    .replace(/^[Ss]8[Ss]5?28/, "8528")
-    .replace(/^[Ss]8[Ss]5/, "8528")
+    // Also allow mid-token forms when punctuation/OCR noise preceded the chapter.
+    .replace(/(^|[^0-9])[Ss]8[Ss]5?28/g, "$18528")
+    .replace(/(^|[^0-9])[Ss]8[Ss]5(?!\d)/g, "$18528")
     .replace(/[Ss]/g, "5")
     .replace(/[OoQqDd]/g, "0")
     .replace(/[Il|]/g, "1")
@@ -227,7 +228,10 @@ function formatTariffDigits(raw: string | null | undefined) {
     digits === "5855285900" ||
     digits === "585528590000" ||
     digits === "52555000" ||
-    digits === "85285900"
+    digits === "85285900" ||
+    // s8s528 with S→5 fallback before chapter repair: 585528… or truncated 5528…
+    digits === "5528590000" ||
+    digits === "58552859000"
   ) {
     digits = "8528590000";
   } else if (digits.length === 9 && /^52859/.test(digits)) {

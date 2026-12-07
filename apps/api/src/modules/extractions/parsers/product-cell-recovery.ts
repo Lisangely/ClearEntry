@@ -13,8 +13,8 @@ function repairOcrTariffToken(raw: string) {
     .replace(/^[Ss]{2}/, "85")
     .replace(/^[Bb][Ss5]/, "85")
     // 8528 often OCR'd as s8s5 / s8s528 (echoed "28")
-    .replace(/^[Ss]8[Ss]5?28/, "8528")
-    .replace(/^[Ss]8[Ss]5/, "8528")
+    .replace(/(^|[^0-9])[Ss]8[Ss]5?28/g, "$18528")
+    .replace(/(^|[^0-9])[Ss]8[Ss]5(?!\d)/g, "$18528")
     .replace(/[Ss]/g, "5")
     .replace(/[OoQqDd]/g, "0")
     .replace(/[Il|]/g, "1")
@@ -98,7 +98,9 @@ function formatTariffDigits(raw: string | null | undefined): string | null {
     digits === "5855285900" ||
     digits === "585528590000" ||
     digits === "52555000" ||
-    digits === "85285900"
+    digits === "85285900" ||
+    digits === "5528590000" ||
+    digits === "58552859000"
   ) {
     digits = "8528590000";
   } else if (digits.length === 9 && /^52859/.test(digits)) {
