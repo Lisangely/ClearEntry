@@ -14,7 +14,7 @@ See also `BETA_ENV_CHECKLIST.md` for the full env key list (**no secret values**
 4. Optionally migrate local data:
    `npm run db:migrate:sqlite-to-pg -w @clearentry/api -- --dry-run`
    then `--execute` only after reviewing the report.
-5. Create Supabase Auth users (admin + tester) and insert `company_memberships`.
+5. Create Supabase Auth users (admin + tester). Membership rows are optional for beta access.
 6. In Render Dashboard (**Free** Web Service `clearentry-beta`):
    - Connect repo `Lisangely/ClearEntry` (public OK per Lisangely)
    - Branch: `beta`

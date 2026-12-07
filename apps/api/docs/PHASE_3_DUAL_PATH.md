@@ -73,5 +73,6 @@ path and migrate tooling switch.
 ## Auth
 
 - JWT validated **server-side** with Supabase Admin `auth.getUser(token)`.
-- Company scoping via `company_memberships` (Postgres).
+- Valid Supabase JWT is enough for access when `AUTH_REQUIRED=true`.
+- `company_memberships` stays available for optional company scoping later.
 - `/api/health` stays public for Render health checks.

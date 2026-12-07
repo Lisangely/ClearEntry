@@ -88,6 +88,8 @@ export function createSupabaseAuthMiddleware(options: SupabaseAuthOptions) {
         throw new HttpError(401, "Invalid or expired authentication token");
       }
 
+      // Memberships are optional context for future company scoping.
+      // A valid Supabase credential is enough to access the private beta.
       const memberships = await options.resolveMemberships(
         data.user.id,
         data.user.email,
@@ -95,10 +97,6 @@ export function createSupabaseAuthMiddleware(options: SupabaseAuthOptions) {
       const active = memberships.filter(
         (membership) => membership.status.trim().toLowerCase() === "active",
       );
-
-      if (options.required && active.length === 0) {
-        throw new HttpError(403, "No active company membership");
-      }
 
       const roleByCompanyId: Record<string, MembershipRole> = {};
       for (const membership of active) {

@@ -108,7 +108,7 @@ describe("Supabase auth middleware", () => {
     );
   });
 
-  it("rejects authenticated users without an active membership", async () => {
+  it("allows authenticated users without an active membership", async () => {
     getUser.mockResolvedValue({
       data: {
         user: { id: "user-2", email: "nobody@example.com" },
@@ -117,12 +117,6 @@ describe("Supabase auth middleware", () => {
     });
 
     const app = new Hono<{ Variables: AppVariables }>();
-    app.onError((error, c) => {
-      if (error instanceof HttpError) {
-        return c.json({ error: error.message }, error.status as 403);
-      }
-      return c.json({ error: "fail" }, 500);
-    });
     app.use(
       "*",
       createSupabaseAuthMiddleware({
@@ -134,14 +128,21 @@ describe("Supabase auth middleware", () => {
         ],
       }),
     );
-    app.get("/x", (c) => c.json({ ok: true }));
+    app.get("/x", (c) => {
+      const auth = c.get("auth");
+      return c.json({
+        userId: auth?.user.id,
+        companyIds: auth?.companyIds,
+      });
+    });
 
     const res = await app.request("/x", {
       headers: { Authorization: "Bearer good-token" },
     });
-    expect(res.status).toBe(403);
+    expect(res.status).toBe(200);
     expect(await res.json()).toEqual({
-      error: "No active company membership",
+      userId: "user-2",
+      companyIds: [],
     });
   });
 });
