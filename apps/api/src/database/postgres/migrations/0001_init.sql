@@ -38,7 +38,7 @@ CREATE TABLE IF NOT EXISTS "audit_events" (
 	"previous_values_json" text,
 	"new_values_json" text,
 	"metadata_json" text,
-	"created_at" bigint DEFAULT ((EXTRACT(EPOCH FROM NOW()) * 1000)::bigint) NOT NULLnull
+	"created_at" bigint DEFAULT ((EXTRACT(EPOCH FROM NOW()) * 1000)::bigint) NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS "cbp_ruling_relationships" (
@@ -48,7 +48,7 @@ CREATE TABLE IF NOT EXISTS "cbp_ruling_relationships" (
 	"related_ruling_number" text NOT NULL,
 	"relationship_type" text NOT NULL,
 	"source_reference" text,
-	"created_at" bigint DEFAULT ((EXTRACT(EPOCH FROM NOW()) * 1000)::bigint) NOT NULLnull,
+	"created_at" bigint DEFAULT ((EXTRACT(EPOCH FROM NOW()) * 1000)::bigint) NOT NULL,
 	CONSTRAINT "cbp_ruling_relationships_type_check" CHECK("relationship_type" in ('modifies', 'modified_by', 'revokes', 'revoked_by', 'supersedes', 'superseded_by', 'related'))
 );
 
@@ -96,7 +96,7 @@ CREATE TABLE IF NOT EXISTS "classification_evidence" (
 	"conflicting_facts_json" text DEFAULT '[]' NOT NULL,
 	"review_status" text DEFAULT 'suggested' NOT NULL,
 	"payload_json" text DEFAULT '{}' NOT NULL,
-	"created_at" bigint DEFAULT ((EXTRACT(EPOCH FROM NOW()) * 1000)::bigint) NOT NULLnull,
+	"created_at" bigint DEFAULT ((EXTRACT(EPOCH FROM NOW()) * 1000)::bigint) NOT NULL,
 	CONSTRAINT "classification_evidence_type_check" CHECK("evidence_type" in ('hts_hierarchy', 'legal_note', 'gri_consideration', 'cbp_ruling', 'product_attribute', 'user_note')),
 	CONSTRAINT "classification_evidence_review_check" CHECK("review_status" in ('suggested', 'accepted', 'rejected', 'needs_review'))
 );
@@ -113,7 +113,7 @@ CREATE TABLE IF NOT EXISTS "classification_questions" (
 	"allow_free_text" bigint DEFAULT 1 NOT NULL,
 	"status" text DEFAULT 'pending' NOT NULL,
 	"priority" bigint DEFAULT 0 NOT NULL,
-	"created_at" bigint DEFAULT ((EXTRACT(EPOCH FROM NOW()) * 1000)::bigint) NOT NULLnull,
+	"created_at" bigint DEFAULT ((EXTRACT(EPOCH FROM NOW()) * 1000)::bigint) NOT NULL,
 	CONSTRAINT "classification_questions_status_check" CHECK("status" in ('pending', 'answered', 'skipped', 'outdated'))
 );
 
@@ -254,7 +254,7 @@ CREATE TABLE IF NOT EXISTS "document_ocr_pages" (
 	"processing_status" text NOT NULL,
 	"warnings_json" text DEFAULT '[]' NOT NULL,
 	"processed_at" bigint DEFAULT ((EXTRACT(EPOCH FROM NOW()) * 1000)::bigint) NOT NULL,
-	"created_at" bigint DEFAULT ((EXTRACT(EPOCH FROM NOW()) * 1000)::bigint) NOT NULL, "page_width" bigint, "page_height" bigint, "mean_confidence" double precision, "has_spatial_data" bigint DEFAULT 0 NOT NULL, "segments_json" text DEFAULT '[]' NOT NULL, "preprocess_applied_json" text DEFAULT '[]' NOT NULLnull,
+	"created_at" bigint DEFAULT ((EXTRACT(EPOCH FROM NOW()) * 1000)::bigint) NOT NULL, "page_width" bigint, "page_height" bigint, "mean_confidence" double precision, "has_spatial_data" bigint DEFAULT 0 NOT NULL, "segments_json" text DEFAULT '[]' NOT NULL, "preprocess_applied_json" text DEFAULT '[]' NOT NULL,
 	CONSTRAINT "document_ocr_pages_method_check" CHECK("extraction_method" in ('pdf_text', 'local_ocr', 'skipped', 'failed')),
 	CONSTRAINT "document_ocr_pages_status_check" CHECK("processing_status" in ('completed', 'partial', 'failed', 'skipped'))
 );
@@ -298,7 +298,7 @@ CREATE TABLE IF NOT EXISTS "duty_estimates" (
 	"is_stale" bigint DEFAULT 0 NOT NULL,
 	"superseded_by_id" text,
 	"created_at" bigint DEFAULT ((EXTRACT(EPOCH FROM NOW()) * 1000)::bigint) NOT NULL,
-	"updated_at" bigint DEFAULT ((EXTRACT(EPOCH FROM NOW()) * 1000)::bigint) NOT NULLnull,
+	"updated_at" bigint DEFAULT ((EXTRACT(EPOCH FROM NOW()) * 1000)::bigint) NOT NULL,
 	CONSTRAINT "duty_estimates_rate_type_check" CHECK("rate_type" in ('ad_valorem', 'free', 'specific', 'compound', 'special_conditional', 'unsupported', 'missing')),
 	CONSTRAINT "duty_estimates_status_check" CHECK("calculation_status" in ('not_calculated', 'ready_for_review', 'requires_additional_information', 'requires_additional_duty_review', 'partial_estimate', 'reviewed', 'approved_estimate', 'stale'))
 );
@@ -324,7 +324,7 @@ CREATE TABLE IF NOT EXISTS "extraction_jobs" (
 	"started_at" bigint,
 	"finished_at" bigint,
 	"created_at" bigint DEFAULT ((EXTRACT(EPOCH FROM NOW()) * 1000)::bigint) NOT NULL,
-	"updated_at" bigint DEFAULT ((EXTRACT(EPOCH FROM NOW()) * 1000)::bigint) NOT NULLnull,
+	"updated_at" bigint DEFAULT ((EXTRACT(EPOCH FROM NOW()) * 1000)::bigint) NOT NULL,
 	CONSTRAINT "extraction_jobs_status_check" CHECK("status" in ('pending', 'preparing', 'extracting_text', 'ai_processing', 'validating', 'completed', 'partial', 'failed', 'cancelled'))
 );
 
@@ -355,7 +355,7 @@ CREATE TABLE IF NOT EXISTS "hts_assigned_code_validations" (
 	"decision_notes" text,
 	"selected_alternative_code" text,
 	"validated_at" bigint DEFAULT ((EXTRACT(EPOCH FROM NOW()) * 1000)::bigint) NOT NULL,
-	"updated_at" bigint DEFAULT ((EXTRACT(EPOCH FROM NOW()) * 1000)::bigint) NOT NULLnull,
+	"updated_at" bigint DEFAULT ((EXTRACT(EPOCH FROM NOW()) * 1000)::bigint) NOT NULL,
 	CONSTRAINT "hts_assigned_code_validations_status_check" CHECK("status" in ('plausible_review_required', 'potential_mismatch', 'invalid_not_found', 'outdated_code', 'insufficient_information', 'manual_review_required', 'not_yet_validated')),
 	CONSTRAINT "hts_assigned_code_validations_decision_check" CHECK("decision" in ('keep_existing', 'select_alternative', 'request_more_information', 'manual_review', 'pending'))
 );
@@ -375,7 +375,7 @@ CREATE TABLE IF NOT EXISTS "hts_classification_reviews" (
 	"confirmed_at" bigint,
 	"reviewer_identifier" text,
 	"created_at" bigint DEFAULT ((EXTRACT(EPOCH FROM NOW()) * 1000)::bigint) NOT NULL,
-	"updated_at" bigint DEFAULT ((EXTRACT(EPOCH FROM NOW()) * 1000)::bigint) NOT NULLnull,
+	"updated_at" bigint DEFAULT ((EXTRACT(EPOCH FROM NOW()) * 1000)::bigint) NOT NULL,
 	CONSTRAINT "hts_classification_reviews_validation_check" CHECK("validation_status" in ('valid_reference_code', 'invalid_format', 'code_not_found', 'missing_hts_code', 'needs_classification_review', 'reference_data_unavailable')),
 	CONSTRAINT "hts_classification_reviews_status_check" CHECK("review_status" in ('draft', 'flagged', 'confirmed'))
 );
@@ -546,7 +546,7 @@ CREATE TABLE IF NOT EXISTS "product_enriched_profiles" (
 	"rejected_at" bigint,
 	"rejection_reason" text,
 	"created_at" bigint DEFAULT ((EXTRACT(EPOCH FROM NOW()) * 1000)::bigint) NOT NULL,
-	"updated_at" bigint DEFAULT ((EXTRACT(EPOCH FROM NOW()) * 1000)::bigint) NOT NULLnull,
+	"updated_at" bigint DEFAULT ((EXTRACT(EPOCH FROM NOW()) * 1000)::bigint) NOT NULL,
 	CONSTRAINT "product_enriched_profiles_status_check" CHECK("status" in ('draft', 'confirmed', 'rejected'))
 );
 
@@ -590,7 +590,7 @@ CREATE TABLE IF NOT EXISTS "product_tariff_reviews" (
 	"is_stale" bigint DEFAULT 0 NOT NULL,
 	"superseded_by_id" text,
 	"created_at" bigint DEFAULT ((EXTRACT(EPOCH FROM NOW()) * 1000)::bigint) NOT NULL,
-	"updated_at" bigint DEFAULT ((EXTRACT(EPOCH FROM NOW()) * 1000)::bigint) NOT NULLnull,
+	"updated_at" bigint DEFAULT ((EXTRACT(EPOCH FROM NOW()) * 1000)::bigint) NOT NULL,
 	CONSTRAINT "product_tariff_reviews_status_check" CHECK("applicability_status" in ('potentially_applicable', 'applicable_verified', 'not_applicable_verified', 'requires_additional_information', 'requires_manual_review', 'reference_data_unavailable'))
 );
 
@@ -606,7 +606,7 @@ CREATE TABLE IF NOT EXISTS "product_web_research_auto_runs" (
 	"started_at" bigint,
 	"completed_at" bigint,
 	"created_at" bigint DEFAULT ((EXTRACT(EPOCH FROM NOW()) * 1000)::bigint) NOT NULL,
-	"updated_at" bigint DEFAULT ((EXTRACT(EPOCH FROM NOW()) * 1000)::bigint) NOT NULLnullnull,
+	"updated_at" bigint DEFAULT ((EXTRACT(EPOCH FROM NOW()) * 1000)::bigint) NOT NULL,
 	CONSTRAINT "product_web_research_auto_runs_status_check" CHECK("status" in ('pending', 'researching', 'completed', 'needs_review', 'failed', 'not_configured', 'skipped'))
 );
 
@@ -621,7 +621,7 @@ CREATE TABLE IF NOT EXISTS "product_web_research_cache" (
 	"interpretation_json" text DEFAULT '{}' NOT NULL,
 	"status" text DEFAULT 'completed' NOT NULL,
 	"created_at" bigint DEFAULT ((EXTRACT(EPOCH FROM NOW()) * 1000)::bigint) NOT NULL,
-	"expires_at" bigint NOT NULLnull,
+	"expires_at" bigint NOT NULL,
 	CONSTRAINT "product_web_research_cache_status_check" CHECK("status" in ('completed', 'failed', 'unavailable'))
 );
 
@@ -649,7 +649,7 @@ CREATE TABLE IF NOT EXISTS "products" (
 	"source_extraction_id" text,
 	"source_line_key" text,
 	"created_at" bigint DEFAULT ((EXTRACT(EPOCH FROM NOW()) * 1000)::bigint) NOT NULL,
-	"updated_at" bigint DEFAULT ((EXTRACT(EPOCH FROM NOW()) * 1000)::bigint) NOT NULL, "product_name" textnullnull,
+	"updated_at" bigint DEFAULT ((EXTRACT(EPOCH FROM NOW()) * 1000)::bigint) NOT NULL, "product_name" text,
 	CONSTRAINT "products_quantity_nonnegative" CHECK("quantity" >= 0),
 	CONSTRAINT "products_unit_price_nonnegative" CHECK("unit_price" >= 0),
 	CONSTRAINT "products_gross_weight_nonnegative" CHECK("gross_weight" is null or "gross_weight" >= 0),
@@ -748,7 +748,7 @@ CREATE TABLE IF NOT EXISTS "verified_classifications" (
 	"verified_at" bigint DEFAULT ((EXTRACT(EPOCH FROM NOW()) * 1000)::bigint) NOT NULL,
 	"version" bigint DEFAULT 1 NOT NULL,
 	"created_at" bigint DEFAULT ((EXTRACT(EPOCH FROM NOW()) * 1000)::bigint) NOT NULL,
-	"updated_at" bigint DEFAULT ((EXTRACT(EPOCH FROM NOW()) * 1000)::bigint) NOT NULLnullnull,
+	"updated_at" bigint DEFAULT ((EXTRACT(EPOCH FROM NOW()) * 1000)::bigint) NOT NULL,
 	CONSTRAINT "verified_classifications_status_check" CHECK("verification_status" in ('current_edition_reviewed', 'new_edition_review_required', 'code_changed', 'code_no_longer_present', 'historical_classification', 'marked_for_revalidation'))
 );
 
@@ -771,11 +771,11 @@ CREATE INDEX IF NOT EXISTS "company_memberships_company_id_idx"
 CREATE INDEX IF NOT EXISTS "company_memberships_user_id_idx"
   ON "company_memberships" ("supabase_user_id");
 
-ALTER TABLE "audit_events" ADD CONSTRAINT "audit_events_shipment_id_fkey" FOREIGN KEY ("shipment_id") REFERENCES "shipments" ("id") ON UPDATE cascade ON DELETE set;
+ALTER TABLE "audit_events" ADD CONSTRAINT "audit_events_shipment_id_fkey" FOREIGN KEY ("shipment_id") REFERENCES "shipments" ("id") ON UPDATE cascade ON DELETE set null;
 
 ALTER TABLE "cbp_ruling_relationships" ADD CONSTRAINT "cbp_ruling_relationships_ruling_id_fkey" FOREIGN KEY ("ruling_id") REFERENCES "cbp_rulings" ("id") ON UPDATE cascade ON DELETE cascade;
 
-ALTER TABLE "cbp_ruling_relationships" ADD CONSTRAINT "cbp_ruling_relationships_related_ruling_id_fkey" FOREIGN KEY ("related_ruling_id") REFERENCES "cbp_rulings" ("id") ON UPDATE cascade ON DELETE set;
+ALTER TABLE "cbp_ruling_relationships" ADD CONSTRAINT "cbp_ruling_relationships_related_ruling_id_fkey" FOREIGN KEY ("related_ruling_id") REFERENCES "cbp_rulings" ("id") ON UPDATE cascade ON DELETE set null;
 
 ALTER TABLE "classification_answers" ADD CONSTRAINT "classification_answers_question_id_fkey" FOREIGN KEY ("question_id") REFERENCES "classification_questions" ("id") ON UPDATE cascade ON DELETE cascade;
 
@@ -783,11 +783,11 @@ ALTER TABLE "classification_answers" ADD CONSTRAINT "classification_answers_prod
 
 ALTER TABLE "classification_evidence" ADD CONSTRAINT "classification_evidence_product_id_fkey" FOREIGN KEY ("product_id") REFERENCES "products" ("id") ON UPDATE cascade ON DELETE cascade;
 
-ALTER TABLE "classification_evidence" ADD CONSTRAINT "classification_evidence_recommendation_run_id_fkey" FOREIGN KEY ("recommendation_run_id") REFERENCES "hts_recommendation_runs" ("id") ON UPDATE cascade ON DELETE set;
+ALTER TABLE "classification_evidence" ADD CONSTRAINT "classification_evidence_recommendation_run_id_fkey" FOREIGN KEY ("recommendation_run_id") REFERENCES "hts_recommendation_runs" ("id") ON UPDATE cascade ON DELETE set null;
 
 ALTER TABLE "classification_questions" ADD CONSTRAINT "classification_questions_product_id_fkey" FOREIGN KEY ("product_id") REFERENCES "products" ("id") ON UPDATE cascade ON DELETE cascade;
 
-ALTER TABLE "classification_questions" ADD CONSTRAINT "classification_questions_recommendation_run_id_fkey" FOREIGN KEY ("recommendation_run_id") REFERENCES "hts_recommendation_runs" ("id") ON UPDATE cascade ON DELETE set;
+ALTER TABLE "classification_questions" ADD CONSTRAINT "classification_questions_recommendation_run_id_fkey" FOREIGN KEY ("recommendation_run_id") REFERENCES "hts_recommendation_runs" ("id") ON UPDATE cascade ON DELETE set null;
 
 ALTER TABLE "compliance_reports" ADD CONSTRAINT "compliance_reports_shipment_id_fkey" FOREIGN KEY ("shipment_id") REFERENCES "shipments" ("id") ON UPDATE cascade ON DELETE cascade;
 
@@ -809,7 +809,7 @@ ALTER TABLE "document_extractions" ADD CONSTRAINT "document_extractions_shipment
 
 ALTER TABLE "document_ocr_pages" ADD CONSTRAINT "document_ocr_pages_document_id_fkey" FOREIGN KEY ("document_id") REFERENCES "documents" ("id") ON UPDATE cascade ON DELETE cascade;
 
-ALTER TABLE "document_ocr_pages" ADD CONSTRAINT "document_ocr_pages_extraction_id_fkey" FOREIGN KEY ("extraction_id") REFERENCES "document_extractions" ("id") ON UPDATE cascade ON DELETE set;
+ALTER TABLE "document_ocr_pages" ADD CONSTRAINT "document_ocr_pages_extraction_id_fkey" FOREIGN KEY ("extraction_id") REFERENCES "document_extractions" ("id") ON UPDATE cascade ON DELETE set null;
 
 ALTER TABLE "documents" ADD CONSTRAINT "documents_shipment_id_fkey" FOREIGN KEY ("shipment_id") REFERENCES "shipments" ("id") ON UPDATE cascade ON DELETE cascade;
 
@@ -817,25 +817,25 @@ ALTER TABLE "duty_estimates" ADD CONSTRAINT "duty_estimates_shipment_id_fkey" FO
 
 ALTER TABLE "duty_estimates" ADD CONSTRAINT "duty_estimates_product_id_fkey" FOREIGN KEY ("product_id") REFERENCES "products" ("id") ON UPDATE cascade ON DELETE cascade;
 
-ALTER TABLE "duty_estimates" ADD CONSTRAINT "duty_estimates_hts_edition_id_fkey" FOREIGN KEY ("hts_edition_id") REFERENCES "hts_editions" ("id") ON UPDATE cascade ON DELETE set;
+ALTER TABLE "duty_estimates" ADD CONSTRAINT "duty_estimates_hts_edition_id_fkey" FOREIGN KEY ("hts_edition_id") REFERENCES "hts_editions" ("id") ON UPDATE cascade ON DELETE set null;
 
 ALTER TABLE "extraction_jobs" ADD CONSTRAINT "extraction_jobs_document_id_fkey" FOREIGN KEY ("document_id") REFERENCES "documents" ("id") ON UPDATE cascade ON DELETE cascade;
 
 ALTER TABLE "extraction_jobs" ADD CONSTRAINT "extraction_jobs_shipment_id_fkey" FOREIGN KEY ("shipment_id") REFERENCES "shipments" ("id") ON UPDATE cascade ON DELETE cascade;
 
-ALTER TABLE "extraction_jobs" ADD CONSTRAINT "extraction_jobs_extraction_id_fkey" FOREIGN KEY ("extraction_id") REFERENCES "document_extractions" ("id") ON UPDATE cascade ON DELETE set;
+ALTER TABLE "extraction_jobs" ADD CONSTRAINT "extraction_jobs_extraction_id_fkey" FOREIGN KEY ("extraction_id") REFERENCES "document_extractions" ("id") ON UPDATE cascade ON DELETE set null;
 
 ALTER TABLE "hts_assigned_code_validations" ADD CONSTRAINT "hts_assigned_code_validations_product_id_fkey" FOREIGN KEY ("product_id") REFERENCES "products" ("id") ON UPDATE cascade ON DELETE cascade;
 
 ALTER TABLE "hts_assigned_code_validations" ADD CONSTRAINT "hts_assigned_code_validations_shipment_id_fkey" FOREIGN KEY ("shipment_id") REFERENCES "shipments" ("id") ON UPDATE cascade ON DELETE cascade;
 
-ALTER TABLE "hts_assigned_code_validations" ADD CONSTRAINT "hts_assigned_code_validations_hts_edition_id_fkey" FOREIGN KEY ("hts_edition_id") REFERENCES "hts_editions" ("id") ON UPDATE cascade ON DELETE set;
+ALTER TABLE "hts_assigned_code_validations" ADD CONSTRAINT "hts_assigned_code_validations_hts_edition_id_fkey" FOREIGN KEY ("hts_edition_id") REFERENCES "hts_editions" ("id") ON UPDATE cascade ON DELETE set null;
 
 ALTER TABLE "hts_classification_reviews" ADD CONSTRAINT "hts_classification_reviews_product_id_fkey" FOREIGN KEY ("product_id") REFERENCES "products" ("id") ON UPDATE cascade ON DELETE cascade;
 
 ALTER TABLE "hts_classification_reviews" ADD CONSTRAINT "hts_classification_reviews_shipment_id_fkey" FOREIGN KEY ("shipment_id") REFERENCES "shipments" ("id") ON UPDATE cascade ON DELETE cascade;
 
-ALTER TABLE "hts_classification_reviews" ADD CONSTRAINT "hts_classification_reviews_reference_edition_id_fkey" FOREIGN KEY ("reference_edition_id") REFERENCES "hts_editions" ("id") ON UPDATE cascade ON DELETE set;
+ALTER TABLE "hts_classification_reviews" ADD CONSTRAINT "hts_classification_reviews_reference_edition_id_fkey" FOREIGN KEY ("reference_edition_id") REFERENCES "hts_editions" ("id") ON UPDATE cascade ON DELETE set null;
 
 ALTER TABLE "hts_codes" ADD CONSTRAINT "hts_codes_edition_id_fkey" FOREIGN KEY ("edition_id") REFERENCES "hts_editions" ("id") ON UPDATE cascade ON DELETE cascade;
 
@@ -847,7 +847,7 @@ ALTER TABLE "hts_recommendation_runs" ADD CONSTRAINT "hts_recommendation_runs_pr
 
 ALTER TABLE "hts_recommendation_runs" ADD CONSTRAINT "hts_recommendation_runs_shipment_id_fkey" FOREIGN KEY ("shipment_id") REFERENCES "shipments" ("id") ON UPDATE cascade ON DELETE cascade;
 
-ALTER TABLE "hts_recommendation_runs" ADD CONSTRAINT "hts_recommendation_runs_hts_edition_id_fkey" FOREIGN KEY ("hts_edition_id") REFERENCES "hts_editions" ("id") ON UPDATE cascade ON DELETE set;
+ALTER TABLE "hts_recommendation_runs" ADD CONSTRAINT "hts_recommendation_runs_hts_edition_id_fkey" FOREIGN KEY ("hts_edition_id") REFERENCES "hts_editions" ("id") ON UPDATE cascade ON DELETE set null;
 
 ALTER TABLE "product_adcvd_reviews" ADD CONSTRAINT "product_adcvd_reviews_product_id_fkey" FOREIGN KEY ("product_id") REFERENCES "products" ("id") ON UPDATE cascade ON DELETE cascade;
 
@@ -865,7 +865,7 @@ ALTER TABLE "product_compliance_warnings" ADD CONSTRAINT "product_compliance_war
 
 ALTER TABLE "product_enriched_profiles" ADD CONSTRAINT "product_enriched_profiles_product_id_fkey" FOREIGN KEY ("product_id") REFERENCES "products" ("id") ON UPDATE cascade ON DELETE cascade;
 
-ALTER TABLE "product_enriched_profiles" ADD CONSTRAINT "product_enriched_profiles_research_cache_id_fkey" FOREIGN KEY ("research_cache_id") REFERENCES "product_web_research_cache" ("id") ON UPDATE cascade ON DELETE set;
+ALTER TABLE "product_enriched_profiles" ADD CONSTRAINT "product_enriched_profiles_research_cache_id_fkey" FOREIGN KEY ("research_cache_id") REFERENCES "product_web_research_cache" ("id") ON UPDATE cascade ON DELETE set null;
 
 ALTER TABLE "product_material_profiles" ADD CONSTRAINT "product_material_profiles_product_id_fkey" FOREIGN KEY ("product_id") REFERENCES "products" ("id") ON UPDATE cascade ON DELETE cascade;
 
@@ -875,21 +875,21 @@ ALTER TABLE "product_tariff_reviews" ADD CONSTRAINT "product_tariff_reviews_prod
 
 ALTER TABLE "product_tariff_reviews" ADD CONSTRAINT "product_tariff_reviews_tariff_measure_id_fkey" FOREIGN KEY ("tariff_measure_id") REFERENCES "tariff_measures" ("id") ON UPDATE cascade ON DELETE cascade;
 
-ALTER TABLE "product_tariff_reviews" ADD CONSTRAINT "product_tariff_reviews_hts_edition_id_fkey" FOREIGN KEY ("hts_edition_id") REFERENCES "hts_editions" ("id") ON UPDATE cascade ON DELETE set;
+ALTER TABLE "product_tariff_reviews" ADD CONSTRAINT "product_tariff_reviews_hts_edition_id_fkey" FOREIGN KEY ("hts_edition_id") REFERENCES "hts_editions" ("id") ON UPDATE cascade ON DELETE set null;
 
 ALTER TABLE "product_web_research_auto_runs" ADD CONSTRAINT "product_web_research_auto_runs_product_id_fkey" FOREIGN KEY ("product_id") REFERENCES "products" ("id") ON UPDATE cascade ON DELETE cascade;
 
-ALTER TABLE "product_web_research_auto_runs" ADD CONSTRAINT "product_web_research_auto_runs_research_cache_id_fkey" FOREIGN KEY ("research_cache_id") REFERENCES "product_web_research_cache" ("id") ON UPDATE cascade ON DELETE set;
+ALTER TABLE "product_web_research_auto_runs" ADD CONSTRAINT "product_web_research_auto_runs_research_cache_id_fkey" FOREIGN KEY ("research_cache_id") REFERENCES "product_web_research_cache" ("id") ON UPDATE cascade ON DELETE set null;
 
-ALTER TABLE "product_web_research_auto_runs" ADD CONSTRAINT "product_web_research_auto_runs_enriched_profile_id_fkey" FOREIGN KEY ("enriched_profile_id") REFERENCES "product_enriched_profiles" ("id") ON UPDATE cascade ON DELETE set;
+ALTER TABLE "product_web_research_auto_runs" ADD CONSTRAINT "product_web_research_auto_runs_enriched_profile_id_fkey" FOREIGN KEY ("enriched_profile_id") REFERENCES "product_enriched_profiles" ("id") ON UPDATE cascade ON DELETE set null;
 
-ALTER TABLE "product_web_research_cache" ADD CONSTRAINT "product_web_research_cache_product_id_fkey" FOREIGN KEY ("product_id") REFERENCES "products" ("id") ON UPDATE cascade ON DELETE set;
+ALTER TABLE "product_web_research_cache" ADD CONSTRAINT "product_web_research_cache_product_id_fkey" FOREIGN KEY ("product_id") REFERENCES "products" ("id") ON UPDATE cascade ON DELETE set null;
 
 ALTER TABLE "products" ADD CONSTRAINT "products_shipment_id_fkey" FOREIGN KEY ("shipment_id") REFERENCES "shipments" ("id") ON UPDATE cascade ON DELETE cascade;
 
-ALTER TABLE "products" ADD CONSTRAINT "products_source_document_id_fkey" FOREIGN KEY ("source_document_id") REFERENCES "documents" ("id") ON UPDATE cascade ON DELETE set;
+ALTER TABLE "products" ADD CONSTRAINT "products_source_document_id_fkey" FOREIGN KEY ("source_document_id") REFERENCES "documents" ("id") ON UPDATE cascade ON DELETE set null;
 
-ALTER TABLE "products" ADD CONSTRAINT "products_source_extraction_id_fkey" FOREIGN KEY ("source_extraction_id") REFERENCES "document_extractions" ("id") ON UPDATE cascade ON DELETE set;
+ALTER TABLE "products" ADD CONSTRAINT "products_source_extraction_id_fkey" FOREIGN KEY ("source_extraction_id") REFERENCES "document_extractions" ("id") ON UPDATE cascade ON DELETE set null;
 
 ALTER TABLE "shipments" ADD CONSTRAINT "shipments_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies" ("id") ON UPDATE cascade ON DELETE restrict;
 
@@ -897,9 +897,9 @@ ALTER TABLE "verified_classification_versions" ADD CONSTRAINT "verified_classifi
 
 ALTER TABLE "verified_classifications" ADD CONSTRAINT "verified_classifications_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies" ("id") ON UPDATE cascade ON DELETE cascade;
 
-ALTER TABLE "verified_classifications" ADD CONSTRAINT "verified_classifications_product_id_fkey" FOREIGN KEY ("product_id") REFERENCES "products" ("id") ON UPDATE cascade ON DELETE set;
+ALTER TABLE "verified_classifications" ADD CONSTRAINT "verified_classifications_product_id_fkey" FOREIGN KEY ("product_id") REFERENCES "products" ("id") ON UPDATE cascade ON DELETE set null;
 
-ALTER TABLE "verified_classifications" ADD CONSTRAINT "verified_classifications_hts_edition_id_fkey" FOREIGN KEY ("hts_edition_id") REFERENCES "hts_editions" ("id") ON UPDATE cascade ON DELETE set;
+ALTER TABLE "verified_classifications" ADD CONSTRAINT "verified_classifications_hts_edition_id_fkey" FOREIGN KEY ("hts_edition_id") REFERENCES "hts_editions" ("id") ON UPDATE cascade ON DELETE set null;
 
 CREATE UNIQUE INDEX IF NOT EXISTS "adcvd_cases_case_number_uidx" ON "adcvd_cases" ("case_number");
 
@@ -909,8 +909,7 @@ CREATE INDEX IF NOT EXISTS "adcvd_cases_type_idx" ON "adcvd_cases" ("case_type")
 
 CREATE INDEX IF NOT EXISTS "audit_events_action_idx" ON "audit_events" ("action");
 
-created_at_idx
-CREATE INDEX "audit_events_created_at_idx" ON "audit_events" ("created_at");
+CREATE INDEX IF NOT EXISTS "audit_events_created_at_idx" ON "audit_events" ("created_at");
 
 CREATE INDEX IF NOT EXISTS "audit_events_entity_idx" ON "audit_events" ("entity_type","entity_id");
 
