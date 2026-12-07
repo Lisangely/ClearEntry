@@ -6,6 +6,7 @@ import type {
 } from "@clearentry/shared";
 import { type Database, db as defaultDb } from "../../database/client";
 import { createId } from "../../database/ids";
+import { isPostgresProvider } from "../../database/postgres/pool";
 import { companies, documents, shipments } from "../../database/schema";
 import { HttpError } from "../../lib/http-error";
 import { getDocumentStorage } from "../../storage";
@@ -13,6 +14,13 @@ import type { ObjectStorage } from "../../storage/object-storage";
 import { recordAuditEvent } from "../audit/audit.service";
 import { getShipmentProductTotals } from "../products/products.totals";
 import { mapShipment } from "./shipments.mapper";
+import {
+  createShipmentPostgres,
+  getShipmentByIdPostgres,
+  listShipmentsPostgres,
+  removeShipmentPostgres,
+  updateShipmentPostgres,
+} from "./shipments.postgres";
 
 function normalizeOptional(value: string | null | undefined) {
   if (value == null) {
@@ -119,6 +127,10 @@ export function createShipmentsService(
 
   return {
     async list(query: ListShipmentsQuery) {
+      if (isPostgresProvider()) {
+        return listShipmentsPostgres(query);
+      }
+
       const filters = [];
 
       if (query.status && query.status !== "all") {
@@ -199,6 +211,10 @@ export function createShipmentsService(
     },
 
     async getById(id: string) {
+      if (isPostgresProvider()) {
+        return getShipmentByIdPostgres(id);
+      }
+
       const rows = await database
         .select({
           shipment: shipments,
@@ -228,6 +244,10 @@ export function createShipmentsService(
     },
 
     async create(input: CreateShipmentInput) {
+      if (isPostgresProvider()) {
+        return createShipmentPostgres(input);
+      }
+
       await ensureCompanyExists(input.companyId);
       await ensureReferenceAvailable(input.reference);
 
@@ -287,6 +307,10 @@ export function createShipmentsService(
     },
 
     async update(id: string, input: UpdateShipmentInput) {
+      if (isPostgresProvider()) {
+        return updateShipmentPostgres(id, input);
+      }
+
       const existingRows = await database
         .select()
         .from(shipments)
@@ -391,6 +415,10 @@ export function createShipmentsService(
     },
 
     async remove(id: string) {
+      if (isPostgresProvider()) {
+        return removeShipmentPostgres(id, storage);
+      }
+
       const existingRows = await database
         .select()
         .from(shipments)

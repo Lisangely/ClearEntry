@@ -6,8 +6,15 @@ import type {
 } from "@clearentry/shared";
 import { type Database, db as defaultDb } from "../../database/client";
 import { createId } from "../../database/ids";
+import { isPostgresProvider } from "../../database/postgres/pool";
 import { companies, shipments } from "../../database/schema";
 import { HttpError } from "../../lib/http-error";
+import {
+  createCompanyPostgres,
+  getCompanyByIdPostgres,
+  listCompaniesPostgres,
+  updateCompanyPostgres,
+} from "./companies.postgres";
 import {
   mapCompany,
   mapCompanyDetails,
@@ -69,6 +76,10 @@ export function createCompaniesService(database: Database = defaultDb) {
 
   return {
     async list(query: ListCompaniesQuery) {
+      if (isPostgresProvider()) {
+        return listCompaniesPostgres(query);
+      }
+
       const filters = [];
 
       if (query.status && query.status !== "all") {
@@ -107,6 +118,10 @@ export function createCompaniesService(database: Database = defaultDb) {
     },
 
     async getById(id: string) {
+      if (isPostgresProvider()) {
+        return getCompanyByIdPostgres(id);
+      }
+
       const company = await findCompanyById(id);
 
       if (!company) {
@@ -140,6 +155,10 @@ export function createCompaniesService(database: Database = defaultDb) {
     },
 
     async create(input: CreateCompanyInput) {
+      if (isPostgresProvider()) {
+        return createCompanyPostgres(input);
+      }
+
       await ensureCodeAvailable(input.code);
 
       const id = createId();
@@ -172,6 +191,10 @@ export function createCompaniesService(database: Database = defaultDb) {
     },
 
     async update(id: string, input: UpdateCompanyInput) {
+      if (isPostgresProvider()) {
+        return updateCompanyPostgres(id, input);
+      }
+
       const existing = await findCompanyById(id);
 
       if (!existing) {

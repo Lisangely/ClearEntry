@@ -9,6 +9,7 @@ import type {
 } from "@clearentry/shared";
 import { type Database, db as defaultDb } from "../../database/client";
 import { createId } from "../../database/ids";
+import { isPostgresProvider } from "../../database/postgres/pool";
 import { companies, documents, shipments } from "../../database/schema";
 import { env } from "../../config";
 import { HttpError } from "../../lib/http-error";
@@ -27,6 +28,14 @@ import {
   renderPdfPages,
 } from "../extractions/ocr/pdf-page-renderer";
 import { mapDocument } from "./documents.mapper";
+import {
+  downloadDocumentPostgres,
+  getDocumentPostgres,
+  listAllDocumentsPostgres,
+  listDocumentsForShipmentPostgres,
+  removeDocumentPostgres,
+  uploadDocumentPostgres,
+} from "./documents.postgres";
 
 function normalizeOptional(value: string | null | undefined) {
   if (value == null) {
@@ -103,6 +112,10 @@ export function createDocumentsService(options?: {
       shipmentId: string,
       query: ListShipmentDocumentsQuery = { documentType: "all" },
     ) {
+      if (isPostgresProvider()) {
+        return listDocumentsForShipmentPostgres(shipmentId, query);
+      }
+
       await ensureShipment(shipmentId);
 
       const filters = [eq(documents.shipmentId, shipmentId)];
@@ -152,6 +165,10 @@ export function createDocumentsService(options?: {
     },
 
     async listAll(query: ListDocumentsQuery) {
+      if (isPostgresProvider()) {
+        return listAllDocumentsPostgres(query);
+      }
+
       const filters = [];
 
       if (query.documentType && query.documentType !== "all") {
@@ -216,6 +233,13 @@ export function createDocumentsService(options?: {
         buffer: Buffer;
       },
     ) {
+      if (isPostgresProvider()) {
+        return uploadDocumentPostgres(shipmentId, meta, file, {
+          storage,
+          maxUploadBytes,
+        });
+      }
+
       await ensureShipment(shipmentId);
 
       const validated = validateUploadedFile({
@@ -268,6 +292,10 @@ export function createDocumentsService(options?: {
     },
 
     async download(id: string) {
+      if (isPostgresProvider()) {
+        return downloadDocumentPostgres(id);
+      }
+
       const existing = await findDocument(id);
       if (!existing) {
         throw new HttpError(404, "Document not found");
@@ -294,18 +322,31 @@ export function createDocumentsService(options?: {
         throw new HttpError(400, "pageNumber must be a positive integer");
       }
 
-      const existing = await findDocument(id);
-      if (!existing) {
-        throw new HttpError(404, "Document not found");
-      }
+      let mimeType: string;
+      let buffer: Buffer;
+      let document: ReturnType<typeof mapDocument>;
 
-      const mimeType = existing.document.mimeType;
-      const buffer = await storage.getObject(existing.document.storageKey);
-      const document = mapDocument(
-        existing.document,
-        existing.shipment,
-        existing.company,
-      );
+      if (isPostgresProvider()) {
+        const existing = await getDocumentPostgres(id);
+        if (!existing) {
+          throw new HttpError(404, "Document not found");
+        }
+        mimeType = existing.mimeType;
+        buffer = await storage.getObject(existing.storageKey);
+        document = existing.document;
+      } else {
+        const existing = await findDocument(id);
+        if (!existing) {
+          throw new HttpError(404, "Document not found");
+        }
+        mimeType = existing.document.mimeType;
+        buffer = await storage.getObject(existing.document.storageKey);
+        document = mapDocument(
+          existing.document,
+          existing.shipment,
+          existing.company,
+        );
+      }
 
       if (mimeType === "image/jpeg" || mimeType === "image/png") {
         if (pageNumber !== 1) {
@@ -373,6 +414,10 @@ export function createDocumentsService(options?: {
     },
 
     async remove(id: string) {
+      if (isPostgresProvider()) {
+        return removeDocumentPostgres(id);
+      }
+
       const existing = await findDocument(id);
       if (!existing) {
         throw new HttpError(404, "Document not found");

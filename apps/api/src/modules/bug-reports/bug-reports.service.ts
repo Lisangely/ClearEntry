@@ -10,7 +10,10 @@ import { env } from "../../config";
 import { db as defaultDb, type Database } from "../../database/client";
 import { bugReports } from "../../database/schema";
 import { createId } from "../../database/ids";
-import { createPostgresPool } from "../../database/postgres/client";
+import {
+  getAppPostgresPool,
+  isPostgresProvider,
+} from "../../database/postgres/pool";
 import { HttpError } from "../../lib/http-error";
 import { scrubSecrets } from "../../lib/scrub-secrets";
 
@@ -112,34 +115,30 @@ export function createBugReportsService(options?: { database?: Database }) {
     const id = createId();
     const now = Date.now();
 
-    if (env.databaseProvider === "postgres") {
+    if (isPostgresProvider()) {
       if (!env.databaseUrl) {
         throw new HttpError(503, "Postgres is not configured");
       }
-      const pool = createPostgresPool(env.databaseUrl);
-      try {
-        const result = await pool.query(
-          `INSERT INTO bug_reports (
-             id, title, description, page_url, user_agent, reporter_email,
-             reporter_user_id, app_build_id, status, admin_notes, created_at, updated_at
-           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'open',NULL,$9,$9)
-           RETURNING *`,
-          [
-            id,
-            cleaned.title,
-            cleaned.description,
-            cleaned.pageUrl,
-            cleaned.userAgent,
-            cleaned.reporterEmail,
-            reporterUserId,
-            cleaned.appBuildId,
-            now,
-          ],
-        );
-        return mapRow(result.rows[0] as Record<string, unknown>);
-      } finally {
-        await pool.end();
-      }
+      const pool = getAppPostgresPool();
+      const result = await pool.query(
+        `INSERT INTO bug_reports (
+           id, title, description, page_url, user_agent, reporter_email,
+           reporter_user_id, app_build_id, status, admin_notes, created_at, updated_at
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'open',NULL,$9,$9)
+         RETURNING *`,
+        [
+          id,
+          cleaned.title,
+          cleaned.description,
+          cleaned.pageUrl,
+          cleaned.userAgent,
+          cleaned.reporterEmail,
+          reporterUserId,
+          cleaned.appBuildId,
+          now,
+        ],
+      );
+      return mapRow(result.rows[0] as Record<string, unknown>);
     }
 
     await sqliteDb.insert(bugReports).values({
@@ -166,19 +165,15 @@ export function createBugReportsService(options?: { database?: Database }) {
   }
 
   async function list(): Promise<BugReport[]> {
-    if (env.databaseProvider === "postgres") {
+    if (isPostgresProvider()) {
       if (!env.databaseUrl) {
         throw new HttpError(503, "Postgres is not configured");
       }
-      const pool = createPostgresPool(env.databaseUrl);
-      try {
-        const result = await pool.query(
-          `SELECT * FROM bug_reports ORDER BY created_at DESC LIMIT 200`,
-        );
-        return result.rows.map((row) => mapRow(row as Record<string, unknown>));
-      } finally {
-        await pool.end();
-      }
+      const pool = getAppPostgresPool();
+      const result = await pool.query(
+        `SELECT * FROM bug_reports ORDER BY created_at DESC LIMIT 200`,
+      );
+      return result.rows.map((row) => mapRow(row as Record<string, unknown>));
     }
 
     const rows = await sqliteDb
@@ -204,38 +199,34 @@ export function createBugReportsService(options?: { database?: Database }) {
           ? null
           : scrubSecrets(input.adminNotes).slice(0, 4000);
 
-    if (env.databaseProvider === "postgres") {
+    if (isPostgresProvider()) {
       if (!env.databaseUrl) {
         throw new HttpError(503, "Postgres is not configured");
       }
-      const pool = createPostgresPool(env.databaseUrl);
-      try {
-        const existing = await pool.query(
-          `SELECT * FROM bug_reports WHERE id = $1 LIMIT 1`,
-          [id],
-        );
-        if (!existing.rows[0]) {
-          throw new HttpError(404, "Bug report not found");
-        }
-        const result = await pool.query(
-          `UPDATE bug_reports
-           SET status = COALESCE($2, status),
-               admin_notes = CASE WHEN $3::boolean THEN $4 ELSE admin_notes END,
-               updated_at = $5
-           WHERE id = $1
-           RETURNING *`,
-          [
-            id,
-            input.status ?? null,
-            adminNotes !== undefined,
-            adminNotes ?? null,
-            now,
-          ],
-        );
-        return mapRow(result.rows[0] as Record<string, unknown>);
-      } finally {
-        await pool.end();
+      const pool = getAppPostgresPool();
+      const existing = await pool.query(
+        `SELECT * FROM bug_reports WHERE id = $1 LIMIT 1`,
+        [id],
+      );
+      if (!existing.rows[0]) {
+        throw new HttpError(404, "Bug report not found");
       }
+      const result = await pool.query(
+        `UPDATE bug_reports
+         SET status = COALESCE($2, status),
+             admin_notes = CASE WHEN $3::boolean THEN $4 ELSE admin_notes END,
+             updated_at = $5
+         WHERE id = $1
+         RETURNING *`,
+        [
+          id,
+          input.status ?? null,
+          adminNotes !== undefined,
+          adminNotes ?? null,
+          now,
+        ],
+      );
+      return mapRow(result.rows[0] as Record<string, unknown>);
     }
 
     const existing = await sqliteDb

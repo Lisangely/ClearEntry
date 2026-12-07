@@ -7,7 +7,9 @@ import {
   type ShipmentStatus,
 } from "@clearentry/shared";
 import { type Database, db as defaultDb } from "../../database/client";
+import { isPostgresProvider } from "../../database/postgres/pool";
 import { companies, documents, shipments } from "../../database/schema";
+import { getDashboardSummaryPostgres } from "./dashboard.postgres";
 
 const RECENT_SHIPMENTS_LIMIT = 8;
 const RECENT_ACTIVITY_LIMIT = 10;
@@ -28,6 +30,10 @@ function toIso(value: Date | number | string | null | undefined) {
 export function createDashboardService(database: Database = defaultDb) {
   return {
     async getSummary(): Promise<DashboardSummary> {
+      if (isPostgresProvider()) {
+        return getDashboardSummaryPostgres();
+      }
+
       const [companyCountRow] = await database
         .select({ value: count(companies.id) })
         .from(companies);
