@@ -1,6 +1,11 @@
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { logger } from "hono/logger";
+import {
+  createSupabaseAuthMiddleware,
+  type AppVariables,
+} from "./auth/supabase-auth";
+import { resolveCompanyMemberships } from "./auth/memberships";
 import { env } from "./config";
 import type { Database } from "./database/client";
 import { errorHandler } from "./middleware/error-handler";
@@ -57,12 +62,18 @@ import {
   createShipmentRoutesWithDb,
   shipmentRoutes,
 } from "./modules/shipments/shipments.routes";
+import {
+  bugReportRoutes,
+  createBugReportRoutesWithDb,
+} from "./modules/bug-reports/bug-reports.routes";
+import { createStaticWebMiddleware } from "./static-web";
 
 export function createApp(options?: {
   db?: Database;
   documentsRoot?: string;
+  serveWeb?: boolean;
 }) {
-  const app = new Hono();
+  const app = new Hono<{ Variables: AppVariables }>();
 
   if (process.env.NODE_ENV !== "test") {
     app.use("*", logger());
@@ -76,6 +87,29 @@ export function createApp(options?: {
   );
 
   app.route("/api", healthRoutes);
+
+  if (env.supabaseUrl && env.supabaseServiceRoleKey) {
+    const authMiddleware = createSupabaseAuthMiddleware({
+      url: env.supabaseUrl,
+      serviceRoleKey: env.supabaseServiceRoleKey,
+      required: env.authRequired,
+      resolveMemberships: resolveCompanyMemberships,
+    });
+    app.use("/api/*", async (context, next) => {
+      // Render / load balancers must reach health/version without a JWT.
+      const path = context.req.path;
+      if (
+        path === "/api/health" ||
+        path === "/health" ||
+        path === "/api/version" ||
+        path === "/version"
+      ) {
+        await next();
+        return;
+      }
+      return authMiddleware(context, next);
+    });
+  }
   app.route(
     "/api",
     options?.db ? createDashboardRoutesWithDb(options.db) : dashboardRoutes,
@@ -136,8 +170,22 @@ export function createApp(options?: {
     "/api",
     options?.db ? createAuditRoutesWithDb(options.db) : auditRoutes,
   );
+  app.route(
+    "/api",
+    options?.db ? createBugReportRoutesWithDb(options.db) : bugReportRoutes,
+  );
 
-  app.notFound((context) => context.json({ error: "Not found" }, 404));
+  const serveWeb = options?.serveWeb ?? env.serveWeb;
+  if (serveWeb && process.env.NODE_ENV !== "test") {
+    app.use("*", createStaticWebMiddleware({ repoRoot: env.repoRoot }));
+  }
+
+  app.notFound((context) => {
+    if (context.req.path.startsWith("/api")) {
+      return context.json({ error: "Not found" }, 404);
+    }
+    return context.json({ error: "Not found" }, 404);
+  });
   app.onError(errorHandler);
 
   return app;

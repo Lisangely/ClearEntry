@@ -6,6 +6,7 @@ import { drizzle, type SqliteRemoteDatabase } from "drizzle-orm/sqlite-proxy";
 import { env } from "../config";
 import { storageRoot } from "../storage/paths";
 import {
+  bugReports,
   companies,
   companiesRelations,
   documentComparisonResults,
@@ -67,6 +68,7 @@ import {
 } from "./schema";
 
 const schema = {
+  bugReports,
   companies,
   companiesRelations,
   documentComparisonResults,

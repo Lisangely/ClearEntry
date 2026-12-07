@@ -1,15 +1,23 @@
 import { NavLink } from "react-router";
 import { ShieldCheck, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { ReportBugDialog } from "@/components/report-bug-dialog";
 import { navItems } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
 
 interface SidebarProps {
   open: boolean;
   onClose: () => void;
+  versionLabel?: string | null;
+  buildId?: string | null;
 }
 
-export function Sidebar({ open, onClose }: SidebarProps) {
+export function Sidebar({
+  open,
+  onClose,
+  versionLabel,
+  buildId,
+}: SidebarProps) {
   return (
     <>
       <div
@@ -76,9 +84,13 @@ export function Sidebar({ open, onClose }: SidebarProps) {
           })}
         </nav>
 
-        <div className="border-t border-sidebar-border px-5 py-4">
+        <div className="space-y-3 border-t border-sidebar-border px-5 py-4">
+          <ReportBugDialog
+            buildId={buildId}
+            triggerClassName="w-full justify-start border-sidebar-border bg-transparent text-sidebar-foreground hover:bg-sidebar-accent sm:hidden"
+          />
           <p className="text-xs text-sidebar-muted">
-            Local MVP · demo workspace
+            {versionLabel ?? "ClearEntry Local"}
           </p>
         </div>
       </aside>

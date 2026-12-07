@@ -440,9 +440,11 @@ export function createExtractionJobsService(options?: {
         return;
       }
 
-      // AI is opt-in. When disabled we still run local OCR, which can take
-      // minutes on multi-page scans — do not label that as "AI Processing".
-      const useAi = Boolean(env.aiExtractionEnabled && aiProvider);
+      // AI is opt-in via env, OR when a provider is explicitly injected (tests).
+      const aiExplicitlyInjected = options?.aiProvider !== undefined;
+      const useAi = Boolean(
+        aiProvider && (env.aiExtractionEnabled || aiExplicitlyInjected),
+      );
       await updateJob(jobId, {
         status: useAi ? "ai_processing" : "extracting_text",
         progressLabel: useAi
@@ -457,8 +459,8 @@ export function createExtractionJobsService(options?: {
       const provider = createCompositeExtractionProvider({
         deterministic,
         ai: aiProvider,
-        // Prefer local OCR by default; Vision AI only when explicitly enabled.
-        preferAi: env.aiExtractionEnabled,
+        // Prefer local OCR by default; Vision AI when enabled or injected for tests.
+        preferAi: useAi,
       });
 
       const result = await provider.extract({

@@ -4,20 +4,39 @@ import { LoadingIndicator } from "@/components/loading-indicator";
 import { PageHeader } from "@/components/page-header";
 import { StatusBadge } from "@/components/status-badge";
 import { useToast } from "@/components/toast-provider";
+import { useAppVersion } from "@/hooks/useAppVersion";
 import { useHealth } from "@/hooks/useHealth";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import type { AiExtractionSettings, HtsEdition } from "@clearentry/shared";
+import type {
+  AiExtractionSettings,
+  BugReport,
+  BugReportStatus,
+  HtsEdition,
+} from "@clearentry/shared";
 import { getAiExtractionSettings } from "@/services/extractions";
 import { importHtsReference, listHtsEditions } from "@/services/hts";
+import { listBugReports, updateBugReport } from "@/services/bug-reports";
+
+const BUG_STATUSES: BugReportStatus[] = [
+  "open",
+  "triaged",
+  "in_progress",
+  "resolved",
+  "wont_fix",
+];
 
 export function SettingsPage() {
   const health = useHealth();
+  const version = useAppVersion();
   const { pushToast } = useToast();
   const [aiSettings, setAiSettings] = useState<AiExtractionSettings | null>(
     null,
   );
   const [editions, setEditions] = useState<HtsEdition[]>([]);
+  const [bugReports, setBugReports] = useState<BugReport[]>([]);
+  const [bugsLoading, setBugsLoading] = useState(true);
+  const [bugsError, setBugsError] = useState<string | null>(null);
   const [file, setFile] = useState<File | null>(null);
   const [editionLabel, setEditionLabel] = useState("2026 HTS Revision 23");
   const [revisionNumber, setRevisionNumber] = useState("23");
@@ -37,8 +56,25 @@ export function SettingsPage() {
     }
   }
 
+  async function refreshBugReports() {
+    setBugsLoading(true);
+    try {
+      const data = await listBugReports();
+      setBugReports(data);
+      setBugsError(null);
+    } catch (error) {
+      setBugReports([]);
+      setBugsError(
+        error instanceof Error ? error.message : "Unable to load bug reports",
+      );
+    } finally {
+      setBugsLoading(false);
+    }
+  }
+
   useEffect(() => {
     void refreshEditions();
+    void refreshBugReports();
     void getAiExtractionSettings()
       .then(setAiSettings)
       .catch(() => setAiSettings(null));
@@ -107,13 +143,13 @@ export function SettingsPage() {
     <div className="space-y-6">
       <PageHeader
         title="Settings"
-        description="Local environment status for this ClearEntry MVP. Workspace preferences are not persisted yet."
+        description="Environment status, beta feedback review, and HTS reference imports."
       />
 
       <div className="grid gap-4 xl:grid-cols-2">
         <FormLayout
           title="Workspace"
-          description="Display-only values for the local demo. Authentication and tenant settings will come later."
+          description="Display-only values for this ClearEntry workspace."
         >
           <FormField
             label="Workspace name"
@@ -154,7 +190,14 @@ export function SettingsPage() {
           </div>
 
           <div className="grid gap-3 sm:grid-cols-2">
-            <EnvItem label="Environment" value="Local MVP" />
+            <EnvItem
+              label="Build"
+              value={
+                version.status === "ready"
+                  ? version.version.label
+                  : "Loading…"
+              }
+            />
             <EnvItem label="Web" value="http://localhost:5173" />
             <EnvItem label="API" value="http://127.0.0.1:3001" />
             <EnvItem
@@ -162,7 +205,7 @@ export function SettingsPage() {
               value={
                 health.status === "ready"
                   ? health.health.database === "connected"
-                    ? "SQLite connected"
+                    ? "Connected"
                     : "Unavailable"
                   : "Checking"
               }
@@ -170,6 +213,137 @@ export function SettingsPage() {
           </div>
         </FormLayout>
       </div>
+
+      <FormLayout
+        title="Bug reports (admin review)"
+        description="Private beta feedback. Reports are scrubbed for obvious secrets; never attach customer documents."
+      >
+        <div className="flex items-center justify-between gap-3">
+          <p className="text-sm text-muted-foreground">
+            {bugsLoading
+              ? "Loading reports…"
+              : `${bugReports.length} report${bugReports.length === 1 ? "" : "s"}`}
+          </p>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => void refreshBugReports()}
+            disabled={bugsLoading}
+          >
+            Refresh
+          </Button>
+        </div>
+        {bugsError ? (
+          <p className="text-sm text-destructive">{bugsError}</p>
+        ) : null}
+        {bugsLoading ? (
+          <LoadingIndicator label="Loading bug reports" />
+        ) : bugReports.length === 0 ? (
+          <p className="text-sm text-muted-foreground">
+            No bug reports yet. Testers can use Report a Bug in the top bar.
+          </p>
+        ) : (
+          <div className="space-y-3">
+            {bugReports.map((report) => (
+              <div
+                key={report.id}
+                className="space-y-3 rounded-lg border border-border px-3 py-3"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <p className="text-sm font-medium text-foreground">
+                      {report.title}
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      {new Date(report.createdAt).toLocaleString()}
+                      {report.reporterEmail
+                        ? ` · ${report.reporterEmail}`
+                        : ""}
+                      {report.appBuildId ? ` · ${report.appBuildId}` : ""}
+                    </p>
+                  </div>
+                  <select
+                    className="h-8 rounded-lg border border-input bg-transparent px-2 text-sm"
+                    value={report.status}
+                    onChange={(event) => {
+                      const status = event.target.value as BugReportStatus;
+                      void updateBugReport(report.id, { status })
+                        .then((updated) => {
+                          setBugReports((current) =>
+                            current.map((item) =>
+                              item.id === updated.id ? updated : item,
+                            ),
+                          );
+                          pushToast({
+                            tone: "success",
+                            title: "Bug report updated",
+                          });
+                        })
+                        .catch((error: unknown) => {
+                          pushToast({
+                            tone: "error",
+                            title: "Update failed",
+                            description:
+                              error instanceof Error
+                                ? error.message
+                                : "Unable to update report",
+                          });
+                        });
+                    }}
+                  >
+                    {BUG_STATUSES.map((status) => (
+                      <option key={status} value={status}>
+                        {status}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <p className="whitespace-pre-wrap text-sm text-foreground">
+                  {report.description}
+                </p>
+                {report.pageUrl ? (
+                  <p className="truncate text-xs text-muted-foreground">
+                    Page: {report.pageUrl}
+                  </p>
+                ) : null}
+                <FormField
+                  label="Admin notes"
+                  htmlFor={`bug-notes-${report.id}`}
+                >
+                  <Input
+                    id={`bug-notes-${report.id}`}
+                    defaultValue={report.adminNotes ?? ""}
+                    placeholder="Internal triage notes"
+                    onBlur={(event) => {
+                      const adminNotes = event.target.value;
+                      if ((report.adminNotes ?? "") === adminNotes) return;
+                      void updateBugReport(report.id, { adminNotes })
+                        .then((updated) => {
+                          setBugReports((current) =>
+                            current.map((item) =>
+                              item.id === updated.id ? updated : item,
+                            ),
+                          );
+                        })
+                        .catch((error: unknown) => {
+                          pushToast({
+                            tone: "error",
+                            title: "Could not save notes",
+                            description:
+                              error instanceof Error
+                                ? error.message
+                                : "Unable to save notes",
+                          });
+                        });
+                    }}
+                  />
+                </FormField>
+              </div>
+            ))}
+          </div>
+        )}
+      </FormLayout>
 
       <FormLayout
         title="AI document scanning"

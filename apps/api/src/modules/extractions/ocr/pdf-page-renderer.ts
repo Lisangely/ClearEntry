@@ -171,6 +171,10 @@ export async function renderPdfPages(
 
 export async function cleanupTempFiles(paths: string[]) {
   await Promise.all(
-    paths.map((file) => fs.unlink(file).catch(() => undefined)),
+    paths.map(async (file) => {
+      await fs.unlink(file).catch(() => undefined);
+      // Best-effort: remove empty parent directories created for OCR page PNGs.
+      await fs.rmdir(path.dirname(file)).catch(() => undefined);
+    }),
   );
 }

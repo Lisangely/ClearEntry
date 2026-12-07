@@ -10,7 +10,10 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "db:generate": "drizzle-kit generate",
+    "db:generate:pg": "drizzle-kit generate --config drizzle.pg.config.ts",
     "db:migrate": "tsx --env-file-if-exists=.env src/database/migrate.ts",
+    "db:migrate:postgres": "tsx --env-file-if-exists=.env src/database/postgres/migrate.ts",
+    "db:migrate:sqlite-to-pg": "tsx --env-file-if-exists=.env src/database/migrate-sqlite-to-postgres.ts",
     "db:init": "tsx --env-file-if-exists=.env src/database/migrate.ts",
     "db:seed": "tsx --env-file-if-exists=.env src/database/seed-demo.ts",
     "db:inspect": "node --env-file-if-exists=.env ./scripts/inspect-db.mjs"
@@ -19,12 +22,14 @@
     "@clearentry/shared": "*",
     "@hono/node-server": "^2.1.6",
     "@napi-rs/canvas": "^0.1.80",
+    "@supabase/supabase-js": "^2.86.0",
     "drizzle-orm": "^0.45.4",
     "hono": "^4.13.17",
     "pdf-lib": "^1.17.1",
     "pdf-parse": "^2.4.5",
     "pdfjs-dist": "^5.4.296",
     "pdfkit": "^0.20.2",
+    "pg": "^8.16.3",
     "tesseract.js": "^7.0.0",
     "xlsx": "^0.18.5",
     "zod": "^4.6.7"
@@ -32,6 +37,7 @@
   "devDependencies": {
     "@types/node": "^24.10.1",
     "@types/pdfkit": "^0.17.7",
+    "@types/pg": "^8.15.6",
     "drizzle-kit": "^0.31.11",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",

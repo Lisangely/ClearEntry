@@ -1,20 +1,43 @@
 import { env } from "../config";
 import { createLocalObjectStorage, type ObjectStorage } from "./object-storage";
+import { createSupabaseObjectStorage } from "./supabase-object-storage";
 import { documentsRoot } from "./paths";
 
-let defaultStorage: ObjectStorage | null = null;
+export type DocumentStorage = ObjectStorage & {
+  createSignedUrl?(key: string, expiresIn?: number): Promise<string>;
+};
 
-export function getDocumentStorage(): ObjectStorage {
+let defaultStorage: DocumentStorage | null = null;
+
+export function createDocumentStorage(
+  rootDirectory = documentsRoot,
+): DocumentStorage {
+  if (env.storageProvider === "supabase") {
+    if (!env.supabaseUrl || !env.supabaseServiceRoleKey) {
+      throw new Error(
+        "SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required when STORAGE_PROVIDER=supabase",
+      );
+    }
+    return createSupabaseObjectStorage({
+      url: env.supabaseUrl,
+      serviceRoleKey: env.supabaseServiceRoleKey,
+      bucket: env.supabaseStorageBucket,
+    });
+  }
+
+  return createLocalObjectStorage(rootDirectory);
+}
+
+export function getDocumentStorage(): DocumentStorage {
   if (!defaultStorage) {
-    defaultStorage = createLocalObjectStorage(documentsRoot);
+    defaultStorage = createDocumentStorage();
   }
   return defaultStorage;
 }
 
-export function createDocumentStorage(
-  rootDirectory = documentsRoot,
-): ObjectStorage {
-  return createLocalObjectStorage(rootDirectory);
+/** Test helper to clear the singleton between cases. */
+export function resetDocumentStorageForTests() {
+  defaultStorage = null;
 }
 
 export { env };

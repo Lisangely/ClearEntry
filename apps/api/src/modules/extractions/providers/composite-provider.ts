@@ -115,8 +115,12 @@ export function createCompositeExtractionProvider(options: {
         input.documentType === "bill_of_lading" ||
         input.documentType === "air_waybill";
 
-      // Spreadsheets: always deterministic native cells.
-      if (isSpreadsheet || modality.route === "deterministic_cells") {
+      // Spreadsheets: deterministic native cells unless AI is explicitly preferred
+      // (env-enabled Vision path or injected mock provider in tests).
+      if (
+        (isSpreadsheet || modality.route === "deterministic_cells") &&
+        !options.preferAi
+      ) {
         return options.deterministic.extract(input);
       }
 
@@ -148,19 +152,17 @@ export function createCompositeExtractionProvider(options: {
 
       // Scanned / mixed PDFs / images / transport docs: local OCR (Tesseract).
       // Mixed PDFs keep usable embedded text per page inside the OCR pipeline.
+      // preferAi is decided by the jobs service (env flag or explicit test injection).
       if (needsLocalOcr || isTransport || options.preferAi) {
-        if (!options.preferAi || !options.ai || !env.aiExtractionEnabled) {
+        const allowAi = Boolean(options.preferAi && options.ai);
+        if (!allowAi) {
           const ocrResult = await localOcr.extract(input);
-          if (
-            ocrResult.status === "ready_for_review" ||
-            !options.ai ||
-            !env.aiExtractionEnabled
-          ) {
+          if (ocrResult.status === "ready_for_review" || !options.ai) {
             return ocrResult;
           }
         }
 
-        if (options.ai && env.aiExtractionEnabled && options.preferAi) {
+        if (allowAi) {
           // Prefer AI path still benefits from OCR text in preprocess when available.
           const ocrAssist = needsLocalOcr
             ? await localOcr.extract(input)
@@ -170,7 +172,7 @@ export function createCompositeExtractionProvider(options: {
             preprocess.hasExtractableText = true;
           }
 
-          const aiResult = await options.ai.extractDocument({
+          const aiResult = await options.ai!.extractDocument({
             ...input,
             preprocess,
             timeoutMs: env.aiExtractionTimeoutMs,

@@ -1,18 +1,41 @@
 import { serve } from "@hono/node-server";
+import type { Server } from "node:http";
 import { createApp } from "./app";
 import { env } from "./config";
 
 const app = createApp();
 
-serve(
+const server = serve(
   {
     fetch: app.fetch,
+    // Render requires 0.0.0.0; local default remains 127.0.0.1 via env.
     hostname: env.host,
     port: env.port,
   },
   (info) => {
     console.log(
-      `ClearEntry API listening on http://${info.address}:${info.port}`,
+      `ClearEntry API listening on http://${info.address}:${info.port} (db=${env.databaseProvider}, storage=${env.storageProvider})`,
     );
   },
 );
+
+function shutdown(signal: string) {
+  console.log(`Received ${signal}, shutting down gracefully...`);
+  const httpServer = server as unknown as Server;
+  if (typeof httpServer.close === "function") {
+    httpServer.close((error) => {
+      if (error) {
+        console.error(error);
+        process.exit(1);
+      }
+      process.exit(0);
+    });
+    // Force exit if connections hang (OCR jobs, etc.).
+    setTimeout(() => process.exit(1), 25_000).unref();
+    return;
+  }
+  process.exit(0);
+}
+
+process.on("SIGTERM", () => shutdown("SIGTERM"));
+process.on("SIGINT", () => shutdown("SIGINT"));

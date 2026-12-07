@@ -7,8 +7,10 @@ export interface HealthResponse {
   status: HealthStatus;
   service: typeof API_SERVICE_NAME;
   database: DatabaseStatus;
+  version?: import("./version").AppVersionInfo;
 }
 
+export * from "./version";
 export * from "./audit";
 export * from "./companies";
 export * from "./comparisons";
