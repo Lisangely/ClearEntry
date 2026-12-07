@@ -1,0 +1,77 @@
+# Phase 3.0 — Dual-path database & beta workflow
+
+Spanish overview lives in the Project store result doc. This file is the
+engineering workflow for local vs beta.
+
+## Local (default)
+
+```bash
+DATABASE_PROVIDER=sqlite
+STORAGE_PROVIDER=local
+AUTH_REQUIRED=false
+npm run db:migrate
+npm run dev
+```
+
+- SQLite file: `storage/clearentry.sqlite` (kept; not deleted by Phase 3).
+- Documents: `storage/documents` via `LocalObjectStorage`.
+- Existing Vitest suite continues to use the SQLite Drizzle client.
+
+## Beta (Supabase Postgres + Storage + Auth)
+
+```bash
+DATABASE_PROVIDER=postgres
+DATABASE_URL=postgresql://...   # Supabase pooler
+STORAGE_PROVIDER=supabase
+SUPABASE_URL=...
+SUPABASE_SERVICE_ROLE_KEY=...   # server only
+SUPABASE_STORAGE_BUCKET=clearentry-documents
+AUTH_REQUIRED=true
+HOST=0.0.0.0
+```
+
+### Schema / migrate
+
+```bash
+# Apply versioned Postgres SQL (apps/api/src/database/postgres/migrations)
+npm run db:migrate:postgres -w @clearentry/api
+
+# Dry-run SQLite → Postgres copy (preserves UUID text IDs)
+npm run db:migrate:sqlite-to-pg -w @clearentry/api -- --dry-run
+
+# Execute only with explicit confirmation flag
+npm run db:migrate:sqlite-to-pg -w @clearentry/api -- --execute --allow-overwrite
+```
+
+### HTS search
+
+| Local SQLite | Beta Postgres |
+|--------------|---------------|
+| FTS5 `hts_codes_fts` + `bm25()` | `hts_codes.search_vector` + GIN / `ts_rank_cd` |
+
+Helpers: `apps/api/src/database/postgres/hts-search.ts`. Hybrid search service
+still uses FTS5 on SQLite; wire PG SQL when cutting services over to Postgres.
+
+### Why not a fragile dual ORM abstraction?
+
+Route services keep the battle-tested SQLite Drizzle schema for local/tests.
+Postgres gets its own versioned SQL migrations + client factory selected by
+`DATABASE_PROVIDER`. Shared domain logic stays in services; only the boot
+path and migrate tooling switch.
+
+## Render Free notes (OCR)
+
+- Ephemeral disk: always use Supabase Storage for binaries; OCR temps under
+  `OCR_TEMP_DIR` / `/tmp`, cleaned after each job.
+- Spin-down after ~15 minutes idle; cold starts + tesseract.js WASM load add
+  latency.
+- Free RAM/CPU can OOM on large multi-page PDFs at 300 DPI — lower
+  `OCR_DPI` / `OCR_MAX_PAGES` for beta if needed.
+- Prefer **one** Web Service (API). Host the Vite web build as a Static Site
+  or same origin with CORS — do not create paid instances without approval.
+
+## Auth
+
+- JWT validated **server-side** with Supabase Admin `auth.getUser(token)`.
+- Company scoping via `company_memberships` (Postgres).
+- `/api/health` stays public for Render health checks.

@@ -14,6 +14,8 @@ export interface ObjectStorage {
   deleteObject(key: string): Promise<void>;
   exists(key: string): Promise<boolean>;
   resolvePath(key: string): string;
+  /** Optional: remote providers may issue time-limited download URLs. */
+  createSignedUrl?(key: string, expiresIn?: number): Promise<string>;
 }
 
 function assertSafeKey(key: string) {

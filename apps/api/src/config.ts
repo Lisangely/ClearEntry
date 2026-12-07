@@ -24,10 +24,21 @@ const envSchema = z.object({
     emptyToUndefined,
     z.string().min(1).default("127.0.0.1"),
   ),
+  APP_URL: z.preprocess(
+    emptyToUndefined,
+    z.string().min(1).default("http://localhost:5173"),
+  ),
+  /** sqlite (local default) | postgres (Supabase / beta). */
+  DATABASE_PROVIDER: z.preprocess((value) => {
+    if (typeof value !== "string" || value.trim() === "") return undefined;
+    return value.trim().toLowerCase();
+  }, z.enum(["sqlite", "postgres"]).default("sqlite")),
   DATABASE_PATH: z.preprocess(
     emptyToUndefined,
     z.string().min(1).default("storage/clearentry.sqlite"),
   ),
+  /** Required when DATABASE_PROVIDER=postgres (Supabase pooler URL). */
+  DATABASE_URL: z.preprocess(emptyToUndefined, z.string().optional()),
   CORS_ORIGIN: z.preprocess(
     emptyToUndefined,
     z.string().min(1).default("http://localhost:5173"),
@@ -36,6 +47,27 @@ const envSchema = z.object({
     emptyToUndefined,
     z.string().min(1).default("storage/documents"),
   ),
+  /** local (default) | supabase */
+  STORAGE_PROVIDER: z.preprocess((value) => {
+    if (typeof value !== "string" || value.trim() === "") return undefined;
+    return value.trim().toLowerCase();
+  }, z.enum(["local", "supabase"]).default("local")),
+  SUPABASE_URL: z.preprocess(emptyToUndefined, z.string().url().optional()),
+  /** Server-only. Never expose to Vite / browser bundles. */
+  SUPABASE_SERVICE_ROLE_KEY: z.preprocess(
+    emptyToUndefined,
+    z.string().optional(),
+  ),
+  SUPABASE_ANON_KEY: z.preprocess(emptyToUndefined, z.string().optional()),
+  SUPABASE_STORAGE_BUCKET: z.preprocess(
+    emptyToUndefined,
+    z.string().min(1).default("clearentry-documents"),
+  ),
+  /** When true, API routes require a valid Supabase JWT. */
+  AUTH_REQUIRED: z.preprocess((value) => {
+    if (typeof value !== "string" || value.trim() === "") return undefined;
+    return value.trim().toLowerCase();
+  }, z.enum(["true", "false", "1", "0"]).default("false")),
   MAX_UPLOAD_BYTES: z.preprocess(
     emptyToUndefined,
     z.coerce.number().int().positive().default(15 * 1024 * 1024),
@@ -45,6 +77,8 @@ const envSchema = z.object({
     emptyToUndefined,
     z.string().min(1).default("local-hts-import"),
   ),
+  /** Optional override for OCR / PDF temp files (defaults to os.tmpdir()). */
+  OCR_TEMP_DIR: z.preprocess(emptyToUndefined, z.string().optional()),
   AI_EXTRACTION_ENABLED: z.preprocess((value) => {
     if (typeof value !== "string" || value.trim() === "") return undefined;
     return value.trim().toLowerCase();
@@ -142,11 +176,21 @@ const envSchema = z.object({
 const parsed = envSchema.parse({
   PORT: process.env.PORT,
   HOST: process.env.HOST,
+  APP_URL: process.env.APP_URL,
+  DATABASE_PROVIDER: process.env.DATABASE_PROVIDER,
   DATABASE_PATH: process.env.DATABASE_PATH,
+  DATABASE_URL: process.env.DATABASE_URL,
   CORS_ORIGIN: process.env.CORS_ORIGIN,
   DOCUMENTS_PATH: process.env.DOCUMENTS_PATH,
+  STORAGE_PROVIDER: process.env.STORAGE_PROVIDER,
+  SUPABASE_URL: process.env.SUPABASE_URL,
+  SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+  SUPABASE_ANON_KEY: process.env.SUPABASE_ANON_KEY,
+  SUPABASE_STORAGE_BUCKET: process.env.SUPABASE_STORAGE_BUCKET,
+  AUTH_REQUIRED: process.env.AUTH_REQUIRED,
   MAX_UPLOAD_BYTES: process.env.MAX_UPLOAD_BYTES,
   HTS_IMPORT_TOKEN: process.env.HTS_IMPORT_TOKEN,
+  OCR_TEMP_DIR: process.env.OCR_TEMP_DIR,
   AI_EXTRACTION_ENABLED: process.env.AI_EXTRACTION_ENABLED,
   AI_PROVIDER: process.env.AI_PROVIDER,
   AI_MODEL: process.env.AI_MODEL,
@@ -184,11 +228,24 @@ function resolveRepoPath(configuredPath: string) {
 export const env = {
   port: parsed.PORT,
   host: parsed.HOST,
+  appUrl: parsed.APP_URL,
+  databaseProvider: parsed.DATABASE_PROVIDER,
   databasePath: parsed.DATABASE_PATH,
+  databaseUrl: parsed.DATABASE_URL ?? null,
   corsOrigin: parsed.CORS_ORIGIN,
   documentsPath: resolveRepoPath(parsed.DOCUMENTS_PATH),
+  storageProvider: parsed.STORAGE_PROVIDER,
+  supabaseUrl: parsed.SUPABASE_URL ?? null,
+  supabaseServiceRoleKey: parsed.SUPABASE_SERVICE_ROLE_KEY ?? null,
+  supabaseAnonKey: parsed.SUPABASE_ANON_KEY ?? null,
+  supabaseStorageBucket: parsed.SUPABASE_STORAGE_BUCKET,
+  authRequired:
+    parsed.AUTH_REQUIRED === "true" || parsed.AUTH_REQUIRED === "1",
   maxUploadBytes: parsed.MAX_UPLOAD_BYTES,
   htsImportToken: parsed.HTS_IMPORT_TOKEN,
+  ocrTempDir: parsed.OCR_TEMP_DIR
+    ? resolveRepoPath(parsed.OCR_TEMP_DIR)
+    : null,
   aiExtractionEnabled:
     parsed.AI_EXTRACTION_ENABLED === "true" ||
     parsed.AI_EXTRACTION_ENABLED === "1",

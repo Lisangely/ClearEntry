@@ -1,5 +1,4 @@
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { PDFParse } from "pdf-parse";
 import { env } from "../../../config";
@@ -19,6 +18,7 @@ import {
   PdfRenderError,
   renderPdfPages,
 } from "./pdf-page-renderer";
+import { resolveOcrTempRoot } from "./temp-workspace";
 import {
   attachPageToSegments,
   createTesseractOcr,
@@ -179,7 +179,7 @@ export async function runLocalPdfOcrPipeline(
     }
 
     tempDir = await fs.mkdtemp(
-      path.join(options.tempRoot ?? os.tmpdir(), "clearentry-ocr-"),
+      path.join(options.tempRoot ?? resolveOcrTempRoot(), "clearentry-ocr-"),
     );
 
     const pageNumbersToRender =

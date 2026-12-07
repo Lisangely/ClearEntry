@@ -1,0 +1,105 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import type pg from "pg";
+import { createPostgresPool } from "./client";
+
+interface DrizzleJournal {
+  entries: Array<{
+    idx: number;
+    tag: string;
+    when: number;
+  }>;
+}
+
+const databaseDir = path.dirname(fileURLToPath(import.meta.url));
+export const postgresMigrationsFolder = path.join(databaseDir, "migrations");
+
+function readJournal(): DrizzleJournal {
+  const journalPath = path.join(postgresMigrationsFolder, "meta", "_journal.json");
+  if (!fs.existsSync(journalPath)) {
+    throw new Error(`Postgres drizzle journal not found at ${journalPath}`);
+  }
+  return JSON.parse(fs.readFileSync(journalPath, "utf8")) as DrizzleJournal;
+}
+
+async function ensureMigrationsTable(client: pg.PoolClient) {
+  await client.query(`
+    CREATE TABLE IF NOT EXISTS "__drizzle_migrations" (
+      "id" serial PRIMARY KEY,
+      "hash" text NOT NULL,
+      "created_at" bigint NOT NULL
+    );
+  `);
+}
+
+async function appliedMigrationHashes(client: pg.PoolClient) {
+  const result = await client.query<{ hash: string }>(
+    `SELECT hash FROM "__drizzle_migrations" ORDER BY created_at`,
+  );
+  return new Set(result.rows.map((row) => row.hash));
+}
+
+export async function migratePostgres(pool: pg.Pool) {
+  const client = await pool.connect();
+  try {
+    await ensureMigrationsTable(client);
+    const journal = readJournal();
+    const applied = await appliedMigrationHashes(client);
+
+    for (const entry of journal.entries) {
+      if (applied.has(entry.tag)) {
+        continue;
+      }
+
+      const sqlPath = path.join(postgresMigrationsFolder, `${entry.tag}.sql`);
+      if (!fs.existsSync(sqlPath)) {
+        throw new Error(`Postgres migration SQL missing: ${sqlPath}`);
+      }
+
+      const sqlContent = fs.readFileSync(sqlPath, "utf8");
+      // Bootstrap files may include their own BEGIN/COMMIT; run as a single script.
+      await client.query(sqlContent);
+      await client.query(
+        `INSERT INTO "__drizzle_migrations" (hash, created_at) VALUES ($1, $2)`,
+        [entry.tag, entry.when],
+      );
+      console.log(`Applied postgres migration ${entry.tag}`);
+    }
+  } finally {
+    client.release();
+  }
+}
+
+export async function initializePostgresDatabase(databaseUrl: string) {
+  const pool = createPostgresPool(databaseUrl);
+  try {
+    await migratePostgres(pool);
+  } finally {
+    // Caller that needs a live pool should create its own; CLI closes here.
+  }
+  return pool;
+}
+
+function isMainModule() {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  return path.resolve(entry) === fileURLToPath(import.meta.url);
+}
+
+if (isMainModule()) {
+  const databaseUrl = process.env.DATABASE_URL;
+  if (!databaseUrl) {
+    console.error("DATABASE_URL is required for postgres migrations.");
+    process.exit(1);
+  }
+
+  const pool = createPostgresPool(databaseUrl);
+  try {
+    console.log("Applying ClearEntry Postgres migrations...");
+    await migratePostgres(pool);
+    console.log("Postgres migrations are up to date.");
+  } finally {
+    await pool.end();
+  }
+}
