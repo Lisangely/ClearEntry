@@ -41,7 +41,7 @@ Never commit `.env`. Never paste secrets into chat, PRs, or bug reports.
 2. Apply migrations: `DATABASE_URL=... npm run db:migrate:postgres -w @clearentry/api`  
    (`0001_init` + `0002_bug_reports`, non-destructive).
 3. Storage → create private bucket `clearentry-documents` (no public policies).
-4. Auth → create admin + tester users; insert `company_memberships` rows.
+4. Auth → create admin + tester users. `company_memberships` is optional (valid credentials alone grant API access).
 5. Copy URL / anon / service role into **Render env only**.
 
 ## Database provider note (Phase 3.1)
