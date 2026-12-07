@@ -19,7 +19,7 @@ Never commit `.env`. Never paste secrets into chat, PRs, or bug reports.
 | `DATABASE_URL` | Supabase **transaction pooler** URI | Required when provider=`postgres` |
 | `STORAGE_PROVIDER` | `supabase` | Ephemeral Render disk |
 | `SUPABASE_URL` | Supabase project URL | Server only |
-| `SUPABASE_ANON_KEY` | Supabase anon key | Server validation / future web auth |
+| `SUPABASE_ANON_KEY` | Supabase anon key | Required for web login (`GET /api/auth/config`); safe for browser |
 | `SUPABASE_SERVICE_ROLE_KEY` | Supabase service role | **Server only — never `VITE_`** |
 | `SUPABASE_STORAGE_BUCKET` | `clearentry-documents` | Private bucket |
 | `AUTH_REQUIRED` | `true` once Auth users exist | Keep `false` for first smoke if needed |

@@ -6,6 +6,7 @@ import type {
 } from "@clearentry/shared";
 import { LoadingIndicator } from "@/components/loading-indicator";
 import { Button } from "@/components/ui/button";
+import { authorizedFetch } from "@/services/api";
 import { downloadDocumentFile, fetchDocumentBlob } from "@/services/documents";
 import {
   boxesIntersect,
@@ -141,7 +142,7 @@ export function DocumentPreviewPane({
           document.mimeType === "image/png";
 
         if (isPdf) {
-          const response = await fetch(
+          const response = await authorizedFetch(
             `/api/documents/${document.id}/pages/${pageNumber}`,
           );
           if (!response.ok) {

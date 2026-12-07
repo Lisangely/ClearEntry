@@ -1,5 +1,6 @@
-import { NavLink } from "react-router";
-import { ShieldCheck, X } from "lucide-react";
+import { NavLink, useNavigate } from "react-router";
+import { LogOut, ShieldCheck, X } from "lucide-react";
+import { useAuth } from "@/auth/auth-context";
 import { Button } from "@/components/ui/button";
 import { ReportBugDialog } from "@/components/report-bug-dialog";
 import { navItems } from "@/lib/navigation";
@@ -18,6 +19,9 @@ export function Sidebar({
   versionLabel,
   buildId,
 }: SidebarProps) {
+  const navigate = useNavigate();
+  const { session, authRequired, signOut } = useAuth();
+
   return (
     <>
       <div
@@ -89,6 +93,24 @@ export function Sidebar({
             buildId={buildId}
             triggerClassName="w-full justify-start border-sidebar-border bg-transparent text-sidebar-foreground hover:bg-sidebar-accent sm:hidden"
           />
+          {session ? (
+            <Button
+              type="button"
+              variant="ghost"
+              className="w-full justify-start gap-2 border border-sidebar-border bg-transparent text-sidebar-foreground hover:bg-sidebar-accent"
+              onClick={() => {
+                void (async () => {
+                  await signOut();
+                  if (authRequired) {
+                    navigate("/login", { replace: true });
+                  }
+                })();
+              }}
+            >
+              <LogOut className="size-4" aria-hidden="true" />
+              Sign out
+            </Button>
+          ) : null}
           <p className="text-xs text-sidebar-muted">
             {versionLabel ?? "ClearEntry Local"}
           </p>
