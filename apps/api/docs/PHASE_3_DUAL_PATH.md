@@ -52,12 +52,20 @@ npm run db:migrate:sqlite-to-pg -w @clearentry/api -- --execute --allow-overwrit
 Helpers: `apps/api/src/database/postgres/hts-search.ts`. Hybrid search service
 still uses FTS5 on SQLite; wire PG SQL when cutting services over to Postgres.
 
+### Cut-over services (shared pool)
+
+When `DATABASE_PROVIDER=postgres`, these routes use `getAppPostgresPool()`:
+
+- companies, shipments, documents, audit, dashboard, bug-reports, memberships, health
+
+Local/tests keep the SQLite Drizzle client (`DATABASE_PROVIDER=sqlite`).
+
 ### Why not a fragile dual ORM abstraction?
 
 Route services keep the battle-tested SQLite Drizzle schema for local/tests.
 Postgres gets its own versioned SQL migrations + client factory selected by
-`DATABASE_PROVIDER`. Shared domain logic stays in services; only the boot
-path and migrate tooling switch.
+`DATABASE_PROVIDER`. Shared domain logic stays in services; cut-over modules
+branch to raw SQL against the shared pool.
 
 ## Render Free notes (OCR)
 

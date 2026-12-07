@@ -29,8 +29,10 @@ export interface DatabaseHandle {
 
 /**
  * Dual-path factory: local default remains SQLite; beta uses Postgres via env.
- * Application route modules still import the SQLite `db` export for local/tests.
- * Postgres mode is used for migrate/health/beta entrypoints until services are cut over.
+ * Cut-over services (companies, shipments, documents, audit, dashboard,
+ * bug-reports, memberships) branch on DATABASE_PROVIDER and use the shared
+ * Postgres pool.
+ * Remaining modules still import the SQLite `db` export for local/tests.
  */
 export function getDatabaseProvider(): DatabaseProvider {
   return env.databaseProvider;

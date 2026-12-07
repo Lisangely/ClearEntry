@@ -44,15 +44,14 @@ Never commit `.env`. Never paste secrets into chat, PRs, or bug reports.
 4. Auth → create admin + tester users. `company_memberships` is optional (valid credentials alone grant API access).
 5. Copy URL / anon / service role into **Render env only**.
 
-## Database provider note (Phase 3.1)
+## Database provider note (Phase 3.1+)
 
-Most business routes still use the SQLite Drizzle client (Phase 3.0 dual-path).  
-For a functional private-beta smoke on Free Render before full Postgres cutover:
+Set `DATABASE_PROVIDER=postgres` + `DATABASE_URL` for private beta on Free Render.
 
-- Set `DATABASE_PROVIDER=sqlite` and accept **ephemeral** data across restarts, **or**
-- Set `DATABASE_PROVIDER=postgres` after wiring route cutover (follow-up).
-
-Health, version, memberships lookup, and bug reports already support Postgres when `DATABASE_PROVIDER=postgres` + `DATABASE_URL` are set.
+Already on Postgres dual-path: health, memberships, bug reports, **companies**,
+**shipments**, **documents**, **audit**, and **dashboard**. Remaining modules may
+still use the SQLite Drizzle client locally; do not rely on ephemeral SQLite for
+beta data.
 
 ## Render service settings
 

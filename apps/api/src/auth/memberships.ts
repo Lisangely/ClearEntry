@@ -1,35 +1,29 @@
-import type { Pool } from "pg";
 import type { MembershipRole } from "./supabase-auth";
-import { env } from "../config";
-import { createPostgresPool } from "../database/postgres/client";
+import {
+  getAppPostgresPool,
+  isPostgresProvider,
+  resetAppPostgresPoolForTests,
+} from "../database/postgres/pool";
 
 /**
  * Resolve company memberships for a Supabase user.
  * Postgres beta: reads company_memberships.
  * SQLite local: returns empty (AUTH_REQUIRED should stay false locally).
  *
- * Reuses one pool — creating/ending a Pool per request breaks under
+ * Reuses the shared app pool — creating/ending a Pool per request breaks under
  * Supabase transaction pooler and can yield empty membership lookups.
  */
-let membershipPool: Pool | null = null;
 
-function getMembershipPool(): Pool | null {
-  if (env.databaseProvider !== "postgres" || !env.databaseUrl) {
+function getMembershipPool() {
+  if (!isPostgresProvider()) {
     return null;
   }
-  if (!membershipPool) {
-    membershipPool = createPostgresPool(env.databaseUrl);
-  }
-  return membershipPool;
+  return getAppPostgresPool();
 }
 
 /** Test helper — drop the cached pool between cases. */
 export function resetMembershipPoolForTests() {
-  const pool = membershipPool;
-  membershipPool = null;
-  if (pool) {
-    void pool.end().catch(() => undefined);
-  }
+  resetAppPostgresPoolForTests();
 }
 
 function normalizeStatus(status: string) {
