@@ -50,6 +50,10 @@ export interface LocalOcrPipelineOptions {
   pageTimeoutMs?: number;
   /** Extra yield between recognizes so health checks can run. */
   yieldMs?: number;
+  /** Cap longest rendered edge (px). */
+  maxEdgePx?: number;
+  /** Skip TSV/blocks — text only (Free-safe). */
+  textOnly?: boolean;
   /** Optional progress hook (e.g. job heartbeat). */
   onPageComplete?: (pageNumber: number, total: number) => void | Promise<void>;
 }
@@ -229,6 +233,8 @@ export async function runLocalPdfOcrPipeline(
         dpi: options.dpi,
         maxPages: options.maxPages,
         tempDir,
+        maxEdgePx: options.maxEdgePx,
+        yieldMs: options.yieldMs,
       },
       pageNumbersToRender,
     );
@@ -260,6 +266,7 @@ export async function runLocalPdfOcrPipeline(
       const useFallback =
         options.variantFallback ?? env.ocrVariantFallback;
       const singlePass = options.singlePass === true;
+      const textOnly = options.textOnly === true;
       const pageTimeoutMs = options.pageTimeoutMs ?? 0;
       const yieldMs = options.yieldMs ?? 0;
       const pagesToOcr = [...pagesNeedingOcr].sort((a, b) => a - b);
@@ -279,10 +286,15 @@ export async function runLocalPdfOcrPipeline(
             continue;
           }
           try {
-            const primary = await preprocessOcrImage(
-              rendered.png,
-              preprocessOptions,
-            );
+            // Skip decode/canvas when preprocess is off — use render dims.
+            const primary = preprocessOptions.enabled
+              ? await preprocessOcrImage(rendered.png, preprocessOptions)
+              : {
+                  buffer: rendered.png,
+                  applied: [] as string[],
+                  width: rendered.width,
+                  height: rendered.height,
+                };
             // Spreadsheet packing / liquidation sheets prefer sparse PSM;
             // full-page is better for prose. Safe mode: one pass only.
             const primaryStrategy = singlePass
@@ -297,6 +309,7 @@ export async function runLocalPdfOcrPipeline(
                 engine.recognize(image, {
                   psm: strategy.psm,
                   strategyId: strategy.id,
+                  textOnly,
                 }),
                 pageTimeoutMs,
                 `OCR page ${pageNumber} (${strategy.id})`,
@@ -314,6 +327,11 @@ export async function runLocalPdfOcrPipeline(
             if (singlePass) {
               pageWarnings.push(
                 "OCR safe mode: single-pass sparse PSM (reduced CPU for Free).",
+              );
+            }
+            if (textOnly) {
+              pageWarnings.push(
+                "OCR safe mode: text-only output (no spatial TSV/blocks).",
               );
             }
 
@@ -453,8 +471,8 @@ export async function runLocalPdfOcrPipeline(
               pageWidth: chosenPreprocess.width || recognized.width,
               pageHeight: chosenPreprocess.height || recognized.height,
               meanConfidence: recognized.confidence,
-              hasSpatialData: recognized.hasSpatialData,
-              segments,
+              hasSpatialData: textOnly ? false : recognized.hasSpatialData,
+              segments: textOnly ? [] : segments,
               preprocessApplied: chosenPreprocess.applied,
               ocrStrategyId: chosenStrategy.id,
               ocrPsm: chosenStrategy.psm,
@@ -476,8 +494,13 @@ export async function runLocalPdfOcrPipeline(
                 error instanceof Error ? error.message : "unknown error"
               }`,
             );
+          } finally {
+            // Drop PNG ASAP so Free 512Mi does not hold render + OCR heaps together.
+            renderedByPage.delete(pageNumber);
+            (rendered as { png?: Buffer | null }).png = null;
           }
           await options.onPageComplete?.(pageNumber, pagesToOcr.length);
+          await yieldEventLoop(yieldMs);
         }
       } finally {
         if (!options.engine) {

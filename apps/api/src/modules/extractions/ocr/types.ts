@@ -66,6 +66,10 @@ export interface PdfRenderOptions {
   dpi: number;
   maxPages: number;
   tempDir: string;
+  /** Cap longest edge after DPI scale (0 = no cap). */
+  maxEdgePx?: number;
+  /** Yield between page renders so health checks can run. */
+  yieldMs?: number;
 }
 
 export interface OcrPreprocessOptions {

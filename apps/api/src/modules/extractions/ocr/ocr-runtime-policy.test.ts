@@ -14,18 +14,20 @@ afterEach(() => {
 });
 
 describe("ocr-runtime-policy", () => {
-  it("treats Render as constrained by default", () => {
+  it("treats Render as constrained by default with Free-safe caps", () => {
     process.env.RENDER = "true";
     delete process.env.OCR_SAFE_MODE;
     expect(isOcrConstrainedRuntime()).toBe(true);
     const policy = resolveOcrRuntimePolicy();
     expect(policy.constrained).toBe(true);
-    expect(policy.dpi).toBeLessThanOrEqual(110);
-    expect(policy.maxPages).toBeLessThanOrEqual(3);
+    expect(policy.dpi).toBeLessThanOrEqual(72);
+    expect(policy.maxPages).toBeLessThanOrEqual(1);
+    expect(policy.maxEdgePx).toBeGreaterThan(0);
     expect(policy.upscaleMinWidth).toBe(0);
     expect(policy.variantFallback).toBe(false);
     expect(policy.singlePass).toBe(true);
-    expect(policy.yieldMs).toBeGreaterThan(0);
+    expect(policy.textOnly).toBe(true);
+    expect(policy.yieldMs).toBeGreaterThanOrEqual(100);
   });
 
   it("allows OCR_SAFE_MODE=false to opt out on Render", () => {
@@ -35,6 +37,7 @@ describe("ocr-runtime-policy", () => {
     const policy = resolveOcrRuntimePolicy();
     expect(policy.constrained).toBe(false);
     expect(policy.singlePass).toBe(false);
+    expect(policy.textOnly).toBe(false);
   });
 
   it("respects OCR_PAGE_TIMEOUT_MS", () => {

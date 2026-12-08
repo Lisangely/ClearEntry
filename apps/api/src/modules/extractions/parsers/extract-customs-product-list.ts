@@ -123,6 +123,8 @@ export async function extractCustomsProductListFromDocument(input: {
         dpi: policy.dpi,
         maxPages: policy.maxPages,
         tempDir,
+        maxEdgePx: policy.maxEdgePx,
+        yieldMs: policy.yieldMs,
       });
       tempFiles = rendered.tempFiles;
       for (const page of rendered.pages) {
