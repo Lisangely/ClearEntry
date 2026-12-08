@@ -148,17 +148,20 @@ export function createLocalOcrProvider(options?: {
             upscaleMinWidth: policy.upscaleMinWidth,
           },
         };
-        // Stay in-process on Free: a second Node OCR child OOM-killed 512Mi.
-        const pipeline = await runLocalPdfOcrPipeline(
-          input.buffer,
-          pipelineOptions,
-        );
+        // Free: worker_thread keeps /api/health answering (pdf.js/Tesseract
+        // off the main event loop). Avoid a second Node process (OOM'd 512Mi).
+        const pipeline =
+          policy.constrained && !options?.engine
+            ? await (
+                await import("../ocr/ocr-pipeline-threaded")
+              ).runLocalPdfOcrPipelineThreaded(input.buffer, pipelineOptions)
+            : await runLocalPdfOcrPipeline(input.buffer, pipelineOptions);
         combinedText = pipeline.combinedText;
         extractionMethod = pipeline.extractionMethod;
         pipelineWarnings.push(...pipeline.warnings, ...pipeline.errors);
         if (policy.constrained) {
           pipelineWarnings.push(
-            "OCR safe mode: in-process Free caps (low DPI, 1 page, text-only, no child process).",
+            "OCR safe mode: worker_thread + Free caps (72 DPI, 1 page, text-only).",
           );
         }
         ocrPages = pipeline.pages;

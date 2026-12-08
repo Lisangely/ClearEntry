@@ -2,8 +2,8 @@ import { env } from "../../../config";
 
 /**
  * OCR settings that keep Render Free (512Mi, healthcheck 5s) alive.
- * A second Node child for OCR OOM-killed Free; stay in-process with
- * hard caps, text-only Tesseract output, and aggressive event-loop yields.
+ * Heavy work runs in a worker_thread (see ocr-pipeline-threaded).
+ * Caps keep worker RSS small; text-only skips TSV/blocks.
  */
 export interface OcrRuntimePolicy {
   constrained: boolean;
@@ -53,15 +53,15 @@ export function resolveOcrRuntimePolicy(
   const base: OcrRuntimePolicy = constrained
     ? {
         constrained: true,
-        // 72 DPI + 1 page + edge cap: stay under Free 512Mi without a child process.
+        // Tight caps: worker_thread + shared 512Mi process budget.
         dpi: Math.min(env.ocrDpi, 72),
         maxPages: Math.min(env.ocrMaxPages, env.aiMaxPagesPerJob, 1),
-        maxEdgePx: 1100,
+        maxEdgePx: 900,
         variantFallback: false,
         singlePass: true,
         textOnly: true,
         pageTimeoutMs,
-        yieldMs: 150,
+        yieldMs: 50,
         upscaleMinWidth: 0,
       }
     : {

@@ -23,11 +23,12 @@ describe("ocr-runtime-policy", () => {
     expect(policy.dpi).toBeLessThanOrEqual(72);
     expect(policy.maxPages).toBeLessThanOrEqual(1);
     expect(policy.maxEdgePx).toBeGreaterThan(0);
+    expect(policy.maxEdgePx).toBeLessThanOrEqual(900);
     expect(policy.upscaleMinWidth).toBe(0);
     expect(policy.variantFallback).toBe(false);
     expect(policy.singlePass).toBe(true);
     expect(policy.textOnly).toBe(true);
-    expect(policy.yieldMs).toBeGreaterThanOrEqual(100);
+    expect(policy.yieldMs).toBeGreaterThan(0);
   });
 
   it("allows OCR_SAFE_MODE=false to opt out on Render", () => {
