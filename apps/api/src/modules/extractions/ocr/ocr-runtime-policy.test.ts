@@ -20,8 +20,9 @@ describe("ocr-runtime-policy", () => {
     expect(isOcrConstrainedRuntime()).toBe(true);
     const policy = resolveOcrRuntimePolicy();
     expect(policy.constrained).toBe(true);
-    expect(policy.dpi).toBeLessThanOrEqual(150);
-    expect(policy.maxPages).toBeLessThanOrEqual(5);
+    expect(policy.dpi).toBeLessThanOrEqual(110);
+    expect(policy.maxPages).toBeLessThanOrEqual(3);
+    expect(policy.upscaleMinWidth).toBe(0);
     expect(policy.variantFallback).toBe(false);
     expect(policy.singlePass).toBe(true);
     expect(policy.yieldMs).toBeGreaterThan(0);
