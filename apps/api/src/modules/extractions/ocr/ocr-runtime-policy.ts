@@ -49,14 +49,14 @@ export function resolveOcrRuntimePolicy(
   const base: OcrRuntimePolicy = constrained
     ? {
         constrained: true,
-        // 150 DPI keeps Liquidation-size scans workable without killing Free.
-        dpi: Math.min(env.ocrDpi, 150),
-        maxPages: Math.min(env.ocrMaxPages, env.aiMaxPagesPerJob, 5),
+        // Low DPI + no upscale: Free healthcheck is 5s; keep OCR cheap.
+        dpi: Math.min(env.ocrDpi, 110),
+        maxPages: Math.min(env.ocrMaxPages, env.aiMaxPagesPerJob, 3),
         variantFallback: false,
         singlePass: true,
         pageTimeoutMs,
-        yieldMs: 50,
-        upscaleMinWidth: Math.min(env.ocrUpscaleMinWidth, 1000),
+        yieldMs: 25,
+        upscaleMinWidth: 0,
       }
     : {
         constrained: false,

@@ -129,25 +129,38 @@ export function createLocalOcrProvider(options?: {
           "../ocr/ocr-runtime-policy"
         );
         const policy = resolveOcrRuntimePolicy();
-        const pipeline = await runLocalPdfOcrPipeline(input.buffer, {
+        const pipelineOptions = {
           dpi: policy.dpi,
           maxPages: policy.maxPages,
           language: env.ocrLanguage,
-          ocrEnabled: true,
+          ocrEnabled: true as const,
           engine: options?.engine,
           variantFallback: policy.variantFallback,
           singlePass: policy.singlePass,
           pageTimeoutMs: policy.pageTimeoutMs,
           yieldMs: policy.yieldMs,
           preprocess: {
-            enabled: env.ocrPreprocessEnabled,
+            // Canvas preprocess on Free blocks health; skip when constrained.
+            enabled: policy.constrained ? false : env.ocrPreprocessEnabled,
             threshold: env.ocrPreprocessThreshold,
             upscaleMinWidth: policy.upscaleMinWidth,
           },
-        });
+        };
+        // Isolated child keeps /api/health answering within Render's 5s timeout.
+        const pipeline =
+          policy.constrained && !options?.engine
+            ? await (
+                await import("../ocr/ocr-pipeline-isolated")
+              ).runLocalPdfOcrPipelineIsolated(input.buffer, pipelineOptions)
+            : await runLocalPdfOcrPipeline(input.buffer, pipelineOptions);
         combinedText = pipeline.combinedText;
         extractionMethod = pipeline.extractionMethod;
         pipelineWarnings.push(...pipeline.warnings, ...pipeline.errors);
+        if (policy.constrained) {
+          pipelineWarnings.push(
+            "OCR safe mode: ran PDF OCR in an isolated process (Render Free health).",
+          );
+        }
         ocrPages = pipeline.pages;
       } else {
         const engine =
