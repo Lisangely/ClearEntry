@@ -103,7 +103,12 @@ export async function renderPdfPages(
     throw new PdfRenderError("PDF contains no pages", "empty");
   }
 
-  const scale = options.dpi / 72;
+  const baseScale = options.dpi / 72;
+  const yieldMs = options.yieldMs ?? 0;
+  const maxEdgePx =
+    typeof options.maxEdgePx === "number" && options.maxEdgePx > 0
+      ? options.maxEdgePx
+      : 0;
   const selected =
     pageNumbers && pageNumbers.length > 0
       ? pageNumbers.filter((n) => n >= 1 && n <= pageCount)
@@ -116,10 +121,23 @@ export async function renderPdfPages(
   const pages: RenderedPdfPage[] = [];
   const tempFiles: string[] = [];
 
+  const yieldEventLoop = (ms: number) =>
+    ms > 0
+      ? new Promise<void>((resolve) => setTimeout(resolve, ms))
+      : new Promise<void>((resolve) => setImmediate(resolve));
+
   try {
     for (const pageNumber of selected.slice(0, options.maxPages)) {
+      await yieldEventLoop(yieldMs);
       const page = await pdf.getPage(pageNumber);
-      const viewport = page.getViewport({ scale });
+      let viewport = page.getViewport({ scale: baseScale });
+      if (
+        maxEdgePx > 0 &&
+        Math.max(viewport.width, viewport.height) > maxEdgePx
+      ) {
+        const edge = Math.max(viewport.width, viewport.height);
+        viewport = page.getViewport({ scale: baseScale * (maxEdgePx / edge) });
+      }
       const canvas = createCanvas(
         Math.ceil(viewport.width),
         Math.ceil(viewport.height),
@@ -134,6 +152,7 @@ export async function renderPdfPages(
         } as Parameters<typeof page.render>[0])
         .promise;
 
+      await yieldEventLoop(yieldMs);
       const png = canvas.toBuffer("image/png");
       const tempPath = path.join(
         options.tempDir,
@@ -148,6 +167,7 @@ export async function renderPdfPages(
         png,
       });
       page.cleanup();
+      await yieldEventLoop(yieldMs);
     }
   } catch (error) {
     for (const file of tempFiles) {

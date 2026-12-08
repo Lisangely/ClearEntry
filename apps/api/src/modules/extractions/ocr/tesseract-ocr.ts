@@ -19,6 +19,11 @@ export interface LocalOcrRecognizeOptions {
   strategyId?: string;
   /** Optional character whitelist (e.g. A-Z for COO cells). */
   charWhitelist?: string;
+  /**
+   * Text-only output (no blocks/TSV). Much cheaper on Render Free —
+   * skips spatial segment parsing and heavy structured outputs.
+   */
+  textOnly?: boolean;
 }
 
 export interface LocalOcrEngine {
@@ -239,13 +244,33 @@ export function createTesseractOcr(
       if (Object.keys(parameters).length > 0) {
         await worker.setParameters(parameters as never);
       }
-      // Request structured outputs — default recognize() may omit words/blocks.
-      const result = await worker.recognize(image, {}, { text: true, blocks: true, tsv: true });
+      const textOnly = options.textOnly === true;
+      // Free path: text only. Full path: structured outputs for spatial review.
+      const result = await worker.recognize(
+        image,
+        {},
+        textOnly
+          ? { text: true, blocks: false, tsv: false }
+          : { text: true, blocks: true, tsv: true },
+      );
       const text = result.data.text ?? "";
       const confidence =
         typeof result.data.confidence === "number"
           ? result.data.confidence
           : null;
+
+      if (textOnly) {
+        return {
+          text,
+          confidence,
+          width: null,
+          height: null,
+          hasSpatialData: false,
+          segments: [],
+          psm: options.psm ?? null,
+          strategyId: options.strategyId ?? null,
+        };
+      }
 
       const pageData = result.data as {
         text?: string;
