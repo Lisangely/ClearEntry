@@ -303,8 +303,62 @@ export async function removeDocumentPostgres(id: string) {
 
   const pool = getAppPostgresPool();
   const storage = getDocumentStorage();
-  await pool.query(`DELETE FROM documents WHERE id = $1`, [id]);
-  await storage.deleteObject(existing.storage_key);
+
+  // Clear dependent scan rows first so DELETE is not blocked by active jobs /
+  // circular extraction_jobs ↔ document_extractions references under load.
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query(
+      `UPDATE extraction_jobs
+       SET status = 'cancelled',
+           progress_label = 'Cancelled',
+           finished_at = $2,
+           updated_at = $2
+       WHERE document_id = $1
+         AND status = ANY($3::text[])`,
+      [
+        id,
+        Date.now(),
+        [
+          "pending",
+          "preparing",
+          "extracting_text",
+          "ai_processing",
+          "validating",
+        ],
+      ],
+    );
+    await client.query(
+      `UPDATE extraction_jobs SET extraction_id = NULL WHERE document_id = $1`,
+      [id],
+    );
+    await client.query(`DELETE FROM document_ocr_pages WHERE document_id = $1`, [
+      id,
+    ]);
+    await client.query(
+      `DELETE FROM document_extractions WHERE document_id = $1`,
+      [id],
+    );
+    await client.query(`DELETE FROM extraction_jobs WHERE document_id = $1`, [
+      id,
+    ]);
+    await client.query(`DELETE FROM documents WHERE id = $1`, [id]);
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+
+  // Storage blob removal is best-effort: metadata is already gone from Postgres.
+  // A Storage blip must not surface as "Delete failed" after a successful DB delete.
+  try {
+    await storage.deleteObject(existing.storage_key);
+  } catch {
+    // ignore
+  }
 
   return {
     meta: {

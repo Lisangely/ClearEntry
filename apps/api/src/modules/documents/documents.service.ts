@@ -424,7 +424,11 @@ export function createDocumentsService(options?: {
       }
 
       await database.delete(documents).where(eq(documents.id, id));
-      await storage.deleteObject(existing.document.storageKey);
+      try {
+        await storage.deleteObject(existing.document.storageKey);
+      } catch {
+        // Best-effort blob cleanup — metadata already removed.
+      }
 
       return {
         meta: {

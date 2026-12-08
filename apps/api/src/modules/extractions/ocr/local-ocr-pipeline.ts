@@ -223,6 +223,8 @@ export async function runLocalPdfOcrPipeline(
         options.engine ?? createTesseractOcr({ language: options.language });
       try {
         for (const pageNumber of [...pagesNeedingOcr].sort((a, b) => a - b)) {
+          // Yield between pages so DELETE/health can run on Render Free (single event loop).
+          await new Promise<void>((resolve) => setImmediate(resolve));
           const rendered = renderedByPage.get(pageNumber);
           if (!rendered) {
             pageMap.set(

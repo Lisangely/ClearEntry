@@ -632,9 +632,11 @@ export function createExtractionJobsService(options?: {
     if (processInline) {
       return processJob(jobId);
     }
-    queueMicrotask(() => {
+    // setTimeout(0) lets the HTTP 202 response flush before OCR/CPU work starts
+    // on Render Free (avoids proxy 502 while the event loop is busy).
+    setTimeout(() => {
       void processJob(jobId);
-    });
+    }, 0);
     return Promise.resolve();
   }
 
@@ -881,21 +883,15 @@ export function createExtractionJobsService(options?: {
         }
       }
 
-      const buffer = await storage.getObject(existing.document.storageKey);
-      const preprocess = await preprocessDocument({
-        buffer,
-        mimeType: existing.document.mimeType,
-        originalFilename: existing.document.originalFilename,
-        maxBytes: env.maxUploadBytes,
-        maxPages: env.aiMaxPagesPerJob,
-      });
-
+      // Fast enqueue: do NOT download/preprocess the blob on the request path.
+      // Sync preprocess on large PDFs blocked Render Free long enough for proxy 502.
+      // Full preprocess + OCR run inside processJob after 202 is returned.
       const confirmedType = (input.documentType ??
         existing.document.documentType) as DocumentType;
       const detection = detectDocumentType({
         originalFilename: existing.document.originalFilename,
         userSelectedType: confirmedType,
-        text: preprocess.combinedText,
+        text: "",
       });
 
       if (
@@ -926,18 +922,16 @@ export function createExtractionJobsService(options?: {
         model: null,
         documentType,
         detectionMethod: detection.method,
-        detectionWarningsJson: JSON.stringify(detection.warnings),
+        detectionWarningsJson: JSON.stringify([
+          ...detection.warnings,
+          "Queued for background OCR (preprocess deferred from request path).",
+        ]),
         progressLabel: progressForStatus("pending"),
         attemptCount: 0,
         maxAttempts: env.aiMaxAttempts,
         errorMessage: null,
         extractionId: null,
-        preprocessingJson: JSON.stringify({
-          format: preprocess.format,
-          status: preprocess.status,
-          pageCount: preprocess.pageCount,
-          contentHash: preprocess.contentHash,
-        }),
+        preprocessingJson: null,
         usageJson: null,
         force: Boolean(input.force),
         startedAt: null,

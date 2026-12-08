@@ -91,7 +91,9 @@ export function createSupabaseObjectStorage(
         if (/not found|does not exist/i.test(error.message)) {
           return;
         }
-        throw new HttpError(502, `Storage delete failed: ${error.message}`);
+        // Best-effort: callers (document delete) already removed metadata.
+        // Never block UX on transient Storage errors for remove().
+        return;
       }
     },
 
