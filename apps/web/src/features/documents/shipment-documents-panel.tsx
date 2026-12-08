@@ -215,10 +215,18 @@ export function ShipmentDocumentsPanel({
     // Multi-page local OCR can take several minutes; poll ~6 minutes.
     for (let attempt = 0; attempt < 240; attempt += 1) {
       await new Promise((resolve) => window.setTimeout(resolve, 1500));
-      const job = await getExtractionJob(jobId);
-      setScanJobs((current) => ({ ...current, [documentId]: job }));
-      if (terminal.has(job.status)) {
-        return job;
+      try {
+        const job = await getExtractionJob(jobId);
+        setScanJobs((current) => ({ ...current, [documentId]: job }));
+        if (terminal.has(job.status)) {
+          return job;
+        }
+      } catch (err) {
+        // Render Free may return 502 while OCR saturates the instance — keep polling.
+        if (err instanceof ApiError && (err.status === 502 || err.status === 503)) {
+          continue;
+        }
+        throw err;
       }
     }
     return getExtractionJob(jobId);
@@ -242,62 +250,104 @@ export function ShipmentDocumentsPanel({
         force: forceRetry,
       });
       setScanJobs((current) => ({ ...current, [document.id]: job }));
-      const finished = ["completed", "partial", "failed", "cancelled"].includes(
-        job.status,
-      )
-        ? job
-        : await pollScanJob(document.id, job.id);
 
-      if (finished.status === "completed" || finished.status === "partial") {
-        const split =
-          typeof finished.progressLabel === "string" &&
-          finished.progressLabel.toLowerCase().includes("split into");
-        if (split) {
-          pushToast({
-            tone: "success",
-            title: "Packet split into separate documents",
-            description:
-              finished.progressLabel +
-              ". Each part is scanning now — refresh in a moment to review.",
-          });
-          await loadDocuments();
-        } else {
-          try {
-            const review = await getDocumentReview(document.id);
-            setLatestByDocument((current) => ({
-              ...current,
-              [document.id]: review,
-            }));
-          } catch {
-            // Review may still be loading; user can refresh.
-          }
+      // Do not block the click handler on full OCR. A long await here made
+      // gateway timeouts look like "Scan failed / Request failed (502)".
+      if (["completed", "partial", "failed", "cancelled"].includes(job.status)) {
+        if (job.status === "completed" || job.status === "partial") {
           pushToast({
             tone: "success",
             title: "Scan ready for review",
-            description: finished.progressLabel,
+            description: job.progressLabel,
+          });
+        } else {
+          pushToast({
+            tone: "error",
+            title: "Scan failed",
+            description:
+              job.errorMessage ??
+              "Document scan did not complete. Try Scan Document again.",
           });
         }
-      } else if (
-        ["queued", "preparing", "extracting_text", "ai_processing", "parsing"].includes(
-          finished.status,
-        )
-      ) {
-        pushToast({
-          tone: "info",
-          title: "Scan still processing",
-          description:
-            finished.progressLabel ||
-            "Local OCR is still running on this document. Refresh in a minute and open Review when ready.",
-        });
-      } else {
-        pushToast({
-          tone: "error",
-          title: "Scan failed",
-          description:
-            finished.errorMessage ??
-            "Document scan did not complete. Try Scan Document again, or Extract Data for digital PDFs.",
-        });
+        setScanningId(null);
+        return;
       }
+
+      pushToast({
+        tone: "info",
+        title: "Scan started",
+        description:
+          "Local OCR is running in the background. Status updates here; open Review when ready.",
+      });
+
+      void (async () => {
+        try {
+          const finished = await pollScanJob(document.id, job.id);
+          if (finished.status === "completed" || finished.status === "partial") {
+            const split =
+              typeof finished.progressLabel === "string" &&
+              finished.progressLabel.toLowerCase().includes("split into");
+            if (split) {
+              pushToast({
+                tone: "success",
+                title: "Packet split into separate documents",
+                description:
+                  finished.progressLabel +
+                  ". Each part is scanning now — refresh in a moment to review.",
+              });
+              await loadDocuments();
+            } else {
+              try {
+                const review = await getDocumentReview(document.id);
+                setLatestByDocument((current) => ({
+                  ...current,
+                  [document.id]: review,
+                }));
+              } catch {
+                // Review may still be loading; user can refresh.
+              }
+              pushToast({
+                tone: "success",
+                title: "Scan ready for review",
+                description: finished.progressLabel,
+              });
+            }
+          } else if (
+            ["queued", "preparing", "extracting_text", "ai_processing", "parsing"].includes(
+              finished.status,
+            )
+          ) {
+            pushToast({
+              tone: "info",
+              title: "Scan still processing",
+              description:
+                finished.progressLabel ||
+                "Local OCR is still running. Refresh in a minute and open Review when ready.",
+            });
+          } else {
+            pushToast({
+              tone: "error",
+              title: "Scan failed",
+              description:
+                finished.errorMessage ??
+                "Document scan did not complete. Try Scan Document again, or Extract Data for digital PDFs.",
+            });
+          }
+        } catch (err) {
+          pushToast({
+            tone: "info",
+            title: "Scan still processing",
+            description:
+              err instanceof ApiError
+                ? `${err.message}. Refresh the shipment in a minute — OCR may still be running on the server.`
+                : "Refresh the shipment in a minute — OCR may still be running on the server.",
+          });
+        } finally {
+          setScanningId((current) =>
+            current === document.id ? null : current,
+          );
+        }
+      })();
     } catch (err) {
       pushToast({
         tone: "error",
@@ -307,7 +357,6 @@ export function ShipmentDocumentsPanel({
             ? err.message
             : "Unable to start document scan",
       });
-    } finally {
       setScanningId(null);
     }
   }
