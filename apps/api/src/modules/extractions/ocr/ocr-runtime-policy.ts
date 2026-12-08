@@ -1,12 +1,17 @@
 import { env } from "../../../config";
 
 /**
- * OCR settings that keep Render Free (512Mi, healthcheck 5s) alive.
- * Heavy work runs in a worker_thread (see ocr-pipeline-threaded).
- * Caps keep worker RSS small; text-only skips TSV/blocks.
+ * OCR settings that keep Render Free (512Mi) alive.
+ * Free peaks from pdf.js/canvas/Tesseract (worker or in-process) OOM the dyno.
+ * On constrained hosts: embedded PDF text only — no raster OCR.
  */
 export interface OcrRuntimePolicy {
   constrained: boolean;
+  /**
+   * When false, never render PDF pages or run Tesseract (Free-safe).
+   * Embedded text extraction still runs.
+   */
+  allowRasterOcr: boolean;
   dpi: number;
   maxPages: number;
   /** Cap longest rendered edge (px) to bound canvas/PNG RSS. */
@@ -53,10 +58,11 @@ export function resolveOcrRuntimePolicy(
   const base: OcrRuntimePolicy = constrained
     ? {
         constrained: true,
-        // Tight caps: worker_thread + shared 512Mi process budget.
+        // Raster OCR (canvas/Tesseract) OOM-kills Free 512Mi — text layer only.
+        allowRasterOcr: false,
         dpi: Math.min(env.ocrDpi, 72),
         maxPages: Math.min(env.ocrMaxPages, env.aiMaxPagesPerJob, 1),
-        maxEdgePx: 900,
+        maxEdgePx: 800,
         variantFallback: false,
         singlePass: true,
         textOnly: true,
@@ -66,6 +72,7 @@ export function resolveOcrRuntimePolicy(
       }
     : {
         constrained: false,
+        allowRasterOcr: true,
         dpi: env.ocrDpi,
         maxPages: Math.min(env.ocrMaxPages, env.aiMaxPagesPerJob),
         maxEdgePx: 0,
