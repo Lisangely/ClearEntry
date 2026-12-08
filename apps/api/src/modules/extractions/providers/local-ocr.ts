@@ -125,16 +125,24 @@ export function createLocalOcrProvider(options?: {
       let ocrPages: ExtractionProviderResult["ocrPages"] = [];
 
       if (format === "pdf") {
+        const { resolveOcrRuntimePolicy } = await import(
+          "../ocr/ocr-runtime-policy"
+        );
+        const policy = resolveOcrRuntimePolicy();
         const pipeline = await runLocalPdfOcrPipeline(input.buffer, {
-          dpi: env.ocrDpi,
-          maxPages: env.ocrMaxPages,
+          dpi: policy.dpi,
+          maxPages: policy.maxPages,
           language: env.ocrLanguage,
           ocrEnabled: true,
           engine: options?.engine,
+          variantFallback: policy.variantFallback,
+          singlePass: policy.singlePass,
+          pageTimeoutMs: policy.pageTimeoutMs,
+          yieldMs: policy.yieldMs,
           preprocess: {
             enabled: env.ocrPreprocessEnabled,
             threshold: env.ocrPreprocessThreshold,
-            upscaleMinWidth: env.ocrUpscaleMinWidth,
+            upscaleMinWidth: policy.upscaleMinWidth,
           },
         });
         combinedText = pipeline.combinedText;

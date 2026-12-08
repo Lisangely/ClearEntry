@@ -44,6 +44,42 @@ export interface LocalOcrPipelineOptions {
   preprocess?: Partial<OcrPreprocessOptions>;
   /** When true, try preprocess/PSM variants if first pass is poor. */
   variantFallback?: boolean;
+  /** Skip dual full+sparse compare; one PSM only (safer on Free). */
+  singlePass?: boolean;
+  /** Fail a page if OCR exceeds this (ms). */
+  pageTimeoutMs?: number;
+  /** Extra yield between recognizes so health checks can run. */
+  yieldMs?: number;
+  /** Optional progress hook (e.g. job heartbeat). */
+  onPageComplete?: (pageNumber: number, total: number) => void | Promise<void>;
+}
+
+function yieldEventLoop(ms: number) {
+  if (ms <= 0) {
+    return new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  return new Promise<void>((resolve) => setTimeout(resolve, ms));
+}
+
+async function withTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  label: string,
+): Promise<T> {
+  if (!timeoutMs || timeoutMs <= 0) return promise;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`${label} timed out after ${timeoutMs}ms`));
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 function hasUsableText(text: string) {
@@ -221,10 +257,17 @@ export async function runLocalPdfOcrPipeline(
     } else {
       const engine =
         options.engine ?? createTesseractOcr({ language: options.language });
+      const useFallback =
+        options.variantFallback ?? env.ocrVariantFallback;
+      const singlePass = options.singlePass === true;
+      const pageTimeoutMs = options.pageTimeoutMs ?? 0;
+      const yieldMs = options.yieldMs ?? 0;
+      const pagesToOcr = [...pagesNeedingOcr].sort((a, b) => a - b);
       try {
-        for (const pageNumber of [...pagesNeedingOcr].sort((a, b) => a - b)) {
-          // Yield between pages so DELETE/health can run on Render Free (single event loop).
-          await new Promise<void>((resolve) => setImmediate(resolve));
+        for (let pageIndex = 0; pageIndex < pagesToOcr.length; pageIndex += 1) {
+          const pageNumber = pagesToOcr[pageIndex]!;
+          // Yield between pages so DELETE/health can run on Render Free.
+          await yieldEventLoop(yieldMs);
           const rendered = renderedByPage.get(pageNumber);
           if (!rendered) {
             pageMap.set(
@@ -236,32 +279,53 @@ export async function runLocalPdfOcrPipeline(
             continue;
           }
           try {
-            const useFallback =
-              options.variantFallback ?? env.ocrVariantFallback;
             const primary = await preprocessOcrImage(
               rendered.png,
               preprocessOptions,
             );
-            const primaryStrategy = OCR_STRATEGIES.full_page;
-            let recognized = await engine.recognize(primary.buffer, {
-              psm: primaryStrategy.psm,
-              strategyId: primaryStrategy.id,
-            });
+            // Spreadsheet packing / liquidation sheets prefer sparse PSM;
+            // full-page is better for prose. Safe mode: one pass only.
+            const primaryStrategy = singlePass
+              ? OCR_STRATEGIES.sparse_text
+              : OCR_STRATEGIES.full_page;
+            const recognizeOnce = async (
+              image: Buffer,
+              strategy: OcrStrategy,
+            ) => {
+              await yieldEventLoop(yieldMs);
+              return withTimeout(
+                engine.recognize(image, {
+                  psm: strategy.psm,
+                  strategyId: strategy.id,
+                }),
+                pageTimeoutMs,
+                `OCR page ${pageNumber} (${strategy.id})`,
+              );
+            };
+
+            let recognized = await recognizeOnce(
+              primary.buffer,
+              primaryStrategy,
+            );
             let text = normalizeOcrText(recognized.text);
             let chosenPreprocess = primary;
             let chosenStrategy: OcrStrategy = primaryStrategy;
             const pageWarnings: string[] = [];
+            if (singlePass) {
+              pageWarnings.push(
+                "OCR safe mode: single-pass sparse PSM (reduced CPU for Free).",
+              );
+            }
 
-            // Always compare against sparse_text — spreadsheet packing exports
-            // (liquidation/bid sheets) often score better with PSM 11.
-            {
+            // Dual compare only when not in safe single-pass mode.
+            if (!singlePass) {
               const sparseStrategy = OCR_STRATEGIES.sparse_text;
-              const sparseRecognized = await engine.recognize(primary.buffer, {
-                psm: sparseStrategy.psm,
-                strategyId: sparseStrategy.id,
-              });
+              const sparseRecognized = await recognizeOnce(
+                primary.buffer,
+                sparseStrategy,
+              );
               const sparseText = normalizeOcrText(sparseRecognized.text);
-              const { bestIndex, scores } = pickBestOcrAttempt([
+              const dualAttempts = [
                 {
                   strategy: primaryStrategy,
                   text,
@@ -276,10 +340,17 @@ export async function runLocalPdfOcrPipeline(
                   recognized: sparseRecognized,
                   preprocess: primary,
                 },
-              ]);
+              ];
+              const { bestIndex, scores } = pickBestOcrAttempt(
+                dualAttempts.map(({ strategy, text, meanConfidence }) => ({
+                  strategy,
+                  text,
+                  meanConfidence,
+                })),
+              );
               if (bestIndex === 1) {
-                recognized = sparseRecognized;
-                text = sparseText;
+                recognized = dualAttempts[1]!.recognized;
+                text = dualAttempts[1]!.text;
                 chosenStrategy = sparseStrategy;
                 pageWarnings.push(
                   `Selected sparse OCR over full-page (usableChars=${scores[1]?.usableChars ?? 0}).`,
@@ -287,7 +358,11 @@ export async function runLocalPdfOcrPipeline(
               }
             }
 
-            if (useFallback && isPoorOcrResult(text, recognized.confidence)) {
+            if (
+              !singlePass &&
+              useFallback &&
+              isPoorOcrResult(text, recognized.confidence)
+            ) {
               pageWarnings.push(
                 "First-pass OCR quality was poor; trying limited preprocess/PSM variants.",
               );
@@ -295,15 +370,12 @@ export async function runLocalPdfOcrPipeline(
                 rendered.png,
                 preprocessOptions,
               );
-              // Sparse/table PSM recovers spreadsheet-style packing exports better
-              // than full-page auto on many liquidation / bid sheets.
               const strategies: OcrStrategy[] = [
                 OCR_STRATEGIES.sparse_text,
                 OCR_STRATEGIES.table,
                 OCR_STRATEGIES.full_page,
                 OCR_STRATEGIES.single_block,
               ];
-              // Cap attempts: limited preprocess × strategy pairs beyond primary.
               const attempts: Array<{
                 strategy: OcrStrategy;
                 text: string;
@@ -330,10 +402,7 @@ export async function runLocalPdfOcrPipeline(
                   }
                   attemptCount += 1;
                   if (attemptCount > 6) break;
-                  const next = await engine.recognize(variant.buffer, {
-                    psm: strategy.psm,
-                    strategyId: strategy.id,
-                  });
+                  const next = await recognizeOnce(variant.buffer, strategy);
                   attempts.push({
                     strategy,
                     text: normalizeOcrText(next.text),
@@ -344,7 +413,13 @@ export async function runLocalPdfOcrPipeline(
                 }
                 if (attemptCount > 6) break;
               }
-              const { bestIndex, scores } = pickBestOcrAttempt(attempts);
+              const { bestIndex, scores } = pickBestOcrAttempt(
+                attempts.map(({ strategy, text, meanConfidence }) => ({
+                  strategy,
+                  text,
+                  meanConfidence,
+                })),
+              );
               const best = attempts[bestIndex]!;
               recognized = best.recognized;
               text = best.text;
@@ -402,6 +477,7 @@ export async function runLocalPdfOcrPipeline(
               }`,
             );
           }
+          await options.onPageComplete?.(pageNumber, pagesToOcr.length);
         }
       } finally {
         if (!options.engine) {

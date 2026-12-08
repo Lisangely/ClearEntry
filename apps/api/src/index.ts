@@ -2,6 +2,7 @@ import { serve } from "@hono/node-server";
 import type { Server } from "node:http";
 import { createApp } from "./app";
 import { env } from "./config";
+import { extractionJobsService } from "./modules/extractions/extraction-jobs.service";
 
 const app = createApp();
 
@@ -16,6 +17,8 @@ const server = serve(
     console.log(
       `ClearEntry API listening on http://${info.address}:${info.port} (db=${env.databaseProvider}, storage=${env.storageProvider})`,
     );
+    // Fail mid-flight OCR zombies left by Free restarts; resume pending only.
+    void extractionJobsService.reclaimOrphanedJobsOnBoot();
   },
 );
 

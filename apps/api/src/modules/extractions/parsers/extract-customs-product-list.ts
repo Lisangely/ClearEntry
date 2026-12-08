@@ -56,14 +56,72 @@ export async function extractCustomsProductListFromDocument(input: {
   const pageImages: Array<{ pageNumber: number; png: Buffer; textHint?: string }> =
     [];
 
+  const { resolveOcrRuntimePolicy, isOcrConstrainedRuntime } = await import(
+    "../ocr/ocr-runtime-policy"
+  );
+  const policy = resolveOcrRuntimePolicy();
+  const hintText = (input.pageTextHint ?? "").trim();
+
+  // Render Free: skip a second full-page spatial OCR pass when Scan already
+  // produced text — double OCR was restarting the dyno mid-Liquidation.
+  if (
+    (isOcrConstrainedRuntime() || policy.constrained) &&
+    hintText.replace(/\s+/g, " ").length >= 80
+  ) {
+    const table = recognizeProductTable({
+      text: hintText,
+      documentId: input.documentId,
+      extractionMethod: "local_ocr",
+      mode: "packing_list",
+    });
+    const lines = table.lines.map((line, index) => ({
+      ...line,
+      lineKey: `line-${index + 1}`,
+      productName: line.productName ?? line.description,
+      unitOfMeasure: null as string | null,
+      unitPrice: null as number | null,
+    }));
+    warnings.push(...table.warnings);
+    errors.push(...table.errors);
+    warnings.push({
+      code: "spatial_grid_skipped_safe_mode",
+      message:
+        "OCR safe mode: used Scan text for customs/liquidation rows (skipped second spatial OCR pass).",
+      severity: "warning",
+    });
+    const packingList: ExtractedPackingList = {
+      ...emptyPackingList(),
+      lines,
+      fieldStatuses: {},
+    };
+    if (lines.length === 0) {
+      errors.push({
+        code: "table_not_detected",
+        message:
+          "No product rows were detected on this customs product list / schedule.",
+      });
+    }
+    return {
+      packingList,
+      warnings,
+      errors,
+      missingFields: packingRequiredMissing(packingList).filter(
+        (field) =>
+          !field.startsWith("supplier") && !field.startsWith("consignee"),
+      ),
+      rawTextExcerpt: hintText.slice(0, 4000),
+      detectedKind: "customs_product_list",
+    };
+  }
+
   let tempDir: string | null = null;
   let tempFiles: string[] = [];
   try {
     if (input.format === "pdf") {
       tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "clearentry-cpl-"));
       const rendered = await renderPdfPages(input.buffer, {
-        dpi: env.ocrDpi,
-        maxPages: env.ocrMaxPages,
+        dpi: policy.dpi,
+        maxPages: policy.maxPages,
         tempDir,
       });
       tempFiles = rendered.tempFiles;
