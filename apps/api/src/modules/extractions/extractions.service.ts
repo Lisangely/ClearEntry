@@ -31,6 +31,7 @@ import {
   sqlite as defaultSqlite,
 } from "../../database/client";
 import { createId } from "../../database/ids";
+import { isPostgresProvider } from "../../database/postgres/pool";
 import {
   documentComparisons,
   documentExtractions,
@@ -48,6 +49,20 @@ import {
 import type { ObjectStorage } from "../../storage/object-storage";
 import { getShipmentProductTotals } from "../products/products.totals";
 import { mapExtraction } from "./extractions.mapper";
+import {
+  findDocumentRowPostgres,
+  findExtractionRowPostgres,
+  findLatestExtractionForDocumentPostgres,
+  findProductIdsBySourceExtractionPostgres,
+  findShipmentCurrencyPostgres,
+  insertClassificationAttributesPostgres,
+  insertExtractionPostgres,
+  insertProductPostgres,
+  listExtractionsForDocumentPostgres,
+  listSkusForShipmentPostgres,
+  markComparisonsOutdatedPostgres,
+  updateExtractionPostgres,
+} from "./extractions.postgres";
 import { createLocalDeterministicProvider } from "./providers/local-deterministic";
 import type { ExtractionProvider } from "./providers/types";
 import { createProductComplianceScreeningService } from "../product-compliance/product-compliance.service";
@@ -100,6 +115,10 @@ async function markComparisonsOutdatedForDocuments(
   if (documentIds.length === 0) {
     return;
   }
+  if (isPostgresProvider()) {
+    await markComparisonsOutdatedPostgres(documentIds);
+    return;
+  }
   await database
     .update(documentComparisons)
     .set({
@@ -136,6 +155,9 @@ export function createExtractionsService(options?: {
   });
 
   async function findDocumentRow(documentId: string) {
+    if (isPostgresProvider()) {
+      return findDocumentRowPostgres(documentId);
+    }
     const rows = await database
       .select({
         document: documents,
@@ -151,6 +173,9 @@ export function createExtractionsService(options?: {
   }
 
   async function findExtractionRow(id: string) {
+    if (isPostgresProvider()) {
+      return findExtractionRowPostgres(id);
+    }
     const rows = await database
       .select({
         extraction: documentExtractions,
@@ -170,6 +195,9 @@ export function createExtractionsService(options?: {
   }
 
   async function findLatestForDocument(documentId: string) {
+    if (isPostgresProvider()) {
+      return findLatestExtractionForDocumentPostgres(documentId);
+    }
     const rows = await database
       .select({
         extraction: documentExtractions,
@@ -187,6 +215,17 @@ export function createExtractionsService(options?: {
       .orderBy(desc(documentExtractions.createdAt))
       .limit(1);
     return rows[0] ?? null;
+  }
+
+  async function writeExtraction(id: string, patch: Record<string, unknown>) {
+    if (isPostgresProvider()) {
+      await updateExtractionPostgres(id, patch);
+      return;
+    }
+    await database
+      .update(documentExtractions)
+      .set(patch)
+      .where(eq(documentExtractions.id, id));
   }
 
   function mapRow(
@@ -230,7 +269,7 @@ export function createExtractionsService(options?: {
           }
         : null;
 
-      await database.insert(documentExtractions).values({
+      const values = {
         id,
         documentId: existing.document.id,
         shipmentId: existing.document.shipmentId,
@@ -313,7 +352,13 @@ export function createExtractionsService(options?: {
         importedProductIdsJson: "[]",
         createdAt: now,
         updatedAt: now,
-      });
+      };
+
+      if (isPostgresProvider()) {
+        await insertExtractionPostgres(values);
+      } else {
+        await database.insert(documentExtractions).values(values);
+      }
 
       const created = await findExtractionRow(id);
       if (!created) {
@@ -347,6 +392,13 @@ export function createExtractionsService(options?: {
       const document = await findDocumentRow(documentId);
       if (!document) {
         throw new HttpError(404, "Document not found");
+      }
+
+      if (isPostgresProvider()) {
+        const rows = await listExtractionsForDocumentPostgres(documentId);
+        return {
+          data: rows.map((row) => mapRow(row)),
+        };
       }
 
       const rows = await database
@@ -431,23 +483,20 @@ export function createExtractionsService(options?: {
           mode: transportInput.mode ?? current.mode,
         };
 
-        await database
-          .update(documentExtractions)
-          .set({
-            supplier: transport.shipper,
-            consignee: transport.consignee,
-            totalPackages: transport.totalPackages,
-            totalGrossWeight: transport.grossWeight,
-            weightUnit: transport.weightUnit,
-            transportJson: JSON.stringify(transport),
-            warningsAcknowledged: Boolean(transportInput.acknowledgeWarnings),
-            status:
-              existing.extraction.status === "ready_for_review"
-                ? "in_review"
-                : existing.extraction.status,
-            updatedAt: now,
-          })
-          .where(eq(documentExtractions.id, id));
+        await writeExtraction(id, {
+          supplier: transport.shipper,
+          consignee: transport.consignee,
+          totalPackages: transport.totalPackages,
+          totalGrossWeight: transport.grossWeight,
+          weightUnit: transport.weightUnit,
+          transportJson: JSON.stringify(transport),
+          warningsAcknowledged: Boolean(transportInput.acknowledgeWarnings),
+          status:
+            existing.extraction.status === "ready_for_review"
+              ? "in_review"
+              : existing.extraction.status,
+          updatedAt: now,
+        });
 
         const updated = await findExtractionRow(id);
         if (!updated) {
@@ -505,31 +554,28 @@ export function createExtractionsService(options?: {
           lines: withPackingLines(packingInput.lines ?? currentLines),
         };
 
-        await database
-          .update(documentExtractions)
-          .set({
-            packingListNumber: packingList.packingListNumber,
-            packingListDate: packingList.packingListDate,
-            supplier: packingList.supplier,
-            consignee: packingList.consignee,
-            shipmentReference: packingList.shipmentReference,
-            countryOfOrigin: packingList.countryOfOrigin,
-            totalPackages: packingList.totalPackages,
-            totalGrossWeight: packingList.totalGrossWeight,
-            totalNetWeight: packingList.totalNetWeight,
-            weightUnit: packingList.weightUnit,
-            linesJson: JSON.stringify(packingList.lines),
-            missingFieldsJson: JSON.stringify(
-              packingRequiredMissing(packingList),
-            ),
-            warningsAcknowledged:
-              packingInput.acknowledgeWarnings === undefined
-                ? existing.extraction.warningsAcknowledged
-                : Boolean(packingInput.acknowledgeWarnings),
-            status: "in_review",
-            updatedAt: now,
-          })
-          .where(eq(documentExtractions.id, id));
+        await writeExtraction(id, {
+          packingListNumber: packingList.packingListNumber,
+          packingListDate: packingList.packingListDate,
+          supplier: packingList.supplier,
+          consignee: packingList.consignee,
+          shipmentReference: packingList.shipmentReference,
+          countryOfOrigin: packingList.countryOfOrigin,
+          totalPackages: packingList.totalPackages,
+          totalGrossWeight: packingList.totalGrossWeight,
+          totalNetWeight: packingList.totalNetWeight,
+          weightUnit: packingList.weightUnit,
+          linesJson: JSON.stringify(packingList.lines),
+          missingFieldsJson: JSON.stringify(
+            packingRequiredMissing(packingList),
+          ),
+          warningsAcknowledged:
+            packingInput.acknowledgeWarnings === undefined
+              ? existing.extraction.warningsAcknowledged
+              : Boolean(packingInput.acknowledgeWarnings),
+          status: "in_review",
+          updatedAt: now,
+        });
       } else {
         const invoiceInput = input as UpdateExtractionDraftInput;
         const currentLines = JSON.parse(
@@ -570,29 +616,26 @@ export function createExtractionsService(options?: {
           lines: withRecalculatedLines(invoiceInput.lines ?? currentLines),
         };
 
-        await database
-          .update(documentExtractions)
-          .set({
-            invoiceNumber: invoice.invoiceNumber,
-            invoiceDate: invoice.invoiceDate,
-            supplier: invoice.supplier,
-            consignee: invoice.consignee,
-            currency: invoice.currency,
-            countryOfOrigin: invoice.countryOfOrigin ?? null,
-            invoiceTotalMinor:
-              invoice.invoiceTotal == null
-                ? null
-                : toMinorUnits(invoice.invoiceTotal),
-            linesJson: JSON.stringify(invoice.lines),
-            missingFieldsJson: JSON.stringify(requiredMissing(invoice)),
-            warningsAcknowledged:
-              invoiceInput.acknowledgeWarnings === undefined
-                ? existing.extraction.warningsAcknowledged
-                : Boolean(invoiceInput.acknowledgeWarnings),
-            status: "in_review",
-            updatedAt: now,
-          })
-          .where(eq(documentExtractions.id, id));
+        await writeExtraction(id, {
+          invoiceNumber: invoice.invoiceNumber,
+          invoiceDate: invoice.invoiceDate,
+          supplier: invoice.supplier,
+          consignee: invoice.consignee,
+          currency: invoice.currency,
+          countryOfOrigin: invoice.countryOfOrigin ?? null,
+          invoiceTotalMinor:
+            invoice.invoiceTotal == null
+              ? null
+              : toMinorUnits(invoice.invoiceTotal),
+          linesJson: JSON.stringify(invoice.lines),
+          missingFieldsJson: JSON.stringify(requiredMissing(invoice)),
+          warningsAcknowledged:
+            invoiceInput.acknowledgeWarnings === undefined
+              ? existing.extraction.warningsAcknowledged
+              : Boolean(invoiceInput.acknowledgeWarnings),
+          status: "in_review",
+          updatedAt: now,
+        });
       }
 
       const updated = await findExtractionRow(id);
@@ -614,15 +657,12 @@ export function createExtractionsService(options?: {
       }
 
       const now = new Date();
-      await database
-        .update(documentExtractions)
-        .set({
-          status: "rejected",
-          rejectedReason: normalizeOptional(input.reason),
-          rejectedAt: now,
-          updatedAt: now,
-        })
-        .where(eq(documentExtractions.id, id));
+      await writeExtraction(id, {
+        status: "rejected",
+        rejectedReason: normalizeOptional(input.reason),
+        rejectedAt: now,
+        updatedAt: now,
+      });
 
       const updated = await findExtractionRow(id);
       if (!updated) {
@@ -658,15 +698,18 @@ export function createExtractionsService(options?: {
         return this.approvePackingList(id, existing, input);
       }
 
-      const shipmentRows = await database
-        .select({
-          id: shipments.id,
-          currency: shipments.currency,
-        })
-        .from(shipments)
-        .where(eq(shipments.id, existing.extraction.shipmentId))
-        .limit(1);
-      const shipment = shipmentRows[0];
+      const shipment = isPostgresProvider()
+        ? await findShipmentCurrencyPostgres(existing.extraction.shipmentId)
+        : (
+            await database
+              .select({
+                id: shipments.id,
+                currency: shipments.currency,
+              })
+              .from(shipments)
+              .where(eq(shipments.id, existing.extraction.shipmentId))
+              .limit(1)
+          )[0];
       if (!shipment) {
         throw new HttpError(404, "Shipment not found");
       }
@@ -745,11 +788,13 @@ export function createExtractionsService(options?: {
         );
       }
 
-      const alreadyImported = await database
-        .select({ id: products.id })
-        .from(products)
-        .where(eq(products.sourceExtractionId, id))
-        .limit(1);
+      const alreadyImported = isPostgresProvider()
+        ? await findProductIdsBySourceExtractionPostgres(id)
+        : await database
+            .select({ id: products.id })
+            .from(products)
+            .where(eq(products.sourceExtractionId, id))
+            .limit(1);
       if (alreadyImported[0]) {
         throw new HttpError(
           409,
@@ -757,20 +802,24 @@ export function createExtractionsService(options?: {
         );
       }
 
-      const existingSkuRows = await database
-        .select({ sku: products.sku })
-        .from(products)
-        .where(eq(products.shipmentId, shipment.id));
+      const existingSkus = isPostgresProvider()
+        ? await listSkusForShipmentPostgres(shipment.id)
+        : (
+            await database
+              .select({ sku: products.sku })
+              .from(products)
+              .where(eq(products.shipmentId, shipment.id))
+          ).map((row) => row.sku);
       const allocatedSkus = allocateUniqueSkus(
         linesToImport.map((line) => line.sku),
-        existingSkuRows.map((row) => row.sku),
+        existingSkus,
       );
 
       const invoiceNumber = normalizeOptional(existing.extraction.invoiceNumber);
       const importedProductIds: string[] = [];
       const now = new Date();
 
-      await runSqliteTransactionAsync(sqliteHandle, async () => {
+      const importInvoiceProducts = async () => {
         for (let i = 0; i < linesToImport.length; i += 1) {
           const line = linesToImport[i]!;
           const originalSku = line.sku!.trim();
@@ -792,7 +841,7 @@ export function createExtractionsService(options?: {
               { field: "description", lineKey: line.lineKey },
             );
           }
-          await database.insert(products).values({
+          const productValues = {
             id: productId,
             shipmentId: shipment.id,
             sku,
@@ -800,42 +849,59 @@ export function createExtractionsService(options?: {
             description,
             // Document HS is stored in classification attributes only — never
             // auto-applied as a confirmed product HTS code.
-            htsCode: null,
+            htsCode: null as string | null,
             countryOfOrigin: line.countryOfOrigin!.trim(),
             quantity: line.quantity!,
             unitOfMeasure: (line.unitOfMeasure ?? "EA").trim(),
             unitPrice: toMinorUnits(line.unitPrice!),
-            grossWeight: null,
-            netWeight: null,
+            grossWeight: null as number | null,
+            netWeight: null as number | null,
             notes: note,
             sourceDocumentId: existing.extraction.documentId,
             sourceExtractionId: existing.extraction.id,
             sourceLineKey: line.lineKey,
             createdAt: now,
             updatedAt: now,
-          });
+          };
+          if (isPostgresProvider()) {
+            await insertProductPostgres(productValues);
+          } else {
+            await database.insert(products).values(productValues);
+          }
 
           const attributes = classificationAttributesFromExtractedLine(line);
           if (Object.keys(attributes).length > 0) {
-            await database.insert(productClassificationAttributes).values({
-              productId,
-              attributesJson: JSON.stringify(attributes),
-              updatedAt: now,
-            });
+            const attributesJson = JSON.stringify(attributes);
+            if (isPostgresProvider()) {
+              await insertClassificationAttributesPostgres(
+                productId,
+                attributesJson,
+                now,
+              );
+            } else {
+              await database.insert(productClassificationAttributes).values({
+                productId,
+                attributesJson,
+                updatedAt: now,
+              });
+            }
           }
         }
 
-        await database
-          .update(documentExtractions)
-          .set({
-            status: "approved",
-            warningsAcknowledged: true,
-            importedProductIdsJson: JSON.stringify(importedProductIds),
-            importedAt: now,
-            updatedAt: now,
-          })
-          .where(eq(documentExtractions.id, id));
-      });
+        await writeExtraction(id, {
+          status: "approved",
+          warningsAcknowledged: true,
+          importedProductIdsJson: JSON.stringify(importedProductIds),
+          importedAt: now,
+          updatedAt: now,
+        });
+      };
+
+      if (isPostgresProvider()) {
+        await importInvoiceProducts();
+      } else {
+        await runSqliteTransactionAsync(sqliteHandle, importInvoiceProducts);
+      }
 
       await markComparisonsOutdatedForDocuments(database, [
         existing.extraction.documentId,
@@ -928,24 +994,29 @@ export function createExtractionsService(options?: {
         );
       }
 
-      const shipmentRows = await database
-        .select({
-          id: shipments.id,
-          currency: shipments.currency,
-        })
-        .from(shipments)
-        .where(eq(shipments.id, existing.extraction.shipmentId))
-        .limit(1);
-      const shipment = shipmentRows[0];
+      const shipment = isPostgresProvider()
+        ? await findShipmentCurrencyPostgres(existing.extraction.shipmentId)
+        : (
+            await database
+              .select({
+                id: shipments.id,
+                currency: shipments.currency,
+              })
+              .from(shipments)
+              .where(eq(shipments.id, existing.extraction.shipmentId))
+              .limit(1)
+          )[0];
       if (!shipment) {
         throw new HttpError(404, "Shipment not found");
       }
 
-      const alreadyImported = await database
-        .select({ id: products.id })
-        .from(products)
-        .where(eq(products.sourceExtractionId, id))
-        .limit(1);
+      const alreadyImported = isPostgresProvider()
+        ? await findProductIdsBySourceExtractionPostgres(id)
+        : await database
+            .select({ id: products.id })
+            .from(products)
+            .where(eq(products.sourceExtractionId, id))
+            .limit(1);
       if (alreadyImported[0]) {
         throw new HttpError(
           409,
@@ -991,20 +1062,21 @@ export function createExtractionsService(options?: {
       const desiredSkus = linesToImport.map((line, index) =>
         packingLineImportSku(line, index),
       );
-      const existingSkuRows = await database
-        .select({ sku: products.sku })
-        .from(products)
-        .where(eq(products.shipmentId, shipment.id));
-      const allocatedSkus = allocateUniqueSkus(
-        desiredSkus,
-        existingSkuRows.map((row) => row.sku),
-      );
+      const existingSkus = isPostgresProvider()
+        ? await listSkusForShipmentPostgres(shipment.id)
+        : (
+            await database
+              .select({ sku: products.sku })
+              .from(products)
+              .where(eq(products.shipmentId, shipment.id))
+          ).map((row) => row.sku);
+      const allocatedSkus = allocateUniqueSkus(desiredSkus, existingSkus);
 
       const packingListNumber = normalizeOptional(packingList.packingListNumber);
       const importedProductIds: string[] = [];
       const now = new Date();
 
-      await runSqliteTransactionAsync(sqliteHandle, async () => {
+      const importPackingProducts = async () => {
         for (let i = 0; i < linesToImport.length; i += 1) {
           const line = linesToImport[i]!;
           const originalSku = desiredSkus[i]!;
@@ -1054,14 +1126,14 @@ export function createExtractionsService(options?: {
           const docHtsNote = line.documentHtsCode?.trim()
             ? ` Document HTS ${line.documentHtsCode.trim()} preserved for comparison (not auto-applied).`
             : "";
-          await database.insert(products).values({
+          const productValues = {
             id: productId,
             shipmentId: shipment.id,
             sku,
             productName: productNameFromExtractedLine(line),
             description,
             // Never overwrite with document HTS — leave null for ClearEntry recommendations.
-            htsCode: null,
+            htsCode: null as string | null,
             countryOfOrigin,
             quantity: line.quantity!,
             unitOfMeasure: (line.unitOfMeasure?.trim() || "EA").trim(),
@@ -1075,7 +1147,12 @@ export function createExtractionsService(options?: {
             sourceLineKey: line.lineKey,
             createdAt: now,
             updatedAt: now,
-          });
+          };
+          if (isPostgresProvider()) {
+            await insertProductPostgres(productValues);
+          } else {
+            await database.insert(products).values(productValues);
+          }
 
           const attributes = classificationAttributesFromExtractedLine({
             ...line,
@@ -1087,25 +1164,37 @@ export function createExtractionsService(options?: {
                 : null),
           });
           if (Object.keys(attributes).length > 0) {
-            await database.insert(productClassificationAttributes).values({
-              productId,
-              attributesJson: JSON.stringify(attributes),
-              updatedAt: now,
-            });
+            const attributesJson = JSON.stringify(attributes);
+            if (isPostgresProvider()) {
+              await insertClassificationAttributesPostgres(
+                productId,
+                attributesJson,
+                now,
+              );
+            } else {
+              await database.insert(productClassificationAttributes).values({
+                productId,
+                attributesJson,
+                updatedAt: now,
+              });
+            }
           }
         }
 
-        await database
-          .update(documentExtractions)
-          .set({
-            status: "approved",
-            warningsAcknowledged: true,
-            importedProductIdsJson: JSON.stringify(importedProductIds),
-            importedAt: now,
-            updatedAt: now,
-          })
-          .where(eq(documentExtractions.id, id));
-      });
+        await writeExtraction(id, {
+          status: "approved",
+          warningsAcknowledged: true,
+          importedProductIdsJson: JSON.stringify(importedProductIds),
+          importedAt: now,
+          updatedAt: now,
+        });
+      };
+
+      if (isPostgresProvider()) {
+        await importPackingProducts();
+      } else {
+        await runSqliteTransactionAsync(sqliteHandle, importPackingProducts);
+      }
 
       await markComparisonsOutdatedForDocuments(database, [
         existing.extraction.documentId,
