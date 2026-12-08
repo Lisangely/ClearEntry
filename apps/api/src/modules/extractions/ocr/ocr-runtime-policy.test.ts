@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
   isOcrConstrainedRuntime,
+  resolveEffectiveOcrProvider,
   resolveOcrRuntimePolicy,
 } from "./ocr-runtime-policy";
 
@@ -40,5 +41,21 @@ describe("ocr-runtime-policy", () => {
     process.env.RENDER = "true";
     process.env.OCR_PAGE_TIMEOUT_MS = "12000";
     expect(resolveOcrRuntimePolicy().pageTimeoutMs).toBe(12_000);
+  });
+
+  it("resolves effective OCR provider from env and runtime", () => {
+    delete process.env.RENDER;
+    delete process.env.OCR_SAFE_MODE;
+    process.env.OCR_PROVIDER = "server";
+    expect(resolveEffectiveOcrProvider()).toBe("server");
+
+    process.env.OCR_PROVIDER = "browser";
+    expect(resolveEffectiveOcrProvider()).toBe("browser");
+
+    process.env.OCR_PROVIDER = "auto";
+    expect(resolveEffectiveOcrProvider()).toBe("server");
+
+    process.env.RENDER = "true";
+    expect(resolveEffectiveOcrProvider()).toBe("browser");
   });
 });

@@ -36,6 +36,7 @@ export type ExtractionStatus = z.infer<typeof extractionStatusSchema>;
 export const EXTRACTION_PROVIDERS = [
   "local_deterministic",
   "local_ocr",
+  "browser_ocr",
   "openai_compatible",
   "mock_ai",
 ] as const;
@@ -110,7 +111,56 @@ export interface AiExtractionSettings {
   timeoutMs: number;
   maxAttempts: number;
   warning: string;
+  /** Effective OCR execution path exposed to the web client. */
+  ocrProvider: "browser" | "server";
+  ocrLanguage: string;
+  ocrMaxPages: number;
+  browserOcrEnabled: boolean;
 }
+
+const browserOcrBBoxSchema = z.object({
+  x: z.number(),
+  y: z.number(),
+  width: z.number(),
+  height: z.number(),
+});
+
+const browserOcrSegmentSchema = z.object({
+  text: z.string(),
+  bbox: browserOcrBBoxSchema.optional(),
+  confidence: z.number().nullable().optional(),
+  readingOrder: z.number().int().optional(),
+});
+
+export const browserOcrPageSchema = z.object({
+  pageNumber: z.number().int().positive(),
+  text: z.string(),
+  status: z.enum(["completed", "failed", "skipped"]),
+  meanConfidence: z.number().nullable().optional(),
+  pageWidth: z.number().positive().optional(),
+  pageHeight: z.number().positive().optional(),
+  segments: z.array(browserOcrSegmentSchema).optional(),
+});
+
+/**
+ * Browser-submitted OCR payload. Schema allows at most 40 pages per request;
+ * the API also enforces overall JSON body size limits.
+ */
+export const submitBrowserOcrSchema = z.object({
+  jobId: z.string().uuid().optional(),
+  force: z.boolean().optional(),
+  cancelled: z.boolean().optional(),
+  pages: z.array(browserOcrPageSchema).max(40),
+  progressLabel: z.string().trim().min(1).max(200).optional(),
+});
+
+export type SubmitBrowserOcrInput = z.infer<typeof submitBrowserOcrSchema>;
+
+export const cancelBrowserOcrSchema = z.object({
+  jobId: z.string().uuid().optional(),
+});
+
+export type CancelBrowserOcrInput = z.infer<typeof cancelBrowserOcrSchema>;
 
 export interface AiExtractionSettingsResponse {
   data: AiExtractionSettings;

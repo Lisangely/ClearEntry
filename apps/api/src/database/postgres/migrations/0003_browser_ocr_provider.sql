@@ -1,0 +1,2 @@
+ALTER TABLE "document_extractions" DROP CONSTRAINT IF EXISTS "document_extractions_provider_check";--> statement-breakpoint
+ALTER TABLE "document_extractions" ADD CONSTRAINT "document_extractions_provider_check" CHECK("provider" in ('local_deterministic', 'local_ocr', 'browser_ocr', 'openai_compatible', 'mock_ai'));

@@ -1,0 +1,375 @@
+import path from "node:path";
+import {
+  browserOcrPageSchema,
+  emptyPackingList,
+  emptyTransportDocument,
+  packingRequiredMissing,
+  type ExtractionFormat,
+} from "@clearentry/shared";
+import type { z } from "zod";
+import { env } from "../../../config";
+import type { OcrTextSegment, PageTextMethod } from "../ocr/types";
+import { extractInvoiceFromPdfText } from "../parsers/pdf-invoice";
+import { extractPackingListFromPdfText } from "../parsers/pdf-packing-list";
+import { shouldUseCustomsProductListExtraction } from "../parsers/extract-customs-product-list";
+import { extractTransportFromText } from "../parsers/transport-document";
+import { recognizeProductTable } from "../parsers/table-recognize";
+import type { ExtractionProviderResult } from "./types";
+import { emptyInvoiceResult } from "./types";
+
+type BrowserOcrPage = z.infer<typeof browserOcrPageSchema>;
+
+function detectFormat(
+  originalFilename: string,
+  format?: ExtractionFormat,
+): ExtractionFormat {
+  if (format) return format;
+  const extension = path.extname(originalFilename).replace(".", "").toLowerCase();
+  if (extension === "pdf") return "pdf";
+  if (extension === "png" || extension === "jpg" || extension === "jpeg") {
+    return "image";
+  }
+  return "unknown";
+}
+
+function kindFor(documentType: string) {
+  if (documentType === "packing_list") return "packing_list" as const;
+  if (documentType === "customs_product_list") return "customs_product_list" as const;
+  if (documentType === "bill_of_lading") return "bill_of_lading" as const;
+  if (documentType === "air_waybill") return "air_waybill" as const;
+  return "commercial_invoice" as const;
+}
+
+function emptyForKind(kind: ReturnType<typeof kindFor>) {
+  return {
+    invoice: emptyInvoiceResult(),
+    packingList:
+      kind === "packing_list" || kind === "customs_product_list"
+        ? emptyPackingList()
+        : null,
+    transport:
+      kind === "bill_of_lading" || kind === "air_waybill"
+        ? emptyTransportDocument()
+        : null,
+  };
+}
+
+function mapBrowserSegments(
+  page: BrowserOcrPage,
+): OcrTextSegment[] {
+  if (!page.segments?.length) return [];
+  return page.segments.map((segment, index) => ({
+    text: segment.text,
+    pageNumber: page.pageNumber,
+    bbox: segment.bbox
+      ? {
+          x: segment.bbox.x,
+          y: segment.bbox.y,
+          width: segment.bbox.width,
+          height: segment.bbox.height,
+        }
+      : null,
+    bboxPixels: null,
+    confidence: segment.confidence ?? null,
+    readingOrder: segment.readingOrder ?? index,
+    extractionMethod: "local_ocr",
+    level: "line" as const,
+  }));
+}
+
+export function mapBrowserOcrPagesToProviderPages(
+  pages: BrowserOcrPage[],
+): NonNullable<ExtractionProviderResult["ocrPages"]> {
+  const now = new Date().toISOString();
+  return pages.map((page) => {
+    const segments = mapBrowserSegments(page);
+    return {
+      pageNumber: page.pageNumber,
+      method: "local_ocr" as const,
+      text: page.text,
+      status:
+        page.status === "completed"
+          ? page.text.trim()
+            ? "completed"
+            : "failed"
+          : page.status,
+      warnings:
+        page.status === "skipped"
+          ? ["Browser OCR skipped this page."]
+          : page.status === "failed"
+            ? ["Browser OCR failed on this page."]
+            : [],
+      processedAt: now,
+      pageWidth: page.pageWidth ?? null,
+      pageHeight: page.pageHeight ?? null,
+      meanConfidence: page.meanConfidence ?? null,
+      hasSpatialData: segments.some((segment) => segment.bbox != null),
+      segments,
+      preprocessApplied: [],
+    };
+  });
+}
+
+function combinePageText(pages: BrowserOcrPage[]): string {
+  return [...pages]
+    .sort((left, right) => left.pageNumber - right.pageNumber)
+    .filter((page) => page.status === "completed" && page.text.trim())
+    .map((page) => page.text.trim())
+    .join("\n\n");
+}
+
+function extractCustomsProductListFromText(
+  combinedText: string,
+  documentId?: string | null,
+) {
+  const warnings = [] as ExtractionProviderResult["warnings"];
+  const errors = [] as ExtractionProviderResult["errors"];
+  const table = recognizeProductTable({
+    text: combinedText,
+    documentId,
+    extractionMethod: "local_ocr",
+    mode: "packing_list",
+  });
+  const lines = table.lines.map((line, index) => ({
+    ...line,
+    lineKey: `line-${index + 1}`,
+    productName: line.productName ?? line.description,
+    unitOfMeasure: null as string | null,
+    unitPrice: null as number | null,
+  }));
+  warnings.push(...table.warnings);
+  errors.push(...table.errors);
+  warnings.push({
+    code: "browser_ocr_customs_text_path",
+    message:
+      "Structured customs product rows from browser OCR text (no server raster OCR).",
+    severity: "warning",
+  });
+  const packingList = {
+    ...emptyPackingList(),
+    lines,
+    fieldStatuses: {},
+  };
+  if (lines.length === 0) {
+    errors.push({
+      code: "table_not_detected",
+      message:
+        "No product rows were detected on this customs product list / schedule.",
+    });
+  }
+  return {
+    packingList,
+    warnings,
+    errors,
+    missingFields: packingRequiredMissing(packingList).filter(
+      (field) =>
+        !field.startsWith("supplier") && !field.startsWith("consignee"),
+    ),
+  };
+}
+
+export interface StructureFromOcrTextInput {
+  combinedText: string;
+  documentType: string;
+  originalFilename: string;
+  documentId?: string;
+  ocrPages?: BrowserOcrPage[];
+  format?: ExtractionFormat;
+}
+
+export function structureFromOcrText(
+  input: StructureFromOcrTextInput,
+): ExtractionProviderResult {
+  const format = detectFormat(input.originalFilename, input.format);
+  const kind = kindFor(input.documentType);
+  const empty = emptyForKind(kind);
+  const combinedText = input.combinedText.trim();
+  const ocrPages = input.ocrPages
+    ? mapBrowserOcrPagesToProviderPages(input.ocrPages)
+    : [];
+
+  if (!combinedText) {
+    return {
+      provider: "browser_ocr",
+      format,
+      status: "failed",
+      extractionKind: kind,
+      ...empty,
+      warnings: [],
+      errors: [
+        {
+          code: "browser_ocr_no_text",
+          message: "Browser OCR did not supply usable text for structuring.",
+        },
+      ],
+      missingFields: [],
+      rawTextExcerpt: null,
+      modelId: `browser-ocr:${env.ocrLanguage}`,
+      textExtractionMethod: "local_ocr",
+      ocrPages,
+    };
+  }
+
+  const segments = ocrPages.flatMap((page) => page.segments ?? []);
+  const parseOptions = {
+    documentId: input.documentId ?? null,
+    segments,
+    extractionMethod: "local_ocr" as const,
+  };
+  const methodWarning = {
+    code: "extraction_method",
+    message: "Text source: browser_ocr",
+  };
+  const ocrWarnings = [methodWarning];
+
+  if (kind === "bill_of_lading" || kind === "air_waybill") {
+    const parsed = extractTransportFromText(combinedText, kind, parseOptions);
+    return {
+      provider: "browser_ocr",
+      format,
+      status: parsed.errors.length > 0 ? "failed" : "ready_for_review",
+      extractionKind: kind,
+      invoice: emptyInvoiceResult(),
+      packingList: null,
+      transport: parsed.transport,
+      warnings: [...ocrWarnings, ...parsed.warnings],
+      errors: parsed.errors,
+      missingFields: parsed.missingFields,
+      rawTextExcerpt: combinedText.slice(0, 4000),
+      modelId: `browser-ocr:${env.ocrLanguage}`,
+      textExtractionMethod: "local_ocr",
+      ocrPages,
+    };
+  }
+
+  if (kind === "packing_list" || kind === "customs_product_list") {
+    const useCustoms = shouldUseCustomsProductListExtraction({
+      documentType: input.documentType,
+      text: combinedText,
+      filename: input.originalFilename,
+    });
+
+    if (useCustoms) {
+      const customs = extractCustomsProductListFromText(
+        combinedText,
+        input.documentId,
+      );
+      const blockingErrors = customs.errors.filter(
+        (issue) =>
+          issue.code !== "table_not_detected" ||
+          customs.packingList.lines.length === 0,
+      );
+      return {
+        provider: "browser_ocr",
+        format,
+        status:
+          blockingErrors.length > 0 && customs.packingList.lines.length === 0
+            ? "failed"
+            : "ready_for_review",
+        extractionKind: "customs_product_list",
+        invoice: emptyInvoiceResult(),
+        packingList: customs.packingList,
+        transport: null,
+        warnings: [
+          ...ocrWarnings,
+          {
+            code: "detected_customs_product_list",
+            message:
+              "Document treated as Customs Product List / Product Schedule (not a Packing List).",
+            severity: "warning" as const,
+          },
+          ...customs.warnings,
+          ...customs.errors
+            .filter((issue) => !blockingErrors.includes(issue))
+            .map((issue) => ({ ...issue, severity: "warning" as const })),
+        ],
+        errors: blockingErrors,
+        missingFields: customs.missingFields,
+        rawTextExcerpt: combinedText.slice(0, 4000),
+        modelId: `browser-ocr:${env.ocrLanguage}`,
+        textExtractionMethod: "local_ocr",
+        ocrPages,
+      };
+    }
+
+    const parsed = extractPackingListFromPdfText(combinedText, parseOptions);
+    const hasHeaderSignal = Boolean(
+      parsed.packingList.packingListNumber ||
+        parsed.packingList.supplier ||
+        parsed.packingList.consignee,
+    );
+    const blockingErrors = parsed.errors.filter(
+      (issue) =>
+        issue.code !== "table_not_detected" ||
+        (!hasHeaderSignal && parsed.packingList.lines.length === 0),
+    );
+    return {
+      provider: "browser_ocr",
+      format,
+      status:
+        blockingErrors.length > 0 && parsed.packingList.lines.length === 0
+          ? "failed"
+          : "ready_for_review",
+      extractionKind: "packing_list",
+      invoice: emptyInvoiceResult(),
+      packingList: parsed.packingList,
+      transport: null,
+      warnings: [
+        ...ocrWarnings,
+        ...parsed.warnings,
+        ...parsed.errors
+          .filter((issue) => !blockingErrors.includes(issue))
+          .map((issue) => ({ ...issue, severity: "warning" as const })),
+      ],
+      errors: blockingErrors,
+      missingFields: parsed.missingFields,
+      rawTextExcerpt: combinedText.slice(0, 4000),
+      modelId: `browser-ocr:${env.ocrLanguage}`,
+      textExtractionMethod: "local_ocr",
+      ocrPages,
+    };
+  }
+
+  const invoiceParsed = extractInvoiceFromPdfText(combinedText, parseOptions);
+  const hasHeaderSignal = Boolean(
+    invoiceParsed.invoice.invoiceNumber ||
+      invoiceParsed.invoice.supplier ||
+      invoiceParsed.invoice.consignee ||
+      invoiceParsed.invoice.invoiceTotal != null ||
+      invoiceParsed.invoice.purchaseOrderReference,
+  );
+  const blockingErrors = invoiceParsed.errors.filter(
+    (issue) =>
+      issue.code !== "table_not_detected" ||
+      (!hasHeaderSignal && invoiceParsed.invoice.lines.length === 0),
+  );
+  return {
+    provider: "browser_ocr",
+    format,
+    status:
+      blockingErrors.length > 0 && invoiceParsed.invoice.lines.length === 0
+        ? "failed"
+        : "ready_for_review",
+    extractionKind: "commercial_invoice",
+    invoice: invoiceParsed.invoice,
+    packingList: null,
+    transport: null,
+    warnings: [
+      ...ocrWarnings,
+      ...invoiceParsed.warnings,
+      ...invoiceParsed.errors
+        .filter((issue) => !blockingErrors.includes(issue))
+        .map((issue) => ({ ...issue, severity: "warning" as const })),
+    ],
+    errors: blockingErrors,
+    missingFields: invoiceParsed.missingFields,
+    rawTextExcerpt: combinedText.slice(0, 4000),
+    modelId: `browser-ocr:${env.ocrLanguage}`,
+    textExtractionMethod: "local_ocr",
+    ocrPages,
+  };
+}
+
+export function combineBrowserOcrText(pages: BrowserOcrPage[]): string {
+  return combinePageText(pages);
+}

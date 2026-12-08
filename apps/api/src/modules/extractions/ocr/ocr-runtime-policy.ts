@@ -43,6 +43,30 @@ export function isOcrConstrainedRuntime(): boolean {
   return Boolean(process.env.RENDER);
 }
 
+export type EffectiveOcrProvider = "browser" | "server";
+
+/**
+ * Resolves which OCR path the API and client should use.
+ * `auto` selects browser OCR on constrained hosts (e.g. Render Free), otherwise server OCR.
+ */
+function readOcrProviderSetting(): "browser" | "server" | "auto" {
+  const raw = process.env.OCR_PROVIDER;
+  if (typeof raw === "string" && raw.trim() !== "") {
+    const value = raw.trim().toLowerCase();
+    if (value === "browser" || value === "server" || value === "auto") {
+      return value;
+    }
+  }
+  return env.ocrProvider;
+}
+
+export function resolveEffectiveOcrProvider(): EffectiveOcrProvider {
+  const configured = readOcrProviderSetting();
+  if (configured === "browser") return "browser";
+  if (configured === "server") return "server";
+  return isOcrConstrainedRuntime() ? "browser" : "server";
+}
+
 export function resolveOcrRuntimePolicy(
   overrides?: Partial<OcrRuntimePolicy>,
 ): OcrRuntimePolicy {
