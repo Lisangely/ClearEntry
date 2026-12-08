@@ -62,8 +62,28 @@ export async function extractCustomsProductListFromDocument(input: {
   const policy = resolveOcrRuntimePolicy();
   const hintText = (input.pageTextHint ?? "").trim();
 
-  // Render Free: skip a second full-page spatial OCR pass when Scan already
-  // produced text — double OCR was restarting the dyno mid-Liquidation.
+  // Render Free: never rasterize (OOM). Prefer Scan text; otherwise fail soft.
+  if (isOcrConstrainedRuntime() || policy.constrained) {
+    if (hintText.replace(/\s+/g, " ").length < 80) {
+      errors.push({
+        code: "raster_ocr_disabled_free",
+        message:
+          "Raster OCR is disabled on Free (memory limit). This scanned document has no usable embedded text — re-upload a text PDF or use a larger plan.",
+      });
+      return {
+        packingList: emptyPackingList(),
+        warnings,
+        errors,
+        missingFields: packingRequiredMissing(emptyPackingList()).filter(
+          (field) =>
+            !field.startsWith("supplier") && !field.startsWith("consignee"),
+        ),
+        rawTextExcerpt: hintText.slice(0, 4000) || null,
+        detectedKind: "customs_product_list",
+      };
+    }
+  }
+
   if (
     (isOcrConstrainedRuntime() || policy.constrained) &&
     hintText.replace(/\s+/g, " ").length >= 80

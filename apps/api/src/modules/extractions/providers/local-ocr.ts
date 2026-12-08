@@ -129,12 +129,15 @@ export function createLocalOcrProvider(options?: {
           "../ocr/ocr-runtime-policy"
         );
         const policy = resolveOcrRuntimePolicy();
+        // Free: embedded PDF text only — raster OCR OOM-kills 512Mi.
+        const allowRaster =
+          policy.allowRasterOcr || Boolean(options?.engine);
         const pipelineOptions = {
           dpi: policy.dpi,
           maxPages: policy.maxPages,
           maxEdgePx: policy.maxEdgePx,
           language: env.ocrLanguage,
-          ocrEnabled: true as const,
+          ocrEnabled: allowRaster,
           engine: options?.engine,
           variantFallback: policy.variantFallback,
           singlePass: policy.singlePass,
@@ -142,79 +145,111 @@ export function createLocalOcrProvider(options?: {
           pageTimeoutMs: policy.pageTimeoutMs,
           yieldMs: policy.yieldMs,
           preprocess: {
-            // Canvas preprocess on Free blocks health / burns RSS; skip.
-            enabled: policy.constrained ? false : env.ocrPreprocessEnabled,
+            enabled: allowRaster ? env.ocrPreprocessEnabled : false,
             threshold: env.ocrPreprocessThreshold,
             upscaleMinWidth: policy.upscaleMinWidth,
           },
         };
-        // Free: worker_thread keeps /api/health answering (pdf.js/Tesseract
-        // off the main event loop). Avoid a second Node process (OOM'd 512Mi).
-        const pipeline =
-          policy.constrained && !options?.engine
-            ? await (
-                await import("../ocr/ocr-pipeline-threaded")
-              ).runLocalPdfOcrPipelineThreaded(input.buffer, pipelineOptions)
-            : await runLocalPdfOcrPipeline(input.buffer, pipelineOptions);
+        const pipeline = await runLocalPdfOcrPipeline(
+          input.buffer,
+          pipelineOptions,
+        );
         combinedText = pipeline.combinedText;
         extractionMethod = pipeline.extractionMethod;
         pipelineWarnings.push(...pipeline.warnings, ...pipeline.errors);
-        if (policy.constrained) {
+        if (!allowRaster) {
           pipelineWarnings.push(
-            "OCR safe mode: worker_thread + Free caps (72 DPI, 1 page, text-only).",
+            "OCR safe mode: embedded PDF text only (raster OCR disabled on Free).",
           );
         }
         ocrPages = pipeline.pages;
       } else {
-        const engine =
-          options?.engine ?? createTesseractOcr({ language: env.ocrLanguage });
-        try {
-          const { preprocessOcrImage } = await import("../ocr/image-preprocess");
-          const preprocessed = await preprocessOcrImage(input.buffer, {
-            enabled: env.ocrPreprocessEnabled,
-            grayscale: true,
-            contrast: true,
-            threshold: env.ocrPreprocessThreshold,
-            upscaleMinWidth: env.ocrUpscaleMinWidth,
-            adaptive: true,
-          });
-          const recognized = await engine.recognize(preprocessed.buffer);
-          combinedText = recognized.text.trim();
+        const { resolveOcrRuntimePolicy } = await import(
+          "../ocr/ocr-runtime-policy"
+        );
+        const policy = resolveOcrRuntimePolicy();
+        const allowRaster =
+          policy.allowRasterOcr || Boolean(options?.engine);
+        if (!allowRaster) {
+          pipelineWarnings.push(
+            "OCR safe mode: image OCR disabled on Free (would OOM).",
+          );
+          combinedText = "";
           ocrPages = [
             {
               pageNumber: 1,
-              method: "local_ocr",
-              text: combinedText,
-              status: combinedText ? "completed" : "failed",
-              warnings: combinedText
-                ? recognized.hasSpatialData
-                  ? []
-                  : [
-                      "OCR engine did not supply reliable spatial metadata for this image.",
-                    ]
-                : ["OCR returned no text."],
+              method: "skipped",
+              text: "",
+              status: "skipped",
+              warnings: [
+                "Raster OCR disabled on this host; image was not processed.",
+              ],
               processedAt: new Date().toISOString(),
-              pageWidth: preprocessed.width,
-              pageHeight: preprocessed.height,
-              meanConfidence: recognized.confidence,
-              hasSpatialData: recognized.hasSpatialData,
-              segments: recognized.segments.map((segment, index) => ({
-                ...segment,
-                pageNumber: 1,
-                extractionMethod: "local_ocr",
-                readingOrder: segment.readingOrder ?? index,
-              })),
-              preprocessApplied: preprocessed.applied,
+              pageWidth: null,
+              pageHeight: null,
+              meanConfidence: null,
+              hasSpatialData: false,
+              segments: [],
+              preprocessApplied: [],
             },
           ];
-        } finally {
-          if (!options?.engine) {
-            await engine.terminate().catch(() => undefined);
+        } else {
+          const engine =
+            options?.engine ?? createTesseractOcr({ language: env.ocrLanguage });
+          try {
+            const { preprocessOcrImage } = await import(
+              "../ocr/image-preprocess"
+            );
+            const preprocessed = await preprocessOcrImage(input.buffer, {
+              enabled: env.ocrPreprocessEnabled,
+              grayscale: true,
+              contrast: true,
+              threshold: env.ocrPreprocessThreshold,
+              upscaleMinWidth: env.ocrUpscaleMinWidth,
+              adaptive: true,
+            });
+            const recognized = await engine.recognize(preprocessed.buffer);
+            combinedText = recognized.text.trim();
+            ocrPages = [
+              {
+                pageNumber: 1,
+                method: "local_ocr",
+                text: combinedText,
+                status: combinedText ? "completed" : "failed",
+                warnings: combinedText
+                  ? recognized.hasSpatialData
+                    ? []
+                    : [
+                        "OCR engine did not supply reliable spatial metadata for this image.",
+                      ]
+                  : ["OCR returned no text."],
+                processedAt: new Date().toISOString(),
+                pageWidth: preprocessed.width,
+                pageHeight: preprocessed.height,
+                meanConfidence: recognized.confidence,
+                hasSpatialData: recognized.hasSpatialData,
+                segments: recognized.segments.map((segment, index) => ({
+                  ...segment,
+                  pageNumber: 1,
+                  extractionMethod: "local_ocr",
+                  readingOrder: segment.readingOrder ?? index,
+                })),
+                preprocessApplied: preprocessed.applied,
+              },
+            ];
+          } finally {
+            if (!options?.engine) {
+              await engine.terminate().catch(() => undefined);
+            }
           }
         }
       }
 
       if (!combinedText) {
+        const { isOcrConstrainedRuntime } = await import(
+          "../ocr/ocr-runtime-policy"
+        );
+        const freeSafe = isOcrConstrainedRuntime();
         return {
           provider: "local_ocr",
           format,
@@ -227,8 +262,10 @@ export function createLocalOcrProvider(options?: {
           })),
           errors: [
             {
-              code: "ocr_no_text",
-              message: "OCR/PDF text extraction produced no usable text.",
+              code: freeSafe ? "ocr_disabled_free_scanned_pdf" : "ocr_no_text",
+              message: freeSafe
+                ? "Free plan: scanned PDFs without an embedded text layer cannot be OCR'd (memory limit). Upload a text-based PDF or use a larger plan."
+                : "OCR/PDF text extraction produced no usable text.",
             },
           ],
           missingFields: [],

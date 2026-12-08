@@ -218,6 +218,46 @@ export async function runLocalPdfOcrPipeline(
       };
     }
 
+    // Free / OCR_SAFE_MODE: never rasterize — canvas/Tesseract OOM 512Mi.
+    // Finish with embedded text only; mark scanned pages skipped.
+    if (!ocrEnabled) {
+      if (pagesNeedingOcr.size === 0 && embedded.length === 0) {
+        pageMap.set(
+          1,
+          emptyPageResult(1, "skipped", "skipped", [
+            "Raster OCR disabled on this host; scanned PDF page was not processed.",
+          ]),
+        );
+      } else {
+        for (const pageNumber of pagesNeedingOcr) {
+          pageMap.set(
+            pageNumber,
+            emptyPageResult(pageNumber, "skipped", "skipped", [
+              "Raster OCR disabled on this host; scanned page was not processed.",
+            ]),
+          );
+        }
+      }
+      errors.push(
+        "Raster OCR (pdf.js/canvas/Tesseract) is disabled on Free/safe mode; embedded PDF text only.",
+      );
+      const pages = [...pageMap.values()].sort(
+        (a, b) => a.pageNumber - b.pageNumber,
+      );
+      const textPages = pages.filter((page) => page.text);
+      return {
+        pageCount: Math.max(...pageMap.keys(), pages.length, 0),
+        pages,
+        combinedText: textPages
+          .map((page) => `--- Page ${page.pageNumber} ---\n${page.text}`)
+          .join("\n\n"),
+        extractionMethod: textPages.length > 0 ? "pdf_text" : "local_ocr",
+        warnings,
+        errors,
+        tempCleaned: true,
+      };
+    }
+
     tempDir = await fs.mkdtemp(
       path.join(options.tempRoot ?? resolveOcrTempRoot(), "clearentry-ocr-"),
     );
@@ -250,17 +290,7 @@ export async function runLocalPdfOcrPipeline(
       renderResult.pages.map((page) => [page.pageNumber, page]),
     );
 
-    if (!ocrEnabled) {
-      for (const pageNumber of pagesNeedingOcr) {
-        pageMap.set(
-          pageNumber,
-          emptyPageResult(pageNumber, "skipped", "skipped", [
-            "OCR is disabled; scanned page was not processed.",
-          ]),
-        );
-      }
-      errors.push("OCR is disabled for scanned PDF pages.");
-    } else {
+    {
       const engine =
         options.engine ?? createTesseractOcr({ language: options.language });
       const useFallback =
