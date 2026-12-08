@@ -6,12 +6,19 @@ import type {
 } from "@clearentry/shared";
 import { type Database, db as defaultDb } from "../../database/client";
 import { createId } from "../../database/ids";
+import { isPostgresProvider } from "../../database/postgres/pool";
 import { products, shipments } from "../../database/schema";
 import { HttpError } from "../../lib/http-error";
 import { createProductComplianceScreeningService } from "../product-compliance/product-compliance.service";
 import { createProductWebResearchService } from "../hts/product-web-research.service";
 import { createHtsAssignedValidationService } from "../hts/hts-assigned-validation.service";
 import { mapProduct } from "./products.mapper";
+import {
+  createProductPostgres,
+  listProductsPostgres,
+  removeProductPostgres,
+  updateProductPostgres,
+} from "./products.postgres";
 import { getShipmentProductTotals } from "./products.totals";
 
 function normalizeOptional(value: string | null | undefined) {
@@ -102,6 +109,10 @@ export function createProductsService(database: Database = defaultDb) {
 
   return {
     async list(shipmentId: string, query: ListProductsQuery = {}) {
+      if (isPostgresProvider()) {
+        return listProductsPostgres(shipmentId, query);
+      }
+
       const shipment = await getShipmentCurrency(shipmentId);
       const filters = [eq(products.shipmentId, shipmentId)];
 
@@ -135,6 +146,23 @@ export function createProductsService(database: Database = defaultDb) {
     },
 
     async create(shipmentId: string, input: CreateProductInput) {
+      if (isPostgresProvider()) {
+        const created = await createProductPostgres(shipmentId, input);
+        try {
+          await compliance.screenProduct(created.productId);
+        } catch {
+          // Screening is advisory; product create must still succeed.
+        }
+        webResearch.scheduleAutomaticResearchBackground(
+          created.productId,
+          "product_create",
+        );
+        if (created.htsCode?.trim()) {
+          assignedHtsValidation.scheduleValidationBackground(created.productId);
+        }
+        return { data: created.data, meta: created.meta };
+      }
+
       const shipment = await getShipmentCurrency(shipmentId);
       await ensureSkuAvailable(shipmentId, input.sku);
 
@@ -197,6 +225,24 @@ export function createProductsService(database: Database = defaultDb) {
     },
 
     async update(id: string, input: UpdateProductInput) {
+      if (isPostgresProvider()) {
+        const updated = await updateProductPostgres(id, input);
+        if (updated.shouldScreen) {
+          try {
+            await compliance.screenProduct(id);
+          } catch {
+            // Advisory only.
+          }
+        }
+        if (updated.shouldResearch) {
+          webResearch.scheduleAutomaticResearchBackground(id, "product_update");
+        }
+        if (updated.shouldValidateHts) {
+          assignedHtsValidation.scheduleValidationBackground(id);
+        }
+        return { data: updated.data, meta: updated.meta };
+      }
+
       const existing = await findProduct(id);
       if (!existing) {
         throw new HttpError(404, "Product not found");
@@ -302,6 +348,10 @@ export function createProductsService(database: Database = defaultDb) {
     },
 
     async remove(id: string) {
+      if (isPostgresProvider()) {
+        return removeProductPostgres(id);
+      }
+
       const existing = await findProduct(id);
       if (!existing) {
         throw new HttpError(404, "Product not found");

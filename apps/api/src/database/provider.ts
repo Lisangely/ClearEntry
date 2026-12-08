@@ -30,9 +30,11 @@ export interface DatabaseHandle {
 /**
  * Dual-path factory: local default remains SQLite; beta uses Postgres via env.
  * Cut-over services (companies, shipments, documents, audit, dashboard,
- * bug-reports, memberships) branch on DATABASE_PROVIDER and use the shared
- * Postgres pool.
- * Remaining modules still import the SQLite `db` export for local/tests.
+ * bug-reports, memberships, products, extraction-jobs, extractions,
+ * transport-apply) branch on DATABASE_PROVIDER and use the shared Postgres pool.
+ * Remaining modules (HTS reference, duties, comparisons, compliance, trade
+ * remedies, etc.) still import the SQLite `db` export for local/tests until
+ * cut over.
  */
 export function getDatabaseProvider(): DatabaseProvider {
   return env.databaseProvider;

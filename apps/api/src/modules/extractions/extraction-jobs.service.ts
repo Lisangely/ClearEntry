@@ -12,6 +12,7 @@ import {
   db as defaultDb,
 } from "../../database/client";
 import { createId } from "../../database/ids";
+import { isPostgresProvider } from "../../database/postgres/pool";
 import {
   documentExtractions,
   documentOcrPages,
@@ -44,6 +45,18 @@ import {
   toMinorUnits,
   withPackingLinesSafe,
 } from "./extraction-jobs.helpers";
+import {
+  findActiveJobForDocumentPostgres,
+  findDocumentByIdPostgres,
+  findDocumentWithShipmentPostgres,
+  findJobPostgres,
+  findLatestJobForDocumentPostgres,
+  insertDocumentPostgres,
+  insertJobPostgres,
+  persistExtractionFromResultPostgres,
+  updateDocumentNotesPostgres,
+  updateJobPostgres,
+} from "./extraction-jobs.postgres";
 
 async function getPdfPageTexts(
   buffer: Buffer,
@@ -205,6 +218,22 @@ export function createExtractionJobsService(options?: {
     jobId: string,
     patch: Partial<typeof extractionJobs.$inferInsert>,
   ) {
+    if (isPostgresProvider()) {
+      await updateJobPostgres(jobId, {
+        status: patch.status,
+        progressLabel: patch.progressLabel,
+        attemptCount: patch.attemptCount,
+        startedAt: patch.startedAt,
+        finishedAt: patch.finishedAt,
+        errorMessage: patch.errorMessage,
+        preprocessingJson: patch.preprocessingJson,
+        provider: patch.provider,
+        model: patch.model,
+        extractionId: patch.extractionId,
+        usageJson: patch.usageJson,
+      });
+      return;
+    }
     const now = new Date();
     await database
       .update(extractionJobs)
@@ -213,6 +242,9 @@ export function createExtractionJobsService(options?: {
   }
 
   async function findJob(jobId: string) {
+    if (isPostgresProvider()) {
+      return findJobPostgres(jobId);
+    }
     const rows = await database
       .select()
       .from(extractionJobs)
@@ -235,6 +267,19 @@ export function createExtractionJobsService(options?: {
     >;
     durationMs: number;
   }) {
+    if (isPostgresProvider()) {
+      return persistExtractionFromResultPostgres({
+        documentId: input.documentId,
+        shipmentId: input.shipmentId,
+        documentType: input.documentType,
+        jobId: input.jobId,
+        detectionMethod: input.detectionMethod,
+        detectionWarnings: input.detectionWarnings,
+        result: input.result,
+        durationMs: input.durationMs,
+      });
+    }
+
     const id = createId();
     const now = new Date();
     const result = input.result;
@@ -387,12 +432,15 @@ export function createExtractionJobsService(options?: {
         errorMessage: null,
       });
 
-      const docRows = await database
-        .select()
-        .from(documents)
-        .where(eq(documents.id, job.documentId))
-        .limit(1);
-      const document = docRows[0];
+      const document = isPostgresProvider()
+        ? await findDocumentByIdPostgres(job.documentId)
+        : (
+            await database
+              .select()
+              .from(documents)
+              .where(eq(documents.id, job.documentId))
+              .limit(1)
+          )[0] ?? null;
       if (!document) {
         await updateJob(jobId, {
           status: "failed",
@@ -591,7 +639,11 @@ export function createExtractionJobsService(options?: {
   }
 
   async function splitPacketAndEnqueue(input: {
-    parentDocument: typeof documents.$inferSelect;
+    parentDocument: {
+      id: string;
+      shipmentId: string;
+      originalFilename: string;
+    };
     buffer: Buffer;
     segments: DocumentSegment[];
     parentJobId: string;
@@ -614,48 +666,90 @@ export function createExtractionJobsService(options?: {
       await storage.putObject(storageKey, childBuffer);
 
       try {
-        await database.insert(documents).values({
-          id: childId,
-          shipmentId: input.parentDocument.shipmentId,
-          documentType: segment.documentType,
-          originalFilename: filename,
-          storageKey,
-          mimeType: "application/pdf",
-          fileSize: childBuffer.length,
-          notes: `Auto-split from ${input.parentDocument.originalFilename} (pages ${segment.startPage}-${segment.endPage})`,
-          uploadedAt: now,
-        });
+        if (isPostgresProvider()) {
+          await insertDocumentPostgres({
+            id: childId,
+            shipmentId: input.parentDocument.shipmentId,
+            documentType: segment.documentType,
+            originalFilename: filename,
+            storageKey,
+            mimeType: "application/pdf",
+            fileSize: childBuffer.length,
+            notes: `Auto-split from ${input.parentDocument.originalFilename} (pages ${segment.startPage}-${segment.endPage})`,
+            uploadedAt: now,
+          });
+        } else {
+          await database.insert(documents).values({
+            id: childId,
+            shipmentId: input.parentDocument.shipmentId,
+            documentType: segment.documentType,
+            originalFilename: filename,
+            storageKey,
+            mimeType: "application/pdf",
+            fileSize: childBuffer.length,
+            notes: `Auto-split from ${input.parentDocument.originalFilename} (pages ${segment.startPage}-${segment.endPage})`,
+            uploadedAt: now,
+          });
+        }
       } catch (error) {
         await storage.deleteObject(storageKey);
         throw error;
       }
 
       const childJobId = createId();
-      await database.insert(extractionJobs).values({
-        id: childJobId,
-        documentId: childId,
-        shipmentId: input.parentDocument.shipmentId,
-        status: "pending",
-        provider: null,
-        model: null,
-        documentType: segment.documentType,
-        detectionMethod: "text_heuristic",
-        detectionWarningsJson: JSON.stringify([
-          `Auto-split from multi-document packet (${segment.documentType}, pages ${segment.startPage}-${segment.endPage}).`,
-        ]),
-        progressLabel: progressForStatus("pending"),
-        attemptCount: 0,
-        maxAttempts: env.aiMaxAttempts,
-        errorMessage: null,
-        extractionId: null,
-        preprocessingJson: null,
-        usageJson: null,
-        force: true,
-        startedAt: null,
-        finishedAt: null,
-        createdAt: now,
-        updatedAt: now,
-      });
+      if (isPostgresProvider()) {
+        await insertJobPostgres({
+          id: childJobId,
+          documentId: childId,
+          shipmentId: input.parentDocument.shipmentId,
+          status: "pending",
+          provider: null,
+          model: null,
+          documentType: segment.documentType,
+          detectionMethod: "text_heuristic",
+          detectionWarningsJson: JSON.stringify([
+            `Auto-split from multi-document packet (${segment.documentType}, pages ${segment.startPage}-${segment.endPage}).`,
+          ]),
+          progressLabel: progressForStatus("pending"),
+          attemptCount: 0,
+          maxAttempts: env.aiMaxAttempts,
+          errorMessage: null,
+          extractionId: null,
+          preprocessingJson: null,
+          usageJson: null,
+          force: true,
+          startedAt: null,
+          finishedAt: null,
+          createdAt: now,
+          updatedAt: now,
+        });
+      } else {
+        await database.insert(extractionJobs).values({
+          id: childJobId,
+          documentId: childId,
+          shipmentId: input.parentDocument.shipmentId,
+          status: "pending",
+          provider: null,
+          model: null,
+          documentType: segment.documentType,
+          detectionMethod: "text_heuristic",
+          detectionWarningsJson: JSON.stringify([
+            `Auto-split from multi-document packet (${segment.documentType}, pages ${segment.startPage}-${segment.endPage}).`,
+          ]),
+          progressLabel: progressForStatus("pending"),
+          attemptCount: 0,
+          maxAttempts: env.aiMaxAttempts,
+          errorMessage: null,
+          extractionId: null,
+          preprocessingJson: null,
+          usageJson: null,
+          force: true,
+          startedAt: null,
+          finishedAt: null,
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
 
       created.push({
         documentId: childId,
@@ -664,15 +758,23 @@ export function createExtractionJobsService(options?: {
       });
     }
 
-    await database
-      .update(documents)
-      .set({
+    const parentNotes = `Original multi-document packet. Auto-split into: ${created
+      .map((item) => item.label)
+      .join(", ")}.`;
+    if (isPostgresProvider()) {
+      await updateDocumentNotesPostgres(input.parentDocument.id, {
         documentType: "other",
-        notes: `Original multi-document packet. Auto-split into: ${created
-          .map((item) => item.label)
-          .join(", ")}.`,
-      })
-      .where(eq(documents.id, input.parentDocument.id));
+        notes: parentNotes,
+      });
+    } else {
+      await database
+        .update(documents)
+        .set({
+          documentType: "other",
+          notes: parentNotes,
+        })
+        .where(eq(documents.id, input.parentDocument.id));
+    }
 
     await updateJob(input.parentJobId, {
       status: "completed",
@@ -712,55 +814,69 @@ export function createExtractionJobsService(options?: {
     },
 
     async getLatestForDocument(documentId: string) {
-      const rows = await database
-        .select()
-        .from(extractionJobs)
-        .where(eq(extractionJobs.documentId, documentId))
-        .orderBy(desc(extractionJobs.createdAt))
-        .limit(1);
-      if (!rows[0]) {
+      const latestJob = isPostgresProvider()
+        ? await findLatestJobForDocumentPostgres(documentId)
+        : (
+            await database
+              .select()
+              .from(extractionJobs)
+              .where(eq(extractionJobs.documentId, documentId))
+              .orderBy(desc(extractionJobs.createdAt))
+              .limit(1)
+          )[0] ?? null;
+      if (!latestJob) {
         throw new HttpError(404, "No extraction job found for document");
       }
       // Polling after API restart: revive active jobs that lost in-memory inFlight.
-      if (ACTIVE_JOB_STATUSES.includes(rows[0].status as ExtractionJobStatus)) {
-        await schedule(rows[0].id);
-        const latest = (await findJob(rows[0].id)) ?? rows[0];
+      if (ACTIVE_JOB_STATUSES.includes(latestJob.status as ExtractionJobStatus)) {
+        await schedule(latestJob.id);
+        const latest = (await findJob(latestJob.id)) ?? latestJob;
         return { data: mapJob(latest) };
       }
-      return { data: mapJob(rows[0]) };
+      return { data: mapJob(latestJob) };
     },
 
     async startScan(documentId: string, input: StartAiScanInput = { force: false }) {
-      const docRows = await database
-        .select({
-          document: documents,
-          shipmentReference: shipments.reference,
-        })
-        .from(documents)
-        .innerJoin(shipments, eq(shipments.id, documents.shipmentId))
-        .where(eq(documents.id, documentId))
-        .limit(1);
-      const existing = docRows[0];
+      const existing = isPostgresProvider()
+        ? await findDocumentWithShipmentPostgres(documentId)
+        : (
+            await database
+              .select({
+                document: documents,
+                shipmentReference: shipments.reference,
+              })
+              .from(documents)
+              .innerJoin(shipments, eq(shipments.id, documents.shipmentId))
+              .where(eq(documents.id, documentId))
+              .limit(1)
+          )[0] ?? null;
       if (!existing) {
         throw new HttpError(404, "Document not found");
       }
 
       if (!input.force) {
-        const active = await database
-          .select()
-          .from(extractionJobs)
-          .where(
-            and(
-              eq(extractionJobs.documentId, documentId),
-              inArray(extractionJobs.status, ACTIVE_JOB_STATUSES),
-            ),
-          )
-          .limit(1);
-        if (active[0]) {
+        const active = isPostgresProvider()
+          ? await findActiveJobForDocumentPostgres(
+              documentId,
+              ACTIVE_JOB_STATUSES,
+            )
+          : (
+              await database
+                .select()
+                .from(extractionJobs)
+                .where(
+                  and(
+                    eq(extractionJobs.documentId, documentId),
+                    inArray(extractionJobs.status, ACTIVE_JOB_STATUSES),
+                  ),
+                )
+                .limit(1)
+            )[0] ?? null;
+        if (active) {
           // After API restart, inFlight is empty but DB still shows active —
           // re-schedule so multi-page OCR can finish instead of returning a zombie.
-          await schedule(active[0].id);
-          const latest = (await findJob(active[0].id)) ?? active[0];
+          await schedule(active.id);
+          const latest = (await findJob(active.id)) ?? active;
           return { data: mapJob(latest) };
         }
       }
@@ -801,7 +917,7 @@ export function createExtractionJobsService(options?: {
 
       const now = new Date();
       const id = createId();
-      await database.insert(extractionJobs).values({
+      const jobValues = {
         id,
         documentId: existing.document.id,
         shipmentId: existing.document.shipmentId,
@@ -828,7 +944,12 @@ export function createExtractionJobsService(options?: {
         finishedAt: null,
         createdAt: now,
         updatedAt: now,
-      });
+      };
+      if (isPostgresProvider()) {
+        await insertJobPostgres(jobValues);
+      } else {
+        await database.insert(extractionJobs).values(jobValues);
+      }
 
       await schedule(id);
       const created = await findJob(id);
@@ -837,6 +958,7 @@ export function createExtractionJobsService(options?: {
       }
       return { data: mapJob(created) };
     },
+
 
     /** Exposed for tests. */
     processJob,
