@@ -49,6 +49,6 @@ export function getAiSettingsPublic() {
     ocrProvider: effectiveOcr,
     ocrLanguage: env.ocrLanguage,
     ocrMaxPages: env.ocrMaxPages,
-    browserOcrEnabled: env.ocrProvider !== "server",
+    browserOcrEnabled: effectiveOcr === "browser",
   };
 }

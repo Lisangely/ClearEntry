@@ -72,8 +72,8 @@ function mapBrowserSegments(
     bboxPixels: null,
     confidence: segment.confidence ?? null,
     readingOrder: segment.readingOrder ?? index,
-    extractionMethod: "local_ocr",
-    level: "line" as const,
+    extractionMethod: "local_ocr" as PageTextMethod,
+    level: "line",
   }));
 }
 
@@ -210,11 +210,13 @@ export function structureFromOcrText(
     };
   }
 
-  const segments = ocrPages.flatMap((page) => page.segments ?? []);
+  const segments: OcrTextSegment[] = ocrPages.flatMap(
+    (page) => page.segments ?? [],
+  );
   const parseOptions = {
     documentId: input.documentId ?? null,
     segments,
-    extractionMethod: "local_ocr" as const,
+    extractionMethod: "local_ocr",
   };
   const methodWarning = {
     code: "extraction_method",

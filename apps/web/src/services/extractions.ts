@@ -3,6 +3,7 @@ import type {
   AiExtractionSettingsResponse,
   ApplyTransportFieldsInput,
   ApplyTransportFieldsResponse,
+  CancelBrowserOcrInput,
   DocumentExtraction,
   DocumentExtractionListResponse,
   DocumentExtractionResponse,
@@ -12,6 +13,7 @@ import type {
   ImportExtractionResponse,
   RejectExtractionInput,
   StartAiScanInput,
+  SubmitBrowserOcrInput,
   UpdateExtractionDraftInput,
   UpdatePackingListDraftInput,
   UpdateTransportDraftInput,
@@ -75,6 +77,34 @@ export async function getExtractionJob(
 export async function getAiExtractionSettings(): Promise<AiExtractionSettings> {
   const response = await apiRequest<AiExtractionSettingsResponse>(
     `/api/ai-extraction/settings`,
+  );
+  return response.data;
+}
+
+export async function submitBrowserOcr(
+  documentId: string,
+  input: SubmitBrowserOcrInput,
+): Promise<ExtractionJob> {
+  const response = await apiRequest<ExtractionJobResponse>(
+    `/api/documents/${documentId}/browser-ocr`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+  return response.data;
+}
+
+export async function cancelBrowserOcr(
+  documentId: string,
+  input: CancelBrowserOcrInput = {},
+): Promise<ExtractionJob> {
+  const response = await apiRequest<ExtractionJobResponse>(
+    `/api/documents/${documentId}/browser-ocr/cancel`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
   );
   return response.data;
 }

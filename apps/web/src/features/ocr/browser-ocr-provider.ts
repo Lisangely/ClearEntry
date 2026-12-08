@@ -1,0 +1,143 @@
+import type {
+  BrowserOcrPage,
+  BrowserOcrRunOptions,
+  BrowserOcrRunResult,
+} from "./browser-ocr-types";
+import { openPdfDocument, renderPdfPageToImageBitmap } from "./pdf-page-renderer";
+import {
+  createBrowserTesseractWorker,
+  recognizePageBitmap,
+} from "./tesseract-page-ocr";
+
+function throwIfAborted(signal?: AbortSignal) {
+  if (signal?.aborted) {
+    const error = new Error("Browser OCR cancelled");
+    error.name = "AbortError";
+    throw error;
+  }
+}
+
+async function yieldToUi() {
+  await new Promise<void>((resolve) => {
+    window.setTimeout(resolve, 0);
+  });
+}
+
+async function ocrImageBlob(
+  blob: Blob,
+  pageNumber: number,
+  language: string,
+  signal?: AbortSignal,
+): Promise<BrowserOcrPage> {
+  throwIfAborted(signal);
+  const bitmap = await createImageBitmap(blob);
+  const worker = await createBrowserTesseractWorker(language);
+  try {
+    throwIfAborted(signal);
+    return await recognizePageBitmap(worker, bitmap, pageNumber);
+  } finally {
+    bitmap.close();
+    await worker.terminate().catch(() => undefined);
+  }
+}
+
+/**
+ * Free-safe browser OCR: PDF.js + Tesseract.js, one page at a time.
+ * Does not invent HTS codes or confidence values beyond Tesseract output.
+ */
+export class BrowserOCRProvider {
+  async run(options: BrowserOcrRunOptions): Promise<BrowserOcrRunResult> {
+    const language = options.language?.trim() || "eng";
+    const maxPages = Math.max(1, options.maxPages ?? 20);
+    const signal = options.signal;
+    const mime = (options.mimeType || options.blob.type || "").toLowerCase();
+
+    try {
+      throwIfAborted(signal);
+
+      if (mime.startsWith("image/")) {
+        options.onProgress?.({
+          pageNumber: 1,
+          pageCount: 1,
+          label: "Running Browser OCR (page 1 of 1)",
+        });
+        const page = await ocrImageBlob(options.blob, 1, language, signal);
+        return { pages: [page], cancelled: false };
+      }
+
+      if (mime !== "application/pdf" && !mime.includes("pdf")) {
+        return {
+          pages: [
+            {
+              pageNumber: 1,
+              text: "",
+              status: "skipped",
+            },
+          ],
+          cancelled: false,
+        };
+      }
+
+      const data = await options.blob.arrayBuffer();
+      throwIfAborted(signal);
+      const pdf = await openPdfDocument(data);
+      const pageCount = Math.min(pdf.numPages, maxPages);
+      const pages: BrowserOcrPage[] = [];
+      const worker = await createBrowserTesseractWorker(language);
+
+      try {
+        for (let pageNumber = 1; pageNumber <= pageCount; pageNumber += 1) {
+          throwIfAborted(signal);
+          options.onProgress?.({
+            pageNumber,
+            pageCount,
+            label: `Running Browser OCR (page ${pageNumber} of ${pageCount})`,
+          });
+
+          let bitmap: ImageBitmap | null = null;
+          try {
+            const rendered = await renderPdfPageToImageBitmap(pdf, pageNumber, {
+              maxEdgePx: 1400,
+            });
+            bitmap = rendered.bitmap;
+            throwIfAborted(signal);
+            const page = await recognizePageBitmap(
+              worker,
+              bitmap,
+              pageNumber,
+            );
+            pages.push(page);
+          } catch (error) {
+            if (signal?.aborted || (error as Error)?.name === "AbortError") {
+              throw error;
+            }
+            pages.push({
+              pageNumber,
+              text: "",
+              status: "failed",
+            });
+          } finally {
+            bitmap?.close();
+            bitmap = null;
+          }
+
+          await yieldToUi();
+        }
+      } finally {
+        await worker.terminate().catch(() => undefined);
+        await pdf.destroy().catch(() => undefined);
+      }
+
+      return { pages, cancelled: false };
+    } catch (error) {
+      if (signal?.aborted || (error as Error)?.name === "AbortError") {
+        return { pages: [], cancelled: true };
+      }
+      throw error;
+    }
+  }
+}
+
+export function createBrowserOcrProvider() {
+  return new BrowserOCRProvider();
+}
