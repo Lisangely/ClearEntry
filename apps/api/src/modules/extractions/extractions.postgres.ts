@@ -468,7 +468,7 @@ export async function listSkusForShipmentPostgres(shipmentId: string) {
   return result.rows.map((row) => row.sku);
 }
 
-export async function insertProductPostgres(input: {
+export type ProductInsertRow = {
   id: string;
   shipmentId: string;
   sku: string;
@@ -487,17 +487,23 @@ export async function insertProductPostgres(input: {
   sourceLineKey: string | null;
   createdAt: Date;
   updatedAt: Date;
-}) {
+};
+
+const PRODUCT_INSERT_COLUMNS = 18;
+/** Keep Free approve/import under proxy/health timeouts (~5s). */
+export const PRODUCT_INSERT_BATCH_SIZE = 25;
+
+export async function insertProductPostgres(input: ProductInsertRow) {
+  await insertProductsBatchPostgres([input]);
+}
+
+export async function insertProductsBatchPostgres(inputs: ProductInsertRow[]) {
+  if (inputs.length === 0) return;
   const pool = getAppPostgresPool();
-  await pool.query(
-    `INSERT INTO products (
-      id, shipment_id, sku, product_name, description, hts_code, country_of_origin,
-      quantity, unit_of_measure, unit_price, gross_weight, net_weight, notes,
-      source_document_id, source_extraction_id, source_line_key, created_at, updated_at
-    ) VALUES (
-      $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18
-    )`,
-    [
+  const values: unknown[] = [];
+  const placeholders = inputs.map((input, index) => {
+    const offset = index * PRODUCT_INSERT_COLUMNS;
+    values.push(
       input.id,
       input.shipmentId,
       input.sku,
@@ -516,7 +522,21 @@ export async function insertProductPostgres(input: {
       input.sourceLineKey,
       input.createdAt.getTime(),
       input.updatedAt.getTime(),
-    ],
+    );
+    const slots = Array.from(
+      { length: PRODUCT_INSERT_COLUMNS },
+      (_, col) => `$${offset + col + 1}`,
+    );
+    return `(${slots.join(",")})`;
+  });
+
+  await pool.query(
+    `INSERT INTO products (
+      id, shipment_id, sku, product_name, description, hts_code, country_of_origin,
+      quantity, unit_of_measure, unit_price, gross_weight, net_weight, notes,
+      source_document_id, source_extraction_id, source_line_key, created_at, updated_at
+    ) VALUES ${placeholders.join(",")}`,
+    values,
   );
 }
 
@@ -525,14 +545,34 @@ export async function insertClassificationAttributesPostgres(
   attributesJson: string,
   updatedAt: Date,
 ) {
+  await insertClassificationAttributesBatchPostgres([
+    { productId, attributesJson, updatedAt },
+  ]);
+}
+
+export async function insertClassificationAttributesBatchPostgres(
+  rows: Array<{
+    productId: string;
+    attributesJson: string;
+    updatedAt: Date;
+  }>,
+) {
+  if (rows.length === 0) return;
   const pool = getAppPostgresPool();
+  const values: unknown[] = [];
+  const placeholders = rows.map((row, index) => {
+    const offset = index * 3;
+    values.push(row.productId, row.attributesJson, row.updatedAt.getTime());
+    return `($${offset + 1}, $${offset + 2}, $${offset + 3})`;
+  });
+
   await pool.query(
     `INSERT INTO product_classification_attributes (product_id, attributes_json, updated_at)
-     VALUES ($1, $2, $3)
+     VALUES ${placeholders.join(",")}
      ON CONFLICT (product_id) DO UPDATE
      SET attributes_json = EXCLUDED.attributes_json,
          updated_at = EXCLUDED.updated_at`,
-    [productId, attributesJson, updatedAt.getTime()],
+    values,
   );
 }
 
