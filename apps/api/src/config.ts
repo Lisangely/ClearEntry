@@ -156,6 +156,11 @@ const envSchema = z.object({
     if (typeof value !== "string" || value.trim() === "") return undefined;
     return value.trim().toLowerCase();
   }, z.enum(["true", "false", "1", "0"]).default("true")),
+  /** OCR execution: browser (client Tesseract), server (API), or auto. */
+  OCR_PROVIDER: z.preprocess((value) => {
+    if (typeof value !== "string" || value.trim() === "") return undefined;
+    return value.trim().toLowerCase();
+  }, z.enum(["browser", "server", "auto"]).default("auto")),
   /** Optional Brave Search API key for product web research. Kept server-side only. */
   BRAVE_SEARCH_API_KEY: z.preprocess(emptyToUndefined, z.string().optional()),
   PRODUCT_WEB_RESEARCH_ENABLED: z.preprocess((value) => {
@@ -224,6 +229,7 @@ const parsed = envSchema.parse({
   OCR_UPSCALE_MIN_WIDTH: process.env.OCR_UPSCALE_MIN_WIDTH,
   EXTRACTION_DIAGNOSTICS: process.env.EXTRACTION_DIAGNOSTICS,
   OCR_VARIANT_FALLBACK: process.env.OCR_VARIANT_FALLBACK,
+  OCR_PROVIDER: process.env.OCR_PROVIDER,
   BRAVE_SEARCH_API_KEY: process.env.BRAVE_SEARCH_API_KEY,
   PRODUCT_WEB_RESEARCH_ENABLED: process.env.PRODUCT_WEB_RESEARCH_ENABLED,
   PRODUCT_WEB_RESEARCH_TIMEOUT_MS: process.env.PRODUCT_WEB_RESEARCH_TIMEOUT_MS,
@@ -297,6 +303,7 @@ export const env = {
   ocrVariantFallback:
     parsed.OCR_VARIANT_FALLBACK === "true" ||
     parsed.OCR_VARIANT_FALLBACK === "1",
+  ocrProvider: parsed.OCR_PROVIDER,
   braveSearchApiKey: parsed.BRAVE_SEARCH_API_KEY ?? null,
   productWebResearchEnabled:
     parsed.PRODUCT_WEB_RESEARCH_ENABLED === "true" ||

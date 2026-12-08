@@ -16,6 +16,12 @@ export default defineConfig(({ mode }) => {
         "@": path.resolve(rootDir, "src"),
       },
     },
+    optimizeDeps: {
+      include: ["pdfjs-dist", "tesseract.js"],
+    },
+    worker: {
+      format: "es",
+    },
     server: {
       port: 5173,
       strictPort: true,

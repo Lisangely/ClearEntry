@@ -15,6 +15,13 @@
       "when": 1765120000000,
       "tag": "0002_bug_reports",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1765130000000,
+      "tag": "0003_browser_ocr_provider",
+      "breakpoints": true
     }
   ]
 }

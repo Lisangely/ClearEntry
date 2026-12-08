@@ -4,7 +4,9 @@ import {
   type DocumentType,
   type ExtractionJob,
   type ExtractionJobStatus,
+  type CancelBrowserOcrInput,
   type StartAiScanInput,
+  type SubmitBrowserOcrInput,
 } from "@clearentry/shared";
 import { env } from "../../config";
 import {
@@ -58,7 +60,14 @@ import {
   updateDocumentNotesPostgres,
   updateJobPostgres,
 } from "./extraction-jobs.postgres";
-import { resolveOcrRuntimePolicy } from "./ocr/ocr-runtime-policy";
+import {
+  resolveEffectiveOcrProvider,
+  resolveOcrRuntimePolicy,
+} from "./ocr/ocr-runtime-policy";
+import {
+  combineBrowserOcrText,
+  structureFromOcrText,
+} from "./providers/structure-from-ocr-text";
 
 async function getPdfPageTexts(
   buffer: Buffer,
@@ -108,6 +117,15 @@ const ORPHAN_INTERRUPT_MESSAGE =
 
 /** How long a mid-flight job may sit without an in-memory worker before we fail it. */
 const ORPHAN_STALE_MS = 90_000;
+
+function isBrowserOcrWaitingJob(
+  job: Pick<typeof extractionJobs.$inferSelect, "provider" | "status">,
+) {
+  return (
+    job.provider === "browser_ocr" &&
+    (job.status as ExtractionJobStatus) === "extracting_text"
+  );
+}
 
 function parseJsonArray(value: string | null | undefined): string[] {
   if (!value) return [];
@@ -688,6 +706,9 @@ export function createExtractionJobsService(options?: {
       let resumed = 0;
       for (const job of active) {
         const status = job.status as ExtractionJobStatus;
+        if (isBrowserOcrWaitingJob(job)) {
+          continue;
+        }
         if (status === "pending") {
           await schedule(job.id);
           resumed += 1;
@@ -712,6 +733,9 @@ export function createExtractionJobsService(options?: {
 
   async function ensureJobWorker(job: typeof extractionJobs.$inferSelect) {
     const status = job.status as ExtractionJobStatus;
+    if (isBrowserOcrWaitingJob(job)) {
+      return job;
+    }
     if (!ACTIVE_JOB_STATUSES.includes(status)) {
       return job;
     }
@@ -1003,20 +1027,30 @@ export function createExtractionJobsService(options?: {
 
       const now = new Date();
       const id = createId();
+      const useBrowserOcr = resolveEffectiveOcrProvider() === "browser";
       const jobValues = {
         id,
         documentId: existing.document.id,
         shipmentId: existing.document.shipmentId,
-        status: "pending",
-        provider: null,
+        status: useBrowserOcr ? "extracting_text" : "pending",
+        provider: useBrowserOcr ? "browser_ocr" : null,
         model: null,
         documentType,
         detectionMethod: detection.method,
-        detectionWarningsJson: JSON.stringify([
-          ...detection.warnings,
-          "Queued for background OCR (preprocess deferred from request path).",
-        ]),
-        progressLabel: progressForStatus("pending"),
+        detectionWarningsJson: JSON.stringify(
+          useBrowserOcr
+            ? [
+                ...detection.warnings,
+                "Waiting for browser-side OCR (no server Tesseract).",
+              ]
+            : [
+                ...detection.warnings,
+                "Queued for background OCR (preprocess deferred from request path).",
+              ],
+        ),
+        progressLabel: useBrowserOcr
+          ? "Waiting for browser OCR"
+          : progressForStatus("pending"),
         attemptCount: 0,
         maxAttempts: env.aiMaxAttempts,
         errorMessage: null,
@@ -1024,7 +1058,7 @@ export function createExtractionJobsService(options?: {
         preprocessingJson: null,
         usageJson: null,
         force: Boolean(input.force),
-        startedAt: null,
+        startedAt: useBrowserOcr ? now : null,
         finishedAt: null,
         createdAt: now,
         updatedAt: now,
@@ -1035,7 +1069,9 @@ export function createExtractionJobsService(options?: {
         await database.insert(extractionJobs).values(jobValues);
       }
 
-      await schedule(id);
+      if (!useBrowserOcr) {
+        await schedule(id);
+      }
       const created = await findJob(id);
       if (!created) {
         throw new HttpError(500, "Extraction job was not created");
@@ -1043,6 +1079,214 @@ export function createExtractionJobsService(options?: {
       return { data: mapJob(created) };
     },
 
+
+    async submitBrowserOcrResult(
+      documentId: string,
+      input: SubmitBrowserOcrInput,
+    ) {
+      const document = isPostgresProvider()
+        ? await findDocumentByIdPostgres(documentId)
+        : (
+            await database
+              .select()
+              .from(documents)
+              .where(eq(documents.id, documentId))
+              .limit(1)
+          )[0] ?? null;
+      if (!document) {
+        throw new HttpError(404, "Document not found");
+      }
+
+      if (!input.cancelled && input.pages.length === 0) {
+        throw new HttpError(400, "Browser OCR pages are required unless cancelling");
+      }
+
+      if (input.pages.length > env.ocrMaxPages) {
+        throw new HttpError(
+          400,
+          `Browser OCR exceeds server limit of ${env.ocrMaxPages} pages`,
+        );
+      }
+
+      const started = Date.now();
+      let job =
+        input.jobId != null
+          ? await findJob(input.jobId)
+          : input.force
+            ? null
+            : isPostgresProvider()
+              ? await findActiveJobForDocumentPostgres(
+                  documentId,
+                  ACTIVE_JOB_STATUSES,
+                )
+              : (
+                  await database
+                    .select()
+                    .from(extractionJobs)
+                    .where(
+                      and(
+                        eq(extractionJobs.documentId, documentId),
+                        inArray(extractionJobs.status, ACTIVE_JOB_STATUSES),
+                        eq(extractionJobs.provider, "browser_ocr"),
+                      ),
+                    )
+                    .orderBy(desc(extractionJobs.createdAt))
+                    .limit(1)
+                )[0] ?? null;
+
+      if (job && job.documentId !== documentId) {
+        throw new HttpError(400, "Job does not belong to this document");
+      }
+
+      if (!job) {
+        const now = new Date();
+        const id = createId();
+        const jobValues = {
+          id,
+          documentId: document.id,
+          shipmentId: document.shipmentId,
+          status: "extracting_text",
+          provider: "browser_ocr",
+          model: null,
+          documentType: document.documentType,
+          detectionMethod: "user_selected",
+          detectionWarningsJson: "[]",
+          progressLabel: "Waiting for browser OCR",
+          attemptCount: 0,
+          maxAttempts: env.aiMaxAttempts,
+          errorMessage: null,
+          extractionId: null,
+          preprocessingJson: null,
+          usageJson: null,
+          force: Boolean(input.force),
+          startedAt: now,
+          finishedAt: null,
+          createdAt: now,
+          updatedAt: now,
+        };
+        if (isPostgresProvider()) {
+          await insertJobPostgres(jobValues);
+        } else {
+          await database.insert(extractionJobs).values(jobValues);
+        }
+        job = (await findJob(id))!;
+      }
+
+      if (input.cancelled) {
+        await updateJob(job.id, {
+          status: "cancelled",
+          progressLabel: progressForStatus("cancelled"),
+          finishedAt: new Date(),
+          errorMessage: null,
+        });
+        const cancelled = await findJob(job.id);
+        return { data: mapJob(cancelled!) };
+      }
+
+      if (input.progressLabel) {
+        await updateJob(job.id, {
+          progressLabel: input.progressLabel,
+        });
+      }
+
+      const combinedText = combineBrowserOcrText(input.pages);
+      const result = structureFromOcrText({
+        combinedText,
+        documentType: job.documentType,
+        originalFilename: document.originalFilename,
+        documentId: document.id,
+        ocrPages: input.pages,
+        format: document.mimeType === "application/pdf" ? "pdf" : undefined,
+      });
+
+      const extractionId = await persistExtractionFromResult({
+        documentId: document.id,
+        shipmentId: document.shipmentId,
+        documentType: job.documentType,
+        originalFilename: document.originalFilename,
+        mimeType: document.mimeType,
+        jobId: job.id,
+        detectionMethod: job.detectionMethod,
+        detectionWarnings: parseJsonArray(job.detectionWarningsJson),
+        result,
+        durationMs: Date.now() - started,
+      });
+
+      const partial =
+        result.warnings.length > 0 || result.missingFields.length > 0;
+      const failed = result.status === "failed" || result.status === "unsupported";
+
+      await updateJob(job.id, {
+        status: failed ? "failed" : partial ? "partial" : "completed",
+        progressLabel: progressForStatus(
+          failed ? "failed" : partial ? "partial" : "completed",
+        ),
+        provider: "browser_ocr",
+        extractionId,
+        finishedAt: new Date(),
+        errorMessage: failed
+          ? result.errors.map((issue) => issue.message).join(" ") ||
+            "Browser OCR structuring failed"
+          : null,
+      });
+
+      const updated = await findJob(job.id);
+      return { data: mapJob(updated!) };
+    },
+
+    async cancelBrowserOcrJob(documentId: string, input: CancelBrowserOcrInput = {}) {
+      const document = isPostgresProvider()
+        ? await findDocumentByIdPostgres(documentId)
+        : (
+            await database
+              .select()
+              .from(documents)
+              .where(eq(documents.id, documentId))
+              .limit(1)
+          )[0] ?? null;
+      if (!document) {
+        throw new HttpError(404, "Document not found");
+      }
+
+      let job = input.jobId ? await findJob(input.jobId) : null;
+      if (!job) {
+        job = isPostgresProvider()
+          ? await findActiveJobForDocumentPostgres(
+              documentId,
+              ACTIVE_JOB_STATUSES,
+            )
+          : (
+              await database
+                .select()
+                .from(extractionJobs)
+                .where(
+                  and(
+                    eq(extractionJobs.documentId, documentId),
+                    inArray(extractionJobs.status, ACTIVE_JOB_STATUSES),
+                    eq(extractionJobs.provider, "browser_ocr"),
+                  ),
+                )
+                .orderBy(desc(extractionJobs.createdAt))
+                .limit(1)
+            )[0] ?? null;
+      }
+
+      if (!job) {
+        throw new HttpError(404, "No active browser OCR job found for document");
+      }
+      if (job.documentId !== documentId) {
+        throw new HttpError(400, "Job does not belong to this document");
+      }
+
+      await updateJob(job.id, {
+        status: "cancelled",
+        progressLabel: progressForStatus("cancelled"),
+        finishedAt: new Date(),
+        errorMessage: null,
+      });
+      const updated = await findJob(job.id);
+      return { data: mapJob(updated!) };
+    },
 
     /** Exposed for tests. */
     processJob,

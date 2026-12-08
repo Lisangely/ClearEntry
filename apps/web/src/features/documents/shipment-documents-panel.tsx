@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
 import { Download, Eye, FileText, ScanLine, ScanSearch, Trash2 } from "lucide-react";
 import {
@@ -23,20 +23,25 @@ import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
 import { DocumentPreviewDialog } from "@/features/documents/document-preview-dialog";
 import { DocumentUploadZone } from "@/features/documents/document-upload-zone";
+import { createBrowserOcrProvider } from "@/features/ocr/browser-ocr-provider";
 import { DetailSection } from "@/features/shipments/shipment-detail-sections";
 import { ApiError } from "@/services/api";
 import {
   deleteDocument,
   downloadDocumentFile,
+  fetchDocumentBlob,
   listShipmentDocuments,
   uploadShipmentDocument,
 } from "@/services/documents";
 import {
+  cancelBrowserOcr,
   extractDocument,
+  getAiExtractionSettings,
   getAiScanJob,
   getDocumentReview,
   getExtractionJob,
   startAiScan,
+  submitBrowserOcr,
 } from "@/services/extractions";
 
 interface ShipmentDocumentsPanelProps {
@@ -73,6 +78,27 @@ export function ShipmentDocumentsPanel({
   const [deleteTarget, setDeleteTarget] = useState<ShipmentDocument | null>(
     null,
   );
+  const [browserOcrEnabled, setBrowserOcrEnabled] = useState(false);
+  const [ocrLanguage, setOcrLanguage] = useState("eng");
+  const [ocrMaxPages, setOcrMaxPages] = useState(20);
+  const browserAbortRef = useRef<Record<string, AbortController>>({});
+
+  useEffect(() => {
+    let cancelled = false;
+    void getAiExtractionSettings()
+      .then((settings) => {
+        if (cancelled) return;
+        setBrowserOcrEnabled(Boolean(settings.browserOcrEnabled));
+        setOcrLanguage(settings.ocrLanguage || "eng");
+        setOcrMaxPages(settings.ocrMaxPages || 20);
+      })
+      .catch(() => {
+        // Keep server OCR path if settings cannot be loaded.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const loadDocuments = useCallback(async () => {
     setLoadState("loading");
@@ -232,6 +258,109 @@ export function ShipmentDocumentsPanel({
     return getExtractionJob(jobId);
   }
 
+  async function runBrowserScan(
+    document: ShipmentDocument,
+    job: ExtractionJob,
+    force: boolean,
+  ) {
+    browserAbortRef.current[document.id]?.abort();
+    const controller = new AbortController();
+    browserAbortRef.current[document.id] = controller;
+
+    pushToast({
+      tone: "info",
+      title: "Scan started",
+      description:
+        "Browser OCR is running on this device. Status updates here; open Review when ready.",
+    });
+
+    try {
+      const blob = await fetchDocumentBlob(document, true);
+      const provider = createBrowserOcrProvider();
+      const result = await provider.run({
+        blob,
+        mimeType: document.mimeType || blob.type || "application/pdf",
+        language: ocrLanguage,
+        maxPages: ocrMaxPages,
+        signal: controller.signal,
+        onProgress: (progress) => {
+          setScanJobs((current) => ({
+            ...current,
+            [document.id]: {
+              ...(current[document.id] ?? job),
+              status: "extracting_text",
+              progressLabel: progress.label,
+              provider: "browser_ocr",
+            },
+          }));
+        },
+      });
+
+      if (result.cancelled) {
+        const cancelled = await cancelBrowserOcr(document.id, {
+          jobId: job.id,
+        });
+        setScanJobs((current) => ({ ...current, [document.id]: cancelled }));
+        pushToast({
+          tone: "info",
+          title: "Scan cancelled",
+          description: cancelled.progressLabel || "Browser OCR was cancelled.",
+        });
+        return;
+      }
+
+      const finished = await submitBrowserOcr(document.id, {
+        jobId: job.id,
+        force,
+        pages: result.pages,
+        progressLabel: `Browser OCR finished (${result.pages.length} page${result.pages.length === 1 ? "" : "s"})`,
+      });
+      setScanJobs((current) => ({ ...current, [document.id]: finished }));
+
+      if (finished.status === "completed" || finished.status === "partial") {
+        try {
+          const review = await getDocumentReview(document.id);
+          setLatestByDocument((current) => ({
+            ...current,
+            [document.id]: review,
+          }));
+        } catch {
+          // Review may still be loading; user can refresh.
+        }
+        pushToast({
+          tone: "success",
+          title: "Scan ready for review",
+          description: finished.progressLabel,
+        });
+      } else {
+        pushToast({
+          tone: "error",
+          title: "Scan failed",
+          description:
+            finished.errorMessage ??
+            "Browser OCR did not produce a usable extraction. Try Scan Document again.",
+        });
+      }
+    } catch (err) {
+      if (controller.signal.aborted) {
+        return;
+      }
+      pushToast({
+        tone: "error",
+        title: "Scan failed",
+        description:
+          err instanceof ApiError
+            ? err.message
+            : err instanceof Error
+              ? err.message
+              : "Browser OCR failed",
+      });
+    } finally {
+      delete browserAbortRef.current[document.id];
+      setScanningId((current) => (current === document.id ? null : current));
+    }
+  }
+
   async function handleScanAi(document: ShipmentDocument) {
     setScanningId(document.id);
     try {
@@ -270,6 +399,16 @@ export function ShipmentDocumentsPanel({
           });
         }
         setScanningId(null);
+        return;
+      }
+
+      const useBrowserOcr =
+        browserOcrEnabled ||
+        job.provider === "browser_ocr" ||
+        job.progressLabel === "Waiting for browser OCR";
+
+      if (useBrowserOcr) {
+        void runBrowserScan(document, job, forceRetry);
         return;
       }
 
@@ -517,6 +656,29 @@ export function ShipmentDocumentsPanel({
                   <ScanLine className="size-4" />
                   {scanningId === row.id ? "Scanning..." : "Scan Document"}
                 </Button>
+                {scanningId === row.id &&
+                (browserOcrEnabled ||
+                  scanJobs[row.id]?.provider === "browser_ocr") ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    aria-label={`Cancel scan for ${row.originalFilename}`}
+                    onClick={() => {
+                      browserAbortRef.current[row.id]?.abort();
+                      void cancelBrowserOcr(row.id, {
+                        jobId: scanJobs[row.id]?.id,
+                      }).then((cancelled) => {
+                        setScanJobs((current) => ({
+                          ...current,
+                          [row.id]: cancelled,
+                        }));
+                      });
+                    }}
+                  >
+                    Cancel
+                  </Button>
+                ) : null}
                 <Link
                   to={reviewPath(row)}
                   className="inline-flex h-7 items-center rounded-lg px-2.5 text-[0.8rem] font-medium text-foreground hover:bg-muted"
@@ -566,7 +728,14 @@ export function ShipmentDocumentsPanel({
         ),
       },
     ],
-    [extractingId, scanningId, latestByDocument, scanJobs, shipment.id],
+    [
+      extractingId,
+      scanningId,
+      latestByDocument,
+      scanJobs,
+      shipment.id,
+      browserOcrEnabled,
+    ],
   );
 
   return (

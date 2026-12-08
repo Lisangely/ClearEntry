@@ -98,7 +98,7 @@ export const documentExtractions = sqliteTable(
     ),
     check(
       "document_extractions_provider_check",
-      sql`${table.provider} in ('local_deterministic', 'local_ocr', 'openai_compatible', 'mock_ai')`,
+      sql`${table.provider} in ('local_deterministic', 'local_ocr', 'browser_ocr', 'openai_compatible', 'mock_ai')`,
     ),
     check(
       "document_extractions_format_check",

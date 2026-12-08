@@ -381,7 +381,9 @@ export function SettingsPage() {
           />
         </div>
         <p className="text-xs text-muted-foreground">
-          Local OCR (Tesseract) is enabled by default via OCR_ENABLED and does not
+          On Free hosts, Scan uses browser OCR (PDF.js + Tesseract.js) by default
+          via OCR_PROVIDER=auto. Server Local OCR (Tesseract) remains available when
+          OCR_PROVIDER=server / OCR_ENABLED and does not
           require paid APIs. Vision AI remains off unless AI_EXTRACTION_ENABLED and
           AI_API_KEY are set in apps/api/.env.
         </p>

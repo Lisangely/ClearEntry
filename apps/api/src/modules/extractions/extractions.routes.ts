@@ -1,8 +1,10 @@
 import {
   applyTransportFieldsSchema,
+  cancelBrowserOcrSchema,
   importExtractionSchema,
   rejectExtractionSchema,
   startAiScanSchema,
+  submitBrowserOcrSchema,
   updateExtractionDraftSchema,
   updatePackingListDraftSchema,
   updateTransportDraftSchema,
@@ -113,6 +115,31 @@ export function createExtractionRoutes(
       context.req.param("documentId"),
     );
     return context.json(result);
+  });
+
+  routes.post("/documents/:documentId/browser-ocr", async (context) => {
+    const body = parseOrThrow(
+      submitBrowserOcrSchema.safeParse(await context.req.json()),
+    );
+    const result = await jobsService.submitBrowserOcrResult(
+      context.req.param("documentId"),
+      body,
+    );
+    return context.json(result, 200);
+  });
+
+  routes.post("/documents/:documentId/browser-ocr/cancel", async (context) => {
+    let payload: unknown = {};
+    const contentType = context.req.header("content-type") ?? "";
+    if (contentType.includes("application/json")) {
+      payload = await context.req.json().catch(() => ({}));
+    }
+    const body = parseOrThrow(cancelBrowserOcrSchema.safeParse(payload ?? {}));
+    const result = await jobsService.cancelBrowserOcrJob(
+      context.req.param("documentId"),
+      body,
+    );
+    return context.json(result, 200);
   });
 
   routes.get("/extraction-jobs/:jobId", async (context) => {
