@@ -57,6 +57,11 @@ still uses FTS5 on SQLite; wire PG SQL when cutting services over to Postgres.
 When `DATABASE_PROVIDER=postgres`, these routes use `getAppPostgresPool()`:
 
 - companies, shipments, documents, audit, dashboard, bug-reports, memberships, health
+- products, extraction-jobs (Scan), document_extractions, document_ocr_pages (via jobs), transport-apply
+
+Still SQLite on beta until a later cutover: HTS reference/search, duties, comparisons,
+compliance reports, product compliance, trade remedies, manual-mapping OCR reads,
+and related classification caches.
 
 Local/tests keep the SQLite Drizzle client (`DATABASE_PROVIDER=sqlite`).
 

@@ -14,6 +14,11 @@ import {
 import type { Database } from "../../database/client";
 import { db as defaultDb } from "../../database/client";
 import { createId } from "../../database/ids";
+import {
+  getAppPostgresPool,
+  isPostgresProvider,
+  requireEpochMs,
+} from "../../database/postgres/pool";
 import { documentExtractions } from "../../database/schema/document-extractions";
 import { documentOcrPages } from "../../database/schema/document-ocr-pages";
 import { documents } from "../../database/schema/documents";
@@ -23,6 +28,7 @@ import { env } from "../../config";
 import { createDocumentsService } from "../documents/documents.service";
 import { createTesseractOcr } from "./ocr/tesseract-ocr";
 import { mapExtraction } from "./extractions.mapper";
+import { findDocumentByIdPostgres } from "./extraction-jobs.postgres";
 
 function parseJsonArray<T>(raw: string | null | undefined, fallback: T[]): T[] {
   if (!raw) return fallback;
@@ -173,6 +179,73 @@ export function createManualMappingService(database: Database = defaultDb) {
 
   return {
     async listOcrSegments(documentId: string, extractionId?: string) {
+      if (isPostgresProvider()) {
+        const document = await findDocumentByIdPostgres(documentId);
+        if (!document) throw new HttpError(404, "Document not found");
+        const pool = getAppPostgresPool();
+        const result = await pool.query<{
+          id: string;
+          document_id: string;
+          extraction_id: string | null;
+          page_number: number | string;
+          segments_json: string;
+          page_width: number | string | null;
+          page_height: number | string | null;
+          processed_at: number | string;
+        }>(
+          `SELECT id, document_id, extraction_id, page_number, segments_json,
+                  page_width, page_height, processed_at
+           FROM document_ocr_pages
+           WHERE document_id = $1`,
+          [documentId],
+        );
+        const pages = result.rows.map((row) => ({
+          id: row.id,
+          documentId: row.document_id,
+          extractionId: row.extraction_id,
+          pageNumber: Number(row.page_number),
+          segmentsJson: row.segments_json,
+          pageWidth: row.page_width == null ? null : Number(row.page_width),
+          pageHeight: row.page_height == null ? null : Number(row.page_height),
+          processedAt: new Date(requireEpochMs(row.processed_at)),
+        }));
+        const filtered =
+          extractionId != null
+            ? pages.filter(
+                (page) =>
+                  page.extractionId == null ||
+                  page.extractionId === extractionId,
+              )
+            : pages;
+        const segments = filtered.flatMap((page) => {
+          const parsed = parseJsonArray<{
+            text?: string;
+            bbox?: {
+              x: number;
+              y: number;
+              width: number;
+              height: number;
+            } | null;
+            confidence?: number | null;
+            readingOrder?: number;
+          }>(page.segmentsJson, []);
+          return parsed
+            .filter((segment) => Boolean(segment.text?.trim()))
+            .map((segment, index) => ({
+              id: `${page.id}:${segment.readingOrder ?? index}`,
+              text: String(segment.text ?? "").trim(),
+              pageNumber: page.pageNumber,
+              boundingBox: segment.bbox ?? null,
+              confidence:
+                typeof segment.confidence === "number"
+                  ? segment.confidence
+                  : null,
+              readingOrder: segment.readingOrder ?? index,
+            }));
+        });
+        return { data: segments };
+      }
+
       const documentRows = await database
         .select()
         .from(documents)
@@ -457,7 +530,7 @@ export function createManualMappingService(database: Database = defaultDb) {
             : null;
       } else if (
         row.extraction.extractionKind === "commercial_invoice" ||
-        row.isProductLineExtractionKind(extraction.extractionKind)
+        isProductLineExtractionKind(row.extraction.extractionKind)
       ) {
         updates[target.fieldPath] = target.originalValue ?? null;
       } else {

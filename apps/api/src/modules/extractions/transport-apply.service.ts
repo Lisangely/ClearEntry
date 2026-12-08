@@ -11,6 +11,7 @@ import {
   db as defaultDb,
   sqlite as defaultSqlite,
 } from "../../database/client";
+import { isPostgresProvider } from "../../database/postgres/pool";
 import {
   documentExtractions,
   documents,
@@ -19,6 +20,18 @@ import {
 import { HttpError } from "../../lib/http-error";
 import { runSqliteTransactionAsync } from "../../lib/sqlite-transaction";
 import { recordAuditEvent } from "../audit/audit.service";
+import {
+  getShipmentByIdPostgres,
+  updateShipmentPostgres,
+} from "../shipments/shipments.postgres";
+import {
+  findDocumentByIdPostgres,
+  findDocumentWithShipmentPostgres,
+} from "./extraction-jobs.postgres";
+import {
+  findExtractionRowPostgres,
+  findLatestExtractionForDocumentPostgres,
+} from "./extractions.postgres";
 
 const FIELD_LABELS: Record<ShipmentTransportApplyField, string> = {
   billOfLadingNumber: "Bill of Lading / AWB Number",
@@ -118,6 +131,63 @@ export function createTransportApplyService(options?: {
 
   return {
     async getComparison(documentId: string) {
+      if (isPostgresProvider()) {
+        const existing = await findDocumentWithShipmentPostgres(documentId);
+        if (!existing) {
+          throw new HttpError(404, "Document not found");
+        }
+        const latest = await findLatestExtractionForDocumentPostgres(documentId);
+        if (!latest) {
+          throw new HttpError(404, "Extraction not found");
+        }
+        const latestExtraction = latest.extraction;
+        if (
+          latestExtraction.extractionKind !== "bill_of_lading" &&
+          latestExtraction.extractionKind !== "air_waybill" &&
+          latestExtraction.extractionKind !== "transport_document"
+        ) {
+          throw new HttpError(
+            409,
+            "Shipment field comparison is only available for transport documents",
+          );
+        }
+        const transport = latestExtraction.transportJson
+          ? (JSON.parse(
+              latestExtraction.transportJson,
+            ) as ExtractedTransportDocument)
+          : null;
+        if (!transport) {
+          throw new HttpError(
+            409,
+            "No transportation data is available to compare",
+          );
+        }
+        const shipment = await getShipmentByIdPostgres(
+          existing.document.shipmentId,
+        );
+        return {
+          data: {
+            documentId: existing.document.id,
+            shipmentId: shipment.id,
+            extractionId: latestExtraction.id,
+            documentType: existing.document.documentType,
+            shipmentUpdatedAt: shipment.updatedAt,
+            transport,
+            comparisons: buildTransportFieldComparisons({
+              shipment: {
+                billOfLadingNumber: shipment.billOfLadingNumber,
+                supplier: shipment.supplier,
+                consignee: shipment.consignee,
+                containerNumber: shipment.containerNumber,
+                transportationMode: shipment.transportationMode,
+              },
+              transport,
+              documentType: existing.document.documentType,
+            }),
+          },
+        };
+      }
+
       const documentRows = await database
         .select({
           document: documents,
@@ -184,6 +254,124 @@ export function createTransportApplyService(options?: {
     },
 
     async applyFields(documentId: string, input: ApplyTransportFieldsInput) {
+      if (isPostgresProvider()) {
+        const document = await findDocumentByIdPostgres(documentId);
+        if (!document) {
+          throw new HttpError(404, "Document not found");
+        }
+        const extractionRow = await findExtractionRowPostgres(
+          input.extractionId,
+        );
+        if (
+          !extractionRow ||
+          extractionRow.extraction.documentId !== documentId
+        ) {
+          throw new HttpError(404, "Extraction not found for this document");
+        }
+        const extraction = extractionRow.extraction;
+        if (extraction.shipmentId !== document.shipmentId) {
+          throw new HttpError(
+            409,
+            "Document and extraction do not belong to the same shipment",
+          );
+        }
+        const shipment = await getShipmentByIdPostgres(document.shipmentId);
+        if (shipment.updatedAt !== input.expectedShipmentUpdatedAt) {
+          throw new HttpError(
+            409,
+            "Shipment was modified since this review was opened. Reload the comparison and try again.",
+          );
+        }
+        if (!extraction.transportJson) {
+          throw new HttpError(
+            409,
+            "No transportation extraction data to apply",
+          );
+        }
+
+        const previousValues: Record<string, string | null> = {};
+        const newValues: Record<string, string | null> = {};
+        const patch: Record<string, string | null> = {};
+
+        for (const item of input.fields) {
+          const proposed = normalize(item.value);
+          previousValues[item.field] = (() => {
+            switch (item.field) {
+              case "billOfLadingNumber":
+                return shipment.billOfLadingNumber;
+              case "supplier":
+                return shipment.supplier;
+              case "consignee":
+                return shipment.consignee;
+              case "containerNumber":
+                return shipment.containerNumber;
+              case "transportationMode":
+                return shipment.transportationMode;
+              default:
+                return null;
+            }
+          })();
+          newValues[item.field] = proposed;
+          switch (item.field) {
+            case "billOfLadingNumber":
+              patch.billOfLadingNumber = proposed;
+              break;
+            case "supplier":
+              patch.supplier = proposed;
+              break;
+            case "consignee":
+              patch.consignee = proposed;
+              break;
+            case "containerNumber":
+              patch.containerNumber = proposed;
+              break;
+            case "transportationMode":
+              if (
+                proposed !== "ocean" &&
+                proposed !== "air" &&
+                proposed !== "truck" &&
+                proposed !== "rail" &&
+                proposed !== "other"
+              ) {
+                throw new HttpError(
+                  400,
+                  `Invalid transportation mode: ${proposed}`,
+                );
+              }
+              patch.transportationMode = proposed;
+              break;
+          }
+        }
+
+        // updateShipmentPostgres records its own audit trail for the shipment patch.
+        const updated = await updateShipmentPostgres(shipment.id, patch as never);
+        await recordAuditEvent({
+          entityType: "shipment",
+          entityId: shipment.id,
+          shipmentId: shipment.id,
+          action: "confirmed",
+          summary: `Applied ${input.fields.length} transportation field(s) from document extraction`,
+          actorId: null,
+          previousValues,
+          newValues,
+          metadata: {
+            sourceDocumentId: document.id,
+            extractionId: extraction.id,
+            modifiedFields: input.fields.map((field) => field.field),
+          },
+        });
+
+        return {
+          data: {
+            shipmentId: shipment.id,
+            appliedFields: input.fields.map((field) => field.field),
+            previousValues,
+            newValues,
+            updatedAt: updated.updatedAt,
+          },
+        };
+      }
+
       const documentRows = await database
         .select()
         .from(documents)

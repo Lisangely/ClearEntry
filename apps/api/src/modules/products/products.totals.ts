@@ -1,13 +1,19 @@
 import { eq } from "drizzle-orm";
 import { lineTotalMinor, type ProductTotals } from "@clearentry/shared";
 import type { Database } from "../../database/client";
+import { isPostgresProvider } from "../../database/postgres/pool";
 import { products, shipments } from "../../database/schema";
+import { getShipmentProductTotalsPostgres } from "./products.postgres";
 
 export async function getShipmentProductTotals(
   database: Database,
   shipmentId: string,
   currency?: string,
 ): Promise<ProductTotals> {
+  if (isPostgresProvider()) {
+    return getShipmentProductTotalsPostgres(shipmentId, currency);
+  }
+
   let resolvedCurrency = currency;
 
   if (!resolvedCurrency) {
