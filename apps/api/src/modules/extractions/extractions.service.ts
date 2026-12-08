@@ -55,12 +55,14 @@ import {
   findLatestExtractionForDocumentPostgres,
   findProductIdsBySourceExtractionPostgres,
   findShipmentCurrencyPostgres,
-  insertClassificationAttributesPostgres,
+  insertClassificationAttributesBatchPostgres,
   insertExtractionPostgres,
-  insertProductPostgres,
+  insertProductsBatchPostgres,
   listExtractionsForDocumentPostgres,
   listSkusForShipmentPostgres,
   markComparisonsOutdatedPostgres,
+  PRODUCT_INSERT_BATCH_SIZE,
+  type ProductInsertRow,
   updateExtractionPostgres,
 } from "./extractions.postgres";
 import { createLocalDeterministicProvider } from "./providers/local-deterministic";
@@ -85,6 +87,85 @@ function withRecalculatedLines(lines: ExtractedLine[]): ExtractedLine[] {
     manuallyEdited: Boolean(line.manuallyEdited),
     lineTotal: recalculateLineMajor(line.quantity, line.unitPrice),
   }));
+}
+
+function yieldEventLoop() {
+  return new Promise<void>((resolve) => setImmediate(resolve));
+}
+
+async function insertProductsInBatches(
+  database: Database,
+  rows: ProductInsertRow[],
+  attributeRows: Array<{
+    productId: string;
+    attributesJson: string;
+    updatedAt: Date;
+  }>,
+) {
+  if (isPostgresProvider()) {
+    for (let i = 0; i < rows.length; i += PRODUCT_INSERT_BATCH_SIZE) {
+      await insertProductsBatchPostgres(
+        rows.slice(i, i + PRODUCT_INSERT_BATCH_SIZE),
+      );
+      await yieldEventLoop();
+    }
+    for (
+      let i = 0;
+      i < attributeRows.length;
+      i += PRODUCT_INSERT_BATCH_SIZE
+    ) {
+      await insertClassificationAttributesBatchPostgres(
+        attributeRows.slice(i, i + PRODUCT_INSERT_BATCH_SIZE),
+      );
+      await yieldEventLoop();
+    }
+    return;
+  }
+
+  // SQLite path stays sequential inside the caller's transaction — no yield.
+  for (const row of rows) {
+    await database.insert(products).values(row);
+  }
+  for (const attribute of attributeRows) {
+    await database.insert(productClassificationAttributes).values({
+      productId: attribute.productId,
+      attributesJson: attribute.attributesJson,
+      updatedAt: attribute.updatedAt,
+    });
+  }
+}
+
+/**
+ * Compliance + HTS research after approve must not block the HTTP response
+ * (Free healthcheck ~5s). Stagger work so the event loop stays responsive.
+ */
+function schedulePostImportBackground(
+  productIds: string[],
+  options: {
+    screenProductsByIds: (ids: string[]) => Promise<void>;
+    scheduleResearch: (productId: string) => void;
+    scheduleHtsValidation: (productId: string) => void;
+  },
+) {
+  if (productIds.length === 0) return;
+  setImmediate(() => {
+    void (async () => {
+      try {
+        for (const productId of productIds) {
+          try {
+            await options.screenProductsByIds([productId]);
+          } catch {
+            // Advisory screening must not fail import.
+          }
+          options.scheduleResearch(productId);
+          options.scheduleHtsValidation(productId);
+          await yieldEventLoop();
+        }
+      } catch {
+        // Never surface background post-import failures.
+      }
+    })();
+  });
 }
 
 function withPackingLines(lines: PackingLine[]): PackingLine[] {
@@ -818,76 +899,69 @@ export function createExtractionsService(options?: {
       const invoiceNumber = normalizeOptional(existing.extraction.invoiceNumber);
       const importedProductIds: string[] = [];
       const now = new Date();
+      const productRows: ProductInsertRow[] = [];
+      const attributeRows: Array<{
+        productId: string;
+        attributesJson: string;
+        updatedAt: Date;
+      }> = [];
+
+      for (let i = 0; i < linesToImport.length; i += 1) {
+        const line = linesToImport[i]!;
+        const originalSku = line.sku!.trim();
+        const sku = allocatedSkus[i]!;
+        const productId = createId();
+        importedProductIds.push(productId);
+        const baseNote = invoiceNumber
+          ? `Imported from commercial invoice ${invoiceNumber}`
+          : "Imported from commercial invoice extraction";
+        const note =
+          sku.toLowerCase() === originalSku.toLowerCase()
+            ? baseNote
+            : `${baseNote}. Original product code: ${originalSku}`;
+        const description = productDescriptionFromExtractedLine(line);
+        if (!description) {
+          throw new HttpError(
+            400,
+            `Line ${line.lineKey} is missing a product description`,
+            { field: "description", lineKey: line.lineKey },
+          );
+        }
+        productRows.push({
+          id: productId,
+          shipmentId: shipment.id,
+          sku,
+          productName: productNameFromExtractedLine(line),
+          description,
+          // Document HS is stored in classification attributes only — never
+          // auto-applied as a confirmed product HTS code.
+          htsCode: null,
+          countryOfOrigin: line.countryOfOrigin!.trim(),
+          quantity: line.quantity!,
+          unitOfMeasure: (line.unitOfMeasure ?? "EA").trim(),
+          unitPrice: toMinorUnits(line.unitPrice!),
+          grossWeight: null,
+          netWeight: null,
+          notes: note,
+          sourceDocumentId: existing.extraction.documentId,
+          sourceExtractionId: existing.extraction.id,
+          sourceLineKey: line.lineKey,
+          createdAt: now,
+          updatedAt: now,
+        });
+
+        const attributes = classificationAttributesFromExtractedLine(line);
+        if (Object.keys(attributes).length > 0) {
+          attributeRows.push({
+            productId,
+            attributesJson: JSON.stringify(attributes),
+            updatedAt: now,
+          });
+        }
+      }
 
       const importInvoiceProducts = async () => {
-        for (let i = 0; i < linesToImport.length; i += 1) {
-          const line = linesToImport[i]!;
-          const originalSku = line.sku!.trim();
-          const sku = allocatedSkus[i]!;
-          const productId = createId();
-          importedProductIds.push(productId);
-          const baseNote = invoiceNumber
-            ? `Imported from commercial invoice ${invoiceNumber}`
-            : "Imported from commercial invoice extraction";
-          const note =
-            sku.toLowerCase() === originalSku.toLowerCase()
-              ? baseNote
-              : `${baseNote}. Original product code: ${originalSku}`;
-          const description = productDescriptionFromExtractedLine(line);
-          if (!description) {
-            throw new HttpError(
-              400,
-              `Line ${line.lineKey} is missing a product description`,
-              { field: "description", lineKey: line.lineKey },
-            );
-          }
-          const productValues = {
-            id: productId,
-            shipmentId: shipment.id,
-            sku,
-            productName: productNameFromExtractedLine(line),
-            description,
-            // Document HS is stored in classification attributes only — never
-            // auto-applied as a confirmed product HTS code.
-            htsCode: null as string | null,
-            countryOfOrigin: line.countryOfOrigin!.trim(),
-            quantity: line.quantity!,
-            unitOfMeasure: (line.unitOfMeasure ?? "EA").trim(),
-            unitPrice: toMinorUnits(line.unitPrice!),
-            grossWeight: null as number | null,
-            netWeight: null as number | null,
-            notes: note,
-            sourceDocumentId: existing.extraction.documentId,
-            sourceExtractionId: existing.extraction.id,
-            sourceLineKey: line.lineKey,
-            createdAt: now,
-            updatedAt: now,
-          };
-          if (isPostgresProvider()) {
-            await insertProductPostgres(productValues);
-          } else {
-            await database.insert(products).values(productValues);
-          }
-
-          const attributes = classificationAttributesFromExtractedLine(line);
-          if (Object.keys(attributes).length > 0) {
-            const attributesJson = JSON.stringify(attributes);
-            if (isPostgresProvider()) {
-              await insertClassificationAttributesPostgres(
-                productId,
-                attributesJson,
-                now,
-              );
-            } else {
-              await database.insert(productClassificationAttributes).values({
-                productId,
-                attributesJson,
-                updatedAt: now,
-              });
-            }
-          }
-        }
-
+        await insertProductsInBatches(database, productRows, attributeRows);
         await writeExtraction(id, {
           status: "approved",
           warningsAcknowledged: true,
@@ -907,19 +981,16 @@ export function createExtractionsService(options?: {
         existing.extraction.documentId,
       ]);
 
-      try {
-        await compliance.screenProductsByIds(importedProductIds);
-      } catch {
-        // Advisory screening must not block invoice import.
-      }
-
-      for (const productId of importedProductIds) {
-        webResearch.scheduleAutomaticResearchBackground(
-          productId,
-          "product_import",
-        );
-        assignedHtsValidation.scheduleValidationBackground(productId);
-      }
+      schedulePostImportBackground(importedProductIds, {
+        screenProductsByIds: (ids) => compliance.screenProductsByIds(ids),
+        scheduleResearch: (productId) =>
+          webResearch.scheduleAutomaticResearchBackground(
+            productId,
+            "product_import",
+          ),
+        scheduleHtsValidation: (productId) =>
+          assignedHtsValidation.scheduleValidationBackground(productId),
+      });
 
       const updated = await findExtractionRow(id);
       if (!updated) {
@@ -1075,112 +1146,105 @@ export function createExtractionsService(options?: {
       const packingListNumber = normalizeOptional(packingList.packingListNumber);
       const importedProductIds: string[] = [];
       const now = new Date();
+      const productRows: ProductInsertRow[] = [];
+      const attributeRows: Array<{
+        productId: string;
+        attributesJson: string;
+        updatedAt: Date;
+      }> = [];
+
+      for (let i = 0; i < linesToImport.length; i += 1) {
+        const line = linesToImport[i]!;
+        const originalSku = desiredSkus[i]!;
+        const sku = allocatedSkus[i]!;
+        const productId = createId();
+        importedProductIds.push(productId);
+        const description =
+          productDescriptionFromExtractedLine(line) ||
+          line.sku?.trim() ||
+          originalSku;
+        const countryOfOrigin = (
+          line.countryOfOrigin?.trim() ||
+          packingList.countryOfOrigin?.trim() ||
+          ""
+        ).trim();
+        const unitPriceMajor =
+          line.unitPrice != null && Number.isFinite(line.unitPrice)
+            ? line.unitPrice
+            : 0;
+        const isCustoms =
+          existing.extraction.extractionKind === "customs_product_list";
+        const baseNote = isCustoms
+          ? packingListNumber
+            ? `Imported from customs product list ${packingListNumber}`
+            : "Imported from customs product list extraction"
+          : packingListNumber
+            ? `Imported from packing list ${packingListNumber}`
+            : "Imported from packing list extraction";
+        const priceNote =
+          line.unitPrice == null
+            ? isCustoms
+              ? " Extended line value was preserved separately; unit price was not on the document and was set to 0 for product import."
+              : " Unit price was not on the packing list and was set to 0 for product import."
+            : "";
+        const uomMissing = !line.unitOfMeasure?.trim();
+        const uomNote =
+          uomMissing && isCustoms
+            ? " Unit of measure was not on the customs product list; stored as EA for product persistence only."
+            : "";
+        const skuNote =
+          sku.toLowerCase() === originalSku.toLowerCase()
+            ? ""
+            : ` Original code: ${originalSku}.`;
+        const sectionNote = line.sectionLabel?.trim()
+          ? ` Section: ${line.sectionLabel.trim()}.`
+          : "";
+        const docHtsNote = line.documentHtsCode?.trim()
+          ? ` Document HTS ${line.documentHtsCode.trim()} preserved for comparison (not auto-applied).`
+          : "";
+        productRows.push({
+          id: productId,
+          shipmentId: shipment.id,
+          sku,
+          productName: productNameFromExtractedLine(line),
+          description,
+          // Never overwrite with document HTS — leave null for ClearEntry recommendations.
+          htsCode: null,
+          countryOfOrigin,
+          quantity: line.quantity!,
+          unitOfMeasure: (line.unitOfMeasure?.trim() || "EA").trim(),
+          unitPrice: toMinorUnits(unitPriceMajor),
+          grossWeight: line.grossWeight ?? null,
+          netWeight: line.netWeight ?? null,
+          notes:
+            `${baseNote}.${priceNote}${uomNote}${sectionNote}${docHtsNote}${skuNote}`.trim(),
+          sourceDocumentId: existing.extraction.documentId,
+          sourceExtractionId: existing.extraction.id,
+          sourceLineKey: line.lineKey,
+          createdAt: now,
+          updatedAt: now,
+        });
+
+        const attributes = classificationAttributesFromExtractedLine({
+          ...line,
+          documentHtsCode:
+            line.documentHtsCode ??
+            (line.sku &&
+            /^\d{4}(\.\d{2}){0,3}$/.test(line.sku.replace(/\s/g, ""))
+              ? line.sku.replace(/\s/g, "")
+              : null),
+        });
+        if (Object.keys(attributes).length > 0) {
+          attributeRows.push({
+            productId,
+            attributesJson: JSON.stringify(attributes),
+            updatedAt: now,
+          });
+        }
+      }
 
       const importPackingProducts = async () => {
-        for (let i = 0; i < linesToImport.length; i += 1) {
-          const line = linesToImport[i]!;
-          const originalSku = desiredSkus[i]!;
-          const sku = allocatedSkus[i]!;
-          const productId = createId();
-          importedProductIds.push(productId);
-          const description =
-            productDescriptionFromExtractedLine(line) ||
-            line.sku?.trim() ||
-            originalSku;
-          const countryOfOrigin = (
-            line.countryOfOrigin?.trim() ||
-            packingList.countryOfOrigin?.trim() ||
-            ""
-          ).trim();
-          const unitPriceMajor =
-            line.unitPrice != null && Number.isFinite(line.unitPrice)
-              ? line.unitPrice
-              : 0;
-          const isCustoms =
-            existing.extraction.extractionKind === "customs_product_list";
-          const baseNote = isCustoms
-            ? packingListNumber
-              ? `Imported from customs product list ${packingListNumber}`
-              : "Imported from customs product list extraction"
-            : packingListNumber
-              ? `Imported from packing list ${packingListNumber}`
-              : "Imported from packing list extraction";
-          const priceNote =
-            line.unitPrice == null
-              ? isCustoms
-                ? " Extended line value was preserved separately; unit price was not on the document and was set to 0 for product import."
-                : " Unit price was not on the packing list and was set to 0 for product import."
-              : "";
-          const uomMissing = !line.unitOfMeasure?.trim();
-          const uomNote =
-            uomMissing && isCustoms
-              ? " Unit of measure was not on the customs product list; stored as EA for product persistence only."
-              : "";
-          const skuNote =
-            sku.toLowerCase() === originalSku.toLowerCase()
-              ? ""
-              : ` Original code: ${originalSku}.`;
-          const sectionNote = line.sectionLabel?.trim()
-            ? ` Section: ${line.sectionLabel.trim()}.`
-            : "";
-          const docHtsNote = line.documentHtsCode?.trim()
-            ? ` Document HTS ${line.documentHtsCode.trim()} preserved for comparison (not auto-applied).`
-            : "";
-          const productValues = {
-            id: productId,
-            shipmentId: shipment.id,
-            sku,
-            productName: productNameFromExtractedLine(line),
-            description,
-            // Never overwrite with document HTS — leave null for ClearEntry recommendations.
-            htsCode: null as string | null,
-            countryOfOrigin,
-            quantity: line.quantity!,
-            unitOfMeasure: (line.unitOfMeasure?.trim() || "EA").trim(),
-            unitPrice: toMinorUnits(unitPriceMajor),
-            grossWeight: line.grossWeight ?? null,
-            netWeight: line.netWeight ?? null,
-            notes:
-              `${baseNote}.${priceNote}${uomNote}${sectionNote}${docHtsNote}${skuNote}`.trim(),
-            sourceDocumentId: existing.extraction.documentId,
-            sourceExtractionId: existing.extraction.id,
-            sourceLineKey: line.lineKey,
-            createdAt: now,
-            updatedAt: now,
-          };
-          if (isPostgresProvider()) {
-            await insertProductPostgres(productValues);
-          } else {
-            await database.insert(products).values(productValues);
-          }
-
-          const attributes = classificationAttributesFromExtractedLine({
-            ...line,
-            documentHtsCode:
-              line.documentHtsCode ??
-              (line.sku &&
-              /^\d{4}(\.\d{2}){0,3}$/.test(line.sku.replace(/\s/g, ""))
-                ? line.sku.replace(/\s/g, "")
-                : null),
-          });
-          if (Object.keys(attributes).length > 0) {
-            const attributesJson = JSON.stringify(attributes);
-            if (isPostgresProvider()) {
-              await insertClassificationAttributesPostgres(
-                productId,
-                attributesJson,
-                now,
-              );
-            } else {
-              await database.insert(productClassificationAttributes).values({
-                productId,
-                attributesJson,
-                updatedAt: now,
-              });
-            }
-          }
-        }
-
+        await insertProductsInBatches(database, productRows, attributeRows);
         await writeExtraction(id, {
           status: "approved",
           warningsAcknowledged: true,
@@ -1200,19 +1264,16 @@ export function createExtractionsService(options?: {
         existing.extraction.documentId,
       ]);
 
-      try {
-        await compliance.screenProductsByIds(importedProductIds);
-      } catch {
-        // Advisory screening must not block packing list approval.
-      }
-
-      for (const productId of importedProductIds) {
-        webResearch.scheduleAutomaticResearchBackground(
-          productId,
-          "product_import",
-        );
-        assignedHtsValidation.scheduleValidationBackground(productId);
-      }
+      schedulePostImportBackground(importedProductIds, {
+        screenProductsByIds: (ids) => compliance.screenProductsByIds(ids),
+        scheduleResearch: (productId) =>
+          webResearch.scheduleAutomaticResearchBackground(
+            productId,
+            "product_import",
+          ),
+        scheduleHtsValidation: (productId) =>
+          assignedHtsValidation.scheduleValidationBackground(productId),
+      });
 
       const updated = await findExtractionRow(id);
       if (!updated) {

@@ -580,6 +580,91 @@ describe("extractions API foundation", () => {
     expect(persistedBody.data).toHaveLength(2);
   });
 
+  it("approves a large multi-line invoice without inventing HTS codes", async () => {
+    const shipment = await seedShipment();
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "clearentry-ext-"));
+    tempDirs.push(tempDir);
+    const lineCount = 95;
+    // Smoke-scale fixture (~$55,060.50): 94×$579.58 + 1×$580.08
+    const rows = [
+      "Invoice Number,Invoice Date,Supplier,Consignee,Currency,Invoice Total,SKU,Description,Quantity,Unit of Measure,Unit Price,Line Total,Country of Origin",
+    ];
+    const prices = Array.from({ length: lineCount }, (_, index) =>
+      index === lineCount - 1 ? 580.08 : 579.58,
+    );
+    const invoiceTotal = prices
+      .reduce((sum, price) => sum + price, 0)
+      .toFixed(2);
+    for (let i = 0; i < lineCount; i += 1) {
+      const price = prices[i]!.toFixed(2);
+      rows.push(
+        [
+          "INV-MULTI-95",
+          "2026-03-15",
+          "Shenzhen Bright Components",
+          "Atlas Import Partners",
+          "USD",
+          invoiceTotal,
+          `SKU-${String(i + 1).padStart(3, "0")}`,
+          `Multi-line product ${i + 1}`,
+          "1",
+          "EA",
+          price,
+          price,
+          "China",
+        ].join(","),
+      );
+    }
+
+    const docs = createDocumentsService({
+      database: db,
+      storage: createLocalObjectStorage(tempDir),
+    });
+    const uploaded = await docs.upload(
+      shipment.id,
+      { documentType: "commercial_invoice" },
+      {
+        originalFilename: "invoice-95.csv",
+        mimeType: "text/csv",
+        buffer: Buffer.from(rows.join("\n")),
+      },
+    );
+    createdDocumentIds.push(uploaded.data.id);
+
+    const app = createApp({ db, documentsRoot: tempDir });
+    const extracted = await app.request(
+      `/api/documents/${uploaded.data.id}/extract`,
+      { method: "POST" },
+    );
+    expect([200, 201]).toContain(extracted.status);
+    const extractionBody =
+      (await extracted.json()) as DocumentExtractionResponse;
+    createdExtractionIds.push(extractionBody.data.id);
+    expect(extractionBody.data.invoice.lines).toHaveLength(lineCount);
+
+    const approved = await app.request(
+      `/api/documents/${uploaded.data.id}/review/approve`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ acknowledgeWarnings: true }),
+      },
+    );
+    expect(approved.status).toBe(200);
+    const approvedBody = (await approved.json()) as ImportExtractionResponse;
+    createdProductIds.push(...approvedBody.data.importedProductIds);
+    expect(approvedBody.data.importedProductIds).toHaveLength(lineCount);
+    expect(approvedBody.data.extraction.status).toBe("approved");
+    expect(approvedBody.meta.productCount).toBe(lineCount);
+
+    const productsResponse = await app.request(
+      `/api/shipments/${shipment.id}/products`,
+    );
+    const productsBody = (await productsResponse.json()) as ProductListResponse;
+    expect(productsBody.data).toHaveLength(lineCount);
+    expect(productsBody.data.every((row) => row.htsCode == null)).toBe(true);
+  });
+
   it("saves draft corrections and restores them on reopen", async () => {
     const shipment = await seedShipment();
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "clearentry-ext-"));
