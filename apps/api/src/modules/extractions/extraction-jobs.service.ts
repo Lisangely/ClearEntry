@@ -53,10 +53,12 @@ import {
   findLatestJobForDocumentPostgres,
   insertDocumentPostgres,
   insertJobPostgres,
+  listJobsByStatusesPostgres,
   persistExtractionFromResultPostgres,
   updateDocumentNotesPostgres,
   updateJobPostgres,
 } from "./extraction-jobs.postgres";
+import { resolveOcrRuntimePolicy } from "./ocr/ocr-runtime-policy";
 
 async function getPdfPageTexts(
   buffer: Buffer,
@@ -92,6 +94,20 @@ const ACTIVE_JOB_STATUSES: ExtractionJobStatus[] = [
   "ai_processing",
   "validating",
 ];
+
+/** Mid-flight statuses that cannot safely resume after process restart. */
+const INTERRUPTED_JOB_STATUSES: ExtractionJobStatus[] = [
+  "preparing",
+  "extracting_text",
+  "ai_processing",
+  "validating",
+];
+
+const ORPHAN_INTERRUPT_MESSAGE =
+  "Scan interrupted: server restarted during OCR. Click Scan Document again.";
+
+/** How long a mid-flight job may sit without an in-memory worker before we fail it. */
+const ORPHAN_STALE_MS = 90_000;
 
 function parseJsonArray(value: string | null | undefined): string[] {
   if (!value) return [];
@@ -458,12 +474,13 @@ export function createExtractionJobsService(options?: {
         progressLabel: progressForStatus("extracting_text"),
       });
 
+      const ocrPolicy = resolveOcrRuntimePolicy();
       const preprocess = await preprocessDocument({
         buffer,
         mimeType: document.mimeType,
         originalFilename: document.originalFilename,
         maxBytes: env.maxUploadBytes,
-        maxPages: env.aiMaxPagesPerJob,
+        maxPages: ocrPolicy.maxPages,
       });
 
       await updateJob(jobId, {
@@ -640,6 +657,83 @@ export function createExtractionJobsService(options?: {
     return Promise.resolve();
   }
 
+  async function failInterruptedJob(
+    jobId: string,
+    message = ORPHAN_INTERRUPT_MESSAGE,
+  ) {
+    await updateJob(jobId, {
+      status: "failed",
+      progressLabel: progressForStatus("failed"),
+      errorMessage: message,
+      finishedAt: new Date(),
+    });
+  }
+
+  /**
+   * After API restart, in-memory OCR workers are gone. Mid-flight DB rows would
+   * otherwise stay “Running Local OCR / Scanning…” forever (or get re-scheduled
+   * into another Free OOM/restart loop). Fail those; resume only `pending`.
+   */
+  async function reclaimOrphanedJobsOnBoot() {
+    try {
+      const active = isPostgresProvider()
+        ? await listJobsByStatusesPostgres(ACTIVE_JOB_STATUSES, 100)
+        : await database
+            .select()
+            .from(extractionJobs)
+            .where(inArray(extractionJobs.status, ACTIVE_JOB_STATUSES))
+            .limit(100);
+
+      let failed = 0;
+      let resumed = 0;
+      for (const job of active) {
+        const status = job.status as ExtractionJobStatus;
+        if (status === "pending") {
+          await schedule(job.id);
+          resumed += 1;
+          continue;
+        }
+        if (INTERRUPTED_JOB_STATUSES.includes(status)) {
+          await failInterruptedJob(job.id);
+          failed += 1;
+        }
+      }
+      if (failed > 0 || resumed > 0) {
+        console.log(
+          `Extraction jobs reclaim on boot: failed=${failed} resumedPending=${resumed}`,
+        );
+      }
+      return { failed, resumed };
+    } catch (error) {
+      console.error("Extraction jobs reclaim on boot failed", error);
+      return { failed: 0, resumed: 0 };
+    }
+  }
+
+  async function ensureJobWorker(job: typeof extractionJobs.$inferSelect) {
+    const status = job.status as ExtractionJobStatus;
+    if (!ACTIVE_JOB_STATUSES.includes(status)) {
+      return job;
+    }
+    if (inFlight.has(job.id)) {
+      return job;
+    }
+    if (status === "pending") {
+      await schedule(job.id);
+      return (await findJob(job.id)) ?? job;
+    }
+    // Mid-flight without an in-memory worker: either resume briefly-fresh jobs
+    // or fail stale zombies left by a Free restart.
+    const updatedAtMs = job.updatedAt?.getTime?.() ?? 0;
+    const staleMs = Date.now() - updatedAtMs;
+    if (staleMs > ORPHAN_STALE_MS) {
+      await failInterruptedJob(job.id);
+      return (await findJob(job.id)) ?? job;
+    }
+    await schedule(job.id);
+    return (await findJob(job.id)) ?? job;
+  }
+
   async function splitPacketAndEnqueue(input: {
     parentDocument: {
       id: string;
@@ -812,7 +906,8 @@ export function createExtractionJobsService(options?: {
       if (!job) {
         throw new HttpError(404, "Extraction job not found");
       }
-      return { data: mapJob(job) };
+      const ensured = await ensureJobWorker(job);
+      return { data: mapJob(ensured) };
     },
 
     async getLatestForDocument(documentId: string) {
@@ -829,14 +924,11 @@ export function createExtractionJobsService(options?: {
       if (!latestJob) {
         throw new HttpError(404, "No extraction job found for document");
       }
-      // Polling after API restart: revive active jobs that lost in-memory inFlight.
-      if (ACTIVE_JOB_STATUSES.includes(latestJob.status as ExtractionJobStatus)) {
-        await schedule(latestJob.id);
-        const latest = (await findJob(latestJob.id)) ?? latestJob;
-        return { data: mapJob(latest) };
-      }
-      return { data: mapJob(latestJob) };
+      const ensured = await ensureJobWorker(latestJob);
+      return { data: mapJob(ensured) };
     },
+
+    reclaimOrphanedJobsOnBoot,
 
     async startScan(documentId: string, input: StartAiScanInput = { force: false }) {
       const existing = isPostgresProvider()
@@ -875,10 +967,8 @@ export function createExtractionJobsService(options?: {
                 .limit(1)
             )[0] ?? null;
         if (active) {
-          // After API restart, inFlight is empty but DB still shows active —
-          // re-schedule so multi-page OCR can finish instead of returning a zombie.
-          await schedule(active.id);
-          const latest = (await findJob(active.id)) ?? active;
+          // Pending → resume. Stale mid-flight → fail (avoid Free restart loops).
+          const latest = await ensureJobWorker(active);
           return { data: mapJob(latest) };
         }
       }

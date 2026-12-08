@@ -145,6 +145,21 @@ export async function findActiveJobForDocumentPostgres(
   return row ? mapJobRowToShape(row) : null;
 }
 
+export async function listJobsByStatusesPostgres(
+  statuses: ExtractionJobStatus[],
+  limit = 50,
+) {
+  const pool = getAppPostgresPool();
+  const result = await pool.query<ExtractionJobRow>(
+    `SELECT * FROM extraction_jobs
+     WHERE status = ANY($1::text[])
+     ORDER BY updated_at ASC
+     LIMIT $2`,
+    [statuses, limit],
+  );
+  return result.rows.map(mapJobRowToShape);
+}
+
 export async function findDocumentWithShipmentPostgres(documentId: string) {
   const pool = getAppPostgresPool();
   const result = await pool.query<

@@ -54,12 +54,16 @@ export function createCompositeExtractionProvider(options: {
     async extract(
       input: ExtractionProviderInput,
     ): Promise<ExtractionProviderResult> {
+      const { resolveOcrRuntimePolicy } = await import(
+        "../ocr/ocr-runtime-policy"
+      );
+      const ocrPolicy = resolveOcrRuntimePolicy();
       const preprocess = await preprocessDocument({
         buffer: input.buffer,
         mimeType: input.mimeType,
         originalFilename: input.originalFilename,
         maxBytes: env.maxUploadBytes,
-        maxPages: env.aiMaxPagesPerJob,
+        maxPages: ocrPolicy.maxPages,
       });
 
       if (preprocess.status === "corrupted") {
