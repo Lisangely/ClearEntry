@@ -67,6 +67,34 @@ describe("TD Synnex full product descriptions (CCP-55)", () => {
     ).toBe(false);
   });
 
+  it("still seeds LAPTOP/DESKTOP from garbled Liquidation OCR mentions", () => {
+    const text = `
+| 3 DOCKING STATION, | $190.00] VN | 8473.30.2000 |
+garbled LAPTOP line without money
+DESKTOP mention only
+`.trim();
+    const lines = recognizeProductTable({
+      text,
+      mode: "packing_list",
+      extractionMethod: "local_ocr",
+    }).lines;
+    const recovery = recoverMissingScheduleRows({
+      text,
+      lines,
+      seedIncompleteRows: true,
+    });
+    expect(
+      recovery.lines.some((line) =>
+        /LAPTOP/i.test(line.productName ?? line.description ?? ""),
+      ),
+    ).toBe(true);
+    expect(
+      recovery.lines.some((line) =>
+        /DESKTOP/i.test(line.productName ?? line.description ?? ""),
+      ),
+    ).toBe(true);
+  });
+
   it("structures the live TD Synnex PDF with full names and both PRINTING PAPER rows", async () => {
     const path =
       "/cursor/stores/self/uploads/1stBatch_TDSynnex_Oct26_ExportCopy_111826_3.pdf";

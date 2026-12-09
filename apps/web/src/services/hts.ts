@@ -513,14 +513,37 @@ export async function importHtsReference(input: {
   }
   form.set("importToken", input.importToken);
 
-  const response = await authorizedFetch("/api/hts/editions/import", {
-    method: "POST",
-    body: form,
-  });
+  let response: Response;
+  try {
+    response = await authorizedFetch("/api/hts/editions/import", {
+      method: "POST",
+      body: form,
+    });
+  } catch (err) {
+    if (err instanceof TypeError) {
+      throw new Error(
+        "HTS import connection dropped (Failed to fetch). On Free beta a full USITC CSV can restart the API — retry once health is green, or use a smaller official sample.",
+      );
+    }
+    throw err;
+  }
   if (!response.ok) {
     const payload = (await response.json().catch(() => null)) as {
       error?: string;
     } | null;
+    if (response.status === 413 && payload?.error) {
+      throw new Error(payload.error);
+    }
+    if (
+      response.status === 502 ||
+      response.status === 503 ||
+      response.status === 504
+    ) {
+      throw new Error(
+        payload?.error ??
+          `HTS import failed (${response.status}). Free beta likely ran out of memory mid-import — retry after /api/health is ok; large CSVs now import in batches.`,
+      );
+    }
     throw new Error(payload?.error ?? `Import failed (${response.status})`);
   }
   return (await response.json()) as HtsImportResponse;

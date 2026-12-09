@@ -265,11 +265,6 @@ export function createHybridSemanticSearchService(options?: {
     },
 
     async rebuildEditionIndex(editionId: string) {
-      const codes = await database
-        .select()
-        .from(htsCodes)
-        .where(eq(htsCodes.editionId, editionId));
-
       try {
         await database.run(
           sql`DELETE FROM hts_codes_fts WHERE edition_id = ${editionId}`,
@@ -278,28 +273,45 @@ export function createHybridSemanticSearchService(options?: {
         // Table may be empty on first run
       }
 
+      // Page through codes so Free 512Mi does not load a full revision at once.
+      const PAGE_SIZE = 100;
       let indexed = 0;
-      for (const code of codes) {
-        const hierarchical = [
-          code.htsCode,
-          code.description,
-          code.parentCode ?? "",
-        ]
-          .filter(Boolean)
-          .join(" ");
-        try {
-          await database.insert(htsCodesFts).values({
-            htsCodeId: code.id,
-            htsCode: code.htsCode,
-            description: code.description,
-            hierarchicalText: hierarchical,
-            normalizedCode: code.normalizedCode,
-            editionId: code.editionId,
-          });
-          indexed += 1;
-        } catch {
-          // Skip malformed rows
+      let offset = 0;
+      for (;;) {
+        const page = await database
+          .select()
+          .from(htsCodes)
+          .where(eq(htsCodes.editionId, editionId))
+          .limit(PAGE_SIZE)
+          .offset(offset);
+        if (page.length === 0) break;
+
+        for (const code of page) {
+          const hierarchical = [
+            code.htsCode,
+            code.description,
+            code.parentCode ?? "",
+          ]
+            .filter(Boolean)
+            .join(" ");
+          try {
+            await database.insert(htsCodesFts).values({
+              htsCodeId: code.id,
+              htsCode: code.htsCode,
+              description: code.description,
+              hierarchicalText: hierarchical,
+              normalizedCode: code.normalizedCode,
+              editionId: code.editionId,
+            });
+            indexed += 1;
+          } catch {
+            // Skip malformed rows
+          }
         }
+
+        offset += page.length;
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        if (page.length < PAGE_SIZE) break;
       }
 
       const now = new Date();

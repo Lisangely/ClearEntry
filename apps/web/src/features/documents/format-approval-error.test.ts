@@ -19,4 +19,13 @@ describe("formatApprovalError", () => {
     expect(formatApprovalError(new Error("boom"), "fallback")).toBe("boom");
     expect(formatApprovalError({}, "fallback")).toBe("fallback");
   });
+
+  it("explains Failed to fetch / Free proxy drops", () => {
+    expect(formatApprovalError(new TypeError("Failed to fetch"))).toMatch(
+      /Connection dropped during approval/i,
+    );
+    expect(formatApprovalError(new ApiError(502, "Bad Gateway"))).toMatch(
+      /Free beta service may have restarted/i,
+    );
+  });
 });
