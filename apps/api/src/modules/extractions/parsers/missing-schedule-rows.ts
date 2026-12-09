@@ -71,37 +71,91 @@ function countByName(lines: ExtractedLine[]) {
   return counts;
 }
 
+function isCleanDigitalWord(word: string): boolean {
+  return (
+    word.length >= 2 &&
+    word.length <= 24 &&
+    (/^[A-Z]{2,}$/.test(word) || /^[A-Z][a-z]+$/.test(word))
+  );
+}
+
+/**
+ * Catalog names that appear only as part of a longer clean digital product
+ * phrase ("LED Monitor", "PRINTER TRAY", "TABLET COVER", "PRINTING PAPER").
+ * Does NOT suppress hits from garbled OCR lines ("garbled LAPTOP line…").
+ */
+function protectedCatalogCompactsFromCleanPhrases(token: string): Set<string> {
+  const protectedCompacts = new Set<string>();
+  const words = [...token.matchAll(/[A-Za-z]{2,}/g)].map((match) => match[0]!);
+  for (let index = 0; index < words.length; ) {
+    if (!isCleanDigitalWord(words[index]!)) {
+      index += 1;
+      continue;
+    }
+    let end = index + 1;
+    while (end < words.length && isCleanDigitalWord(words[end]!)) {
+      end += 1;
+    }
+    if (end - index >= 2) {
+      const phraseCompact = lettersOnly(words.slice(index, end).join(" "));
+      const exactCatalog = CATALOG.some(
+        (name) => lettersOnly(name) === phraseCompact,
+      );
+      if (!exactCatalog) {
+        for (const name of CATALOG) {
+          const nameCompact = lettersOnly(name);
+          if (
+            phraseCompact.includes(nameCompact) &&
+            phraseCompact.length > nameCompact.length + 2
+          ) {
+            protectedCompacts.add(nameCompact);
+          }
+        }
+      }
+    }
+    index = Math.max(end, index + 1);
+  }
+  return protectedCompacts;
+}
+
 function matchCatalogInCell(token: string): string | null {
   const trimmed = token.trim();
   if (!trimmed) return null;
   const compact = lettersOnly(trimmed);
   if (compact.length < 3) return null;
+  const protectedCompacts = protectedCatalogCompactsFromCleanPhrases(trimmed);
 
   // Prefer short OCR aliases as whole words (pts → STYLUS) before compacting.
   for (const [alias, name] of Object.entries(ALIASES)) {
     if (!new RegExp(`(?:^|[^a-z])${alias}(?:[^a-z]|$)`, "i").test(trimmed)) {
       continue;
     }
-    const nameCompact = lettersOnly(name);
-    // "LED Monitor" / "PRINTER TRAY" / "TABLET COVER" contain catalog tokens but
-    // are longer document products — do not count as MONITOR/PRINTER/TABLET.
-    if (
-      compact !== nameCompact &&
-      compact.includes(nameCompact) &&
-      compact.length > nameCompact.length + 2
-    ) {
+    if (protectedCompacts.has(lettersOnly(name))) {
       continue;
     }
     return name;
   }
 
   const aliased = ALIASES[compact];
-  if (aliased) return aliased;
+  if (aliased && !protectedCompacts.has(lettersOnly(aliased))) {
+    return aliased;
+  }
   for (const name of CATALOG) {
     const target = lettersOnly(name);
     // Exact compact match only — substring includes caused LED Monitor→MONITOR.
-    if (compact === target) {
+    if (compact === target && !protectedCompacts.has(target)) {
       return name;
+    }
+  }
+
+  // Single clean catalog word still counts (LAPTOP / DESKTOP / PRINTER).
+  for (const word of trimmed.matchAll(/[A-Za-z]{2,}/g)) {
+    const wordCompact = lettersOnly(word[0]!);
+    if (wordCompact.length < 3 || protectedCompacts.has(wordCompact)) continue;
+    const wordAlias = ALIASES[wordCompact];
+    if (wordAlias) return wordAlias;
+    for (const name of CATALOG) {
+      if (lettersOnly(name) === wordCompact) return name;
     }
   }
   return null;
