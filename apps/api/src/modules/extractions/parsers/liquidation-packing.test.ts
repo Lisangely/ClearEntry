@@ -168,6 +168,38 @@ describe("liquidation packing export recognition", () => {
     expect(byName["BATTERY"]?.lineTotal).toBe(250);
   });
 
+  it("maps pts→STYLUS, frapteT→TABLET, and repairs 24xx HTS OCR", () => {
+    const text = `
+pts 880.00] VN] 8471.60.4000 |
+1 PRINTER $70.00] MX | 8443.31.0000 | 2 |
+1 PRINTER $145.00] CN | 8443.31.0000 | 2 |
+2 STYLUS $80.00] VN | 8471.60.4000 |
+po frapteT 85,400.00] vn 8471.30.0100 | 1 |
+[2 | _bockins station | 8200.00] TH | 2473.30.20 |__|
+[2 | TONER CARTRIDGE | $180.00] wx 2443.90.2010 |__|
+ps KEYBOARD | $330.00] cn | 2471.60.2000 |
+`.trim();
+    const table = recognizeProductTable({
+      text,
+      mode: "packing_list",
+      extractionMethod: "local_ocr",
+    });
+    const byName = Object.fromEntries(
+      table.lines.map((line) => [line.description ?? "", line]),
+    );
+    expect(byName["STYLUS"]?.lineTotal).toBe(80);
+    expect(byName["STYLUS"]?.countryOfOrigin).toBe("VN");
+    expect(byName["STYLUS"]?.documentHtsCode).toBe("8471.60.4000");
+    expect(
+      table.lines.filter((line) => line.description === "PRINTER"),
+    ).toHaveLength(2);
+    expect(byName["TABLET"]?.lineTotal).toBe(5400);
+    expect(byName["TABLET"]?.documentHtsCode).toBe("8471.30.0100");
+    expect(byName["DOCKING STATION"]?.documentHtsCode).toBe("8473.30.2000");
+    expect(byName["TONER CARTRIDGE"]?.documentHtsCode).toBe("8443.90.2010");
+    expect(byName["KEYBOARD"]?.documentHtsCode).toBe("8471.60.2000");
+  });
+
   it("recovers qty/COO/Ext.Bid from live fused-cell browser OCR rows", () => {
     const text = `
 | 3 DOCKING STATION, | $190.00] VN | 8473.30.2000 |
