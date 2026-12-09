@@ -143,6 +143,7 @@ async function insertProductsInBatches(
 /**
  * Compliance + HTS research after approve must not block the HTTP response
  * (Free healthcheck ~5s). Stagger work so the event loop stays responsive.
+ * Extra delay on Free avoids OOM when approve lands beside a large HTS import.
  */
 function schedulePostImportBackground(
   productIds: string[],
@@ -156,7 +157,8 @@ function schedulePostImportBackground(
   setImmediate(() => {
     void (async () => {
       try {
-        for (const productId of productIds) {
+        for (let index = 0; index < productIds.length; index += 1) {
+          const productId = productIds[index]!;
           try {
             await options.screenProductsByIds([productId]);
           } catch {
@@ -165,6 +167,10 @@ function schedulePostImportBackground(
           options.scheduleResearch(productId);
           options.scheduleHtsValidation(productId);
           await yieldEventLoop();
+          // Pace background fan-out on large packing-list imports.
+          if (index > 0 && index % 10 === 0) {
+            await new Promise<void>((resolve) => setTimeout(resolve, 25));
+          }
         }
       } catch {
         // Never surface background post-import failures.

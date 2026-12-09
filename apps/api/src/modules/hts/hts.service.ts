@@ -37,16 +37,33 @@ import { HttpError } from "../../lib/http-error";
 import { runSqliteTransactionAsync } from "../../lib/sqlite-transaction";
 import {
   assertOfficialSourceUrl,
+  detectHtsDatasetFormat,
   parseOfficialHtsDataset,
   sha256Hex,
 } from "./hts-dataset";
+import { importUsitcHtsCsvInBatches } from "./hts-csv";
+import type { ParsedHtsEntry } from "./hts-parse-types";
 import { validateHtsCodeAgainstReference } from "./hts-validation";
+
+/** Free 512Mi: keep insert batches small and yield so healthchecks stay green. */
+const HTS_INSERT_BATCH_SIZE = 40;
+/** Soft ceiling — full USITC revision CSV is ~4MB; larger uploads risk OOM. */
+const HTS_MAX_IMPORT_BYTES = 8 * 1024 * 1024;
+
+function yieldEventLoop() {
+  return new Promise<void>((resolve) => setImmediate(resolve));
+}
 
 function toIso(value: Date | number | string | null | undefined) {
   if (value == null) return null;
-  if (value instanceof Date) return value.toISOString();
-  if (typeof value === "number") return new Date(value).toISOString();
-  return new Date(value).toISOString();
+  const date =
+    value instanceof Date
+      ? value
+      : typeof value === "number"
+        ? new Date(value)
+        : new Date(value);
+  if (Number.isNaN(date.getTime())) return null;
+  return date.toISOString();
 }
 
 function parseWarningsJson(value: string | null | undefined): string[] {
@@ -329,6 +346,13 @@ export function createHtsService(options?: {
         );
       }
 
+      if (file.byteLength > HTS_MAX_IMPORT_BYTES) {
+        throw new HttpError(
+          413,
+          `HTS file is too large for Free-tier import (${Math.round(file.byteLength / (1024 * 1024))}MB). Use a USITC CSV/JSON under ${Math.round(HTS_MAX_IMPORT_BYTES / (1024 * 1024))}MB, or import on a larger instance.`,
+        );
+      }
+
       try {
         assertOfficialSourceUrl(parsedInput.sourceUrl);
       } catch (error) {
@@ -371,64 +395,77 @@ export function createHtsService(options?: {
         };
       }
 
-      let parsed;
-      try {
-        parsed = parseOfficialHtsDataset(
-          file,
-          parsedInput.sourceFilename ?? filename,
-        );
-      } catch (error) {
-        throw new HttpError(
-          400,
-          error instanceof Error
-            ? error.message
-            : "Unable to parse HTS dataset",
-        );
+      // Drop failed/pending attempts with the same checksum so retries can proceed.
+      if (
+        existingByChecksum[0] &&
+        (existingByChecksum[0].importStatus === "failed" ||
+          existingByChecksum[0].importStatus === "pending")
+      ) {
+        await database
+          .delete(htsEditions)
+          .where(eq(htsEditions.id, existingByChecksum[0].id));
       }
 
-      if (parsed.rows.length === 0) {
-        throw new HttpError(
-          400,
-          "HTS dataset did not contain any importable codes",
-        );
-      }
-
-      const hasRejections = parsed.rejected.length > 0;
-      if (hasRejections && !parsedInput.confirmPartialImport) {
-        throw new HttpError(
-          409,
-          `HTS dataset parsed with ${parsed.rejected.length} rejected record(s). Re-submit with confirmPartialImport=true to store a partial edition, or fix the source file.`,
-          {
-            rejected: parsed.rejected.slice(0, 25),
-            warnings: parsed.warnings.slice(0, 25),
-            importableCount: parsed.rows.length,
-          },
-        );
-      }
-
-      const importStatus = hasRejections ? "partial" : "completed";
       const sourceFilename =
-        parsedInput.sourceFilename?.trim() ||
-        filename?.trim() ||
-        null;
+        parsedInput.sourceFilename?.trim() || filename?.trim() || null;
+      const format = detectHtsDatasetFormat(file, sourceFilename);
       const editionId = createId();
       const now = new Date();
-      const warningsJson = JSON.stringify([
-        ...parsed.warnings,
-        ...parsed.rejected.map(
-          (item) =>
-            `Rejected row ${item.rowNumber}: ${item.reason}${item.rawCode ? ` (${item.rawCode})` : ""}`,
-        ),
-      ]);
 
-      await runSqliteTransactionAsync(sqliteHandle, async () => {
-        if (parsedInput.activateOnImport) {
+      const insertCodeBatch = async (batch: ParsedHtsEntry[]) => {
+        if (batch.length === 0) return;
+        await runSqliteTransactionAsync(sqliteHandle, async () => {
+          for (const row of batch) {
+            await database.insert(htsCodes).values({
+              id: createId(),
+              editionId,
+              htsCode: row.htsCode,
+              normalizedCode: row.normalizedCode,
+              parentCode: row.parentCode,
+              statisticalSuffix: row.statisticalSuffix,
+              description: row.description,
+              indent: row.indent,
+              classificationLevel: row.classificationLevel,
+              unitOfQuantity: row.unitOfQuantity,
+              generalRate: row.generalRate,
+              specialRate: row.specialRate,
+              column2Rate: row.column2Rate,
+              quotaQuantity: row.quotaQuantity,
+              additionalDuties: row.additionalDuties,
+              sourceMetadata: row.sourceMetadata,
+              createdAt: now,
+            });
+          }
+        });
+        await yieldEventLoop();
+      };
+
+      const markFailed = async (message: string) => {
+        try {
           await database
             .update(htsEditions)
-            .set({ isActive: false, updatedAt: now })
-            .where(eq(htsEditions.isActive, true));
+            .set({
+              importStatus: "failed",
+              importWarningsJson: JSON.stringify([message]),
+              updatedAt: new Date(),
+            })
+            .where(eq(htsEditions.id, editionId));
+        } catch {
+          // Best-effort: edition row may not exist yet.
         }
+      };
 
+      let importedCount = 0;
+      let rejectedCount = 0;
+      let warningMessages: string[] = [];
+      let rejectedSamples: Array<{
+        rowNumber: number;
+        reason: string;
+        rawCode?: string | null;
+      }> = [];
+
+      try {
+        // Create pending edition shell before heavy inserts.
         await database.insert(htsEditions).values({
           id: editionId,
           editionLabel: parsedInput.editionLabel,
@@ -437,43 +474,188 @@ export function createHtsService(options?: {
           source: parsedInput.source,
           sourceUrl: parsedInput.sourceUrl ?? null,
           sourceFilename,
-          fileFormat: parsed.format,
+          fileFormat: format,
           fileChecksum: checksum,
-          importStatus,
-          isActive: Boolean(parsedInput.activateOnImport),
-          rejectedCount: parsed.rejected.length,
-          warningCount: parsed.warnings.length + parsed.rejected.length,
-          importWarningsJson: warningsJson,
+          importStatus: "pending",
+          isActive: false,
+          rejectedCount: 0,
+          warningCount: 0,
+          importWarningsJson: "[]",
           effectiveFrom: parsedInput.effectiveFrom ?? null,
           effectiveTo: parsedInput.effectiveTo ?? null,
           importedAt: now,
-          codeCount: parsed.rows.length,
+          codeCount: 0,
           createdAt: now,
           updatedAt: now,
         });
 
-        for (const row of parsed.rows) {
-          await database.insert(htsCodes).values({
-            id: createId(),
-            editionId,
-            htsCode: row.htsCode,
-            normalizedCode: row.normalizedCode,
-            parentCode: row.parentCode,
-            statisticalSuffix: row.statisticalSuffix,
-            description: row.description,
-            indent: row.indent,
-            classificationLevel: row.classificationLevel,
-            unitOfQuantity: row.unitOfQuantity,
-            generalRate: row.generalRate,
-            specialRate: row.specialRate,
-            column2Rate: row.column2Rate,
-            quotaQuantity: row.quotaQuantity,
-            additionalDuties: row.additionalDuties,
-            sourceMetadata: row.sourceMetadata,
-            createdAt: now,
+        if (format === "csv") {
+          const { walkUsitcHtsCsv } = await import("./hts-csv");
+          let summary;
+          try {
+            summary = walkUsitcHtsCsv(
+              file,
+              () => {
+                /* summary only */
+              },
+              { buildEntries: false },
+            );
+          } catch (error) {
+            await markFailed(
+              error instanceof Error ? error.message : "Unable to parse HTS CSV",
+            );
+            throw new HttpError(
+              400,
+              error instanceof Error
+                ? error.message
+                : "Unable to parse HTS dataset",
+            );
+          }
+
+          rejectedCount = summary.rejected.length;
+          warningMessages = [
+            ...summary.warnings,
+            ...summary.rejected.map(
+              (item) =>
+                `Rejected row ${item.rowNumber}: ${item.reason}${item.rawCode ? ` (${item.rawCode})` : ""}`,
+            ),
+          ];
+          rejectedSamples = summary.rejected.slice(0, 25);
+
+          if (summary.importableCount === 0) {
+            await markFailed(
+              "HTS dataset did not contain any importable codes",
+            );
+            throw new HttpError(
+              400,
+              "HTS dataset did not contain any importable codes",
+            );
+          }
+
+          if (rejectedCount > 0 && !parsedInput.confirmPartialImport) {
+            await database
+              .delete(htsEditions)
+              .where(eq(htsEditions.id, editionId));
+            throw new HttpError(
+              409,
+              `HTS dataset parsed with ${rejectedCount} rejected record(s). Re-submit with confirmPartialImport=true to store a partial edition, or fix the source file.`,
+              {
+                rejected: rejectedSamples,
+                warnings: summary.warnings.slice(0, 25),
+                importableCount: summary.importableCount,
+              },
+            );
+          }
+
+          const imported = await importUsitcHtsCsvInBatches(file, {
+            batchSize: HTS_INSERT_BATCH_SIZE,
+            flush: insertCodeBatch,
+            // Summary already validated above; skip the duplicate pass.
+            skipSummary: true,
+            knownSummary: summary,
           });
+          importedCount = imported.importedCount;
+        } else {
+          let parsed;
+          try {
+            parsed = parseOfficialHtsDataset(file, sourceFilename);
+          } catch (error) {
+            await markFailed(
+              error instanceof Error
+                ? error.message
+                : "Unable to parse HTS dataset",
+            );
+            throw new HttpError(
+              400,
+              error instanceof Error
+                ? error.message
+                : "Unable to parse HTS dataset",
+            );
+          }
+
+          if (parsed.rows.length === 0) {
+            await markFailed("HTS dataset did not contain any importable codes");
+            throw new HttpError(
+              400,
+              "HTS dataset did not contain any importable codes",
+            );
+          }
+
+          rejectedCount = parsed.rejected.length;
+          warningMessages = [
+            ...parsed.warnings,
+            ...parsed.rejected.map(
+              (item) =>
+                `Rejected row ${item.rowNumber}: ${item.reason}${item.rawCode ? ` (${item.rawCode})` : ""}`,
+            ),
+          ];
+          rejectedSamples = parsed.rejected.slice(0, 25);
+
+          if (rejectedCount > 0 && !parsedInput.confirmPartialImport) {
+            await database
+              .delete(htsEditions)
+              .where(eq(htsEditions.id, editionId));
+            throw new HttpError(
+              409,
+              `HTS dataset parsed with ${rejectedCount} rejected record(s). Re-submit with confirmPartialImport=true to store a partial edition, or fix the source file.`,
+              {
+                rejected: rejectedSamples,
+                warnings: parsed.warnings.slice(0, 25),
+                importableCount: parsed.rows.length,
+              },
+            );
+          }
+
+          for (let i = 0; i < parsed.rows.length; i += HTS_INSERT_BATCH_SIZE) {
+            const slice = parsed.rows.slice(i, i + HTS_INSERT_BATCH_SIZE);
+            await insertCodeBatch(slice);
+            importedCount += slice.length;
+          }
+          parsed.rows.length = 0;
         }
-      });
+      } catch (error) {
+        if (error instanceof HttpError) throw error;
+        await markFailed(
+          error instanceof Error ? error.message : "HTS import failed",
+        );
+        throw new HttpError(
+          500,
+          error instanceof Error
+            ? `HTS import failed: ${error.message}`
+            : "HTS import failed",
+        );
+      }
+
+      if (importedCount === 0) {
+        await markFailed("HTS dataset did not contain any importable codes");
+        throw new HttpError(
+          400,
+          "HTS dataset did not contain any importable codes",
+        );
+      }
+
+      const importStatus = rejectedCount > 0 ? "partial" : "completed";
+      const warningsJson = JSON.stringify(warningMessages.slice(0, 200));
+
+      if (parsedInput.activateOnImport) {
+        await database
+          .update(htsEditions)
+          .set({ isActive: false, updatedAt: new Date() })
+          .where(eq(htsEditions.isActive, true));
+      }
+
+      await database
+        .update(htsEditions)
+        .set({
+          importStatus,
+          isActive: Boolean(parsedInput.activateOnImport),
+          rejectedCount,
+          warningCount: warningMessages.length,
+          importWarningsJson: warningsJson,
+          codeCount: importedCount,
+          updatedAt: new Date(),
+        })
+        .where(eq(htsEditions.id, editionId));
 
       const editionRows = await database
         .select()
@@ -482,46 +664,44 @@ export function createHtsService(options?: {
         .limit(1);
       const edition = mapEdition(editionRows[0]!);
 
-      let semanticIndex: {
-        indexed: number;
-        modelVersion: string;
-        indexVersion: string;
-      } | null = null;
-      try {
-        const { createHybridSemanticSearchService } = await import(
-          "./hybrid-semantic-search.service"
-        );
-        const rebuilt = await createHybridSemanticSearchService({
-          database,
-        }).rebuildEditionIndex(editionId);
-        semanticIndex = rebuilt.data;
-      } catch {
-        semanticIndex = null;
-      }
-
-      try {
-        const { createVerifiedClassificationsService } = await import(
-          "./verified-classifications.service"
-        );
-        await createVerifiedClassificationsService({
-          database,
-        }).markEditionReviewRequired(editionId);
-      } catch {
-        // Non-blocking: library may be empty
-      }
+      // FTS rebuild loads every code — never block the HTTP response on Free.
+      setImmediate(() => {
+        void (async () => {
+          try {
+            const { createHybridSemanticSearchService } = await import(
+              "./hybrid-semantic-search.service"
+            );
+            await createHybridSemanticSearchService({
+              database,
+            }).rebuildEditionIndex(editionId);
+          } catch {
+            // Non-blocking: search still works via LIKE fallbacks.
+          }
+          try {
+            const { createVerifiedClassificationsService } = await import(
+              "./verified-classifications.service"
+            );
+            await createVerifiedClassificationsService({
+              database,
+            }).markEditionReviewRequired(editionId);
+          } catch {
+            // Non-blocking: library may be empty
+          }
+        })();
+      });
 
       return {
         data: {
           edition,
-          importedCount: parsed.rows.length,
+          importedCount,
           summary: buildImportSummary({
             edition,
-            importedCount: parsed.rows.length,
+            importedCount,
             alreadyImported: false,
             activated: edition.isActive,
             fileChecksum: checksum,
           }),
-          semanticIndex,
+          semanticIndex: null,
         },
       };
     },
