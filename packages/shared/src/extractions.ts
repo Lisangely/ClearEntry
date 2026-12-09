@@ -158,6 +158,9 @@ export type SubmitBrowserOcrInput = z.infer<typeof submitBrowserOcrSchema>;
 
 export const cancelBrowserOcrSchema = z.object({
   jobId: z.string().uuid().optional(),
+  /** When true, mark the waiting browser OCR job failed (not cancelled). */
+  asFailed: z.boolean().optional(),
+  errorMessage: z.string().trim().min(1).max(500).optional(),
 });
 
 export type CancelBrowserOcrInput = z.infer<typeof cancelBrowserOcrSchema>;

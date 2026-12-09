@@ -353,15 +353,27 @@ export function ShipmentDocumentsPanel({
       if (controller.signal.aborted) {
         return;
       }
+      const description =
+        err instanceof ApiError
+          ? err.message
+          : err instanceof Error
+            ? err.message
+            : "Browser OCR failed";
+      try {
+        // Reclaim stuck "Waiting for browser OCR" so Scan can be retried.
+        const failed = await cancelBrowserOcr(document.id, {
+          jobId: job.id,
+          asFailed: true,
+          errorMessage: description.slice(0, 500),
+        });
+        setScanJobs((current) => ({ ...current, [document.id]: failed }));
+      } catch {
+        // Job may already be gone; still show the toast.
+      }
       pushToast({
         tone: "error",
         title: "Scan failed",
-        description:
-          err instanceof ApiError
-            ? err.message
-            : err instanceof Error
-              ? err.message
-              : "Browser OCR failed",
+        description,
       });
     } finally {
       delete browserAbortRef.current[document.id];

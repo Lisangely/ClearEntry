@@ -117,6 +117,8 @@ const ORPHAN_INTERRUPT_MESSAGE =
 
 /** How long a mid-flight job may sit without an in-memory worker before we fail it. */
 const ORPHAN_STALE_MS = 90_000;
+/** Browser OCR waiting for the SPA: fail if the client never submits/cancels. */
+const BROWSER_OCR_WAITING_STALE_MS = 3 * 60_000;
 
 function isBrowserOcrWaitingJob(
   job: Pick<typeof extractionJobs.$inferSelect, "provider" | "status">,
@@ -707,6 +709,18 @@ export function createExtractionJobsService(options?: {
       for (const job of active) {
         const status = job.status as ExtractionJobStatus;
         if (isBrowserOcrWaitingJob(job)) {
+          const updatedAtMs = job.updatedAt?.getTime?.() ?? 0;
+          const staleMs = Date.now() - updatedAtMs;
+          if (staleMs > BROWSER_OCR_WAITING_STALE_MS) {
+            await updateJob(job.id, {
+              status: "failed",
+              progressLabel: progressForStatus("failed"),
+              finishedAt: new Date(),
+              errorMessage:
+                "Browser OCR timed out waiting for this device. Click Scan Document again.",
+            });
+            failed += 1;
+          }
           continue;
         }
         if (status === "pending") {
@@ -734,6 +748,18 @@ export function createExtractionJobsService(options?: {
   async function ensureJobWorker(job: typeof extractionJobs.$inferSelect) {
     const status = job.status as ExtractionJobStatus;
     if (isBrowserOcrWaitingJob(job)) {
+      const updatedAtMs = job.updatedAt?.getTime?.() ?? 0;
+      const staleMs = Date.now() - updatedAtMs;
+      if (staleMs > BROWSER_OCR_WAITING_STALE_MS) {
+        await updateJob(job.id, {
+          status: "failed",
+          progressLabel: progressForStatus("failed"),
+          finishedAt: new Date(),
+          errorMessage:
+            "Browser OCR timed out waiting for this device. Click Scan Document again.",
+        });
+        return (await findJob(job.id)) ?? job;
+      }
       return job;
     }
     if (!ACTIVE_JOB_STATUSES.includes(status)) {
@@ -1278,11 +1304,18 @@ export function createExtractionJobsService(options?: {
         throw new HttpError(400, "Job does not belong to this document");
       }
 
+      const asFailed = Boolean(input.asFailed);
+      const errorMessage =
+        typeof input.errorMessage === "string" && input.errorMessage.trim()
+          ? input.errorMessage.trim().slice(0, 500)
+          : asFailed
+            ? "Browser OCR failed on this device. Click Scan Document again."
+            : null;
       await updateJob(job.id, {
-        status: "cancelled",
-        progressLabel: progressForStatus("cancelled"),
+        status: asFailed ? "failed" : "cancelled",
+        progressLabel: progressForStatus(asFailed ? "failed" : "cancelled"),
         finishedAt: new Date(),
-        errorMessage: null,
+        errorMessage,
       });
       const updated = await findJob(job.id);
       return { data: mapJob(updated!) };
