@@ -13,11 +13,23 @@ import { locateTextInSegments } from "./field-recognize";
 import type { OcrTextSegment } from "../ocr/types";
 
 function isSectionHeaderRow(raw: string) {
-  const trimmed = raw.trim();
-  // Liquidation / customs schedule month section labels (e.g. "FEB, 26", "MAR, 26").
+  const trimmed = raw.trim().replace(/^[\[\]|>~\s]+|[\[\]|>~\s|]+$/g, "");
+  // Liquidation / customs schedule month section labels (e.g. "FEB, 26", "[FEB, 26 |").
   return /^(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)[.,]?\s*\d{0,2}$/i.test(
     trimmed,
   );
+}
+
+function parseSectionLabel(raw: string): string | null {
+  if (!isSectionHeaderRow(raw)) return null;
+  const cleaned = raw.trim().replace(/^[\[\]|>~\s]+|[\[\]|>~\s|]+$/g, "");
+  const match = cleaned.match(
+    /^(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)[.,]?\s*(\d{0,2})$/i,
+  );
+  if (!match) return cleaned.toUpperCase();
+  const month = match[1]!.toUpperCase();
+  const day = match[2] ?? "";
+  return day ? `${month}, ${day}` : month;
 }
 
 function isTotalOrSummaryRow(raw: string) {
@@ -205,49 +217,77 @@ const LIQUIDATION_OCR_ALIASES: Record<string, string> = {
   fues: "UPS",
   ues: "UPS",
   ups: "UPS",
+  joes: "UPS",
+  ws: "UPS",
   pockingstation: "DOCKING STATION",
   dockingstation: "DOCKING STATION",
   dockmestation: "DOCKING STATION",
   dockmesration: "DOCKING STATION",
+  ipockmostation: "DOCKING STATION",
+  pockmostaton: "DOCKING STATION",
+  pockmostation: "DOCKING STATION",
   harddrive: "HARD DRIVE",
   harddrve: "HARD DRIVE",
   haarddrve: "HARD DRIVE",
+  woorve: "HARD DRIVE",
+  woodrve: "HARD DRIVE",
   wallmount: "WALL MOUNT",
   waemount: "WALL MOUNT",
   wawoont: "WALL MOUNT",
   wanwounr: "WALL MOUNT",
+  wacwounr: "WALL MOUNT",
+  wammoowr: "WALL MOUNT",
   fwaumount: "WALL MOUNT",
   headset: "HEADSET",
   heapset: "HEADSET",
   fheapset: "HEADSET",
   nemoser: "HEADSET",
   whemoser: "HEADSET",
+  jwvemter: "HEADSET",
+  weoser: "HEADSET",
   acadapter: "AC ADAPTER",
   acapapter: "AC ADAPTER",
   achomrer: "AC ADAPTER",
+  rcaowrer: "AC ADAPTER",
   tonercartridge: "TONER CARTRIDGE",
   tonercarirdge: "TONER CARTRIDGE",
   tonercartrdge: "TONER CARTRIDGE",
+  vovemcartrbee: "TONER CARTRIDGE",
+  vovemcartbee: "TONER CARTRIDGE",
   transceiver: "TRANSCEIVER",
   tramscewer: "TRANSCEIVER",
   transcewer: "TRANSCEIVER",
+  vranscewer: "TRANSCEIVER",
   xeveoaro: "KEYBOARD",
   xeveoars: "KEYBOARD",
   keveoaro: "KEYBOARD",
   keveoars: "KEYBOARD",
+  jkevaomrs: "KEYBOARD",
+  weveown: "KEYBOARD",
   fiaeror: "LAPTOP",
   laeror: "LAPTOP",
+  joeror: "LAPTOP",
   fwemory: "MEMORY",
   wewory: "MEMORY",
+  weworv: "MEMORY",
   fwonmor: "MONITOR",
   wowmor: "MONITOR",
   wowtor: "MONITOR",
+  wonmor: "MONITOR",
+  wonton: "MONITOR",
   oescror: "DESKTOP",
   oesktop: "DESKTOP",
+  bescor: "DESKTOP",
+  tbescor: "DESKTOP",
   stvius: "STYLUS",
   svius: "STYLUS",
+  svis: "STYLUS",
   eartery: "BATTERY",
   eatery: "BATTERY",
+  eamenv: "BATTERY",
+  inverter: "INVERTER",
+  jwvemrer: "INVERTER",
+  ttweworv: "MEMORY",
 };
 
 const COO_OCR_FIX: Record<string, string> = {
@@ -262,18 +302,24 @@ const COO_OCR_FIX: Record<string, string> = {
   vm: "VN",
   wx: "MX",
   mx: "MX",
+  wv: "MY",
+  ww: "TW",
   tw: "TW",
   th: "TH",
   my: "MY",
   ny: "MY",
+  tn: "TH",
 };
 
-function correctLiquidationProductName(raw: string) {
+function matchLiquidationProduct(
+  raw: string,
+  options?: { minScore?: number },
+): { name: string; score: number } | null {
   const compact = lettersOnly(raw);
-  if (compact.length < 3) return raw.trim();
+  if (compact.length < 3) return null;
   const aliased = LIQUIDATION_OCR_ALIASES[compact];
-  if (aliased) return aliased;
-  let best = raw.trim();
+  if (aliased) return { name: aliased, score: 1 };
+  let best: string | null = null;
   let bestScore = 0;
   for (const name of LIQUIDATION_PRODUCT_CATALOG) {
     const score = similarityRatio(compact, lettersOnly(name));
@@ -282,7 +328,15 @@ function correctLiquidationProductName(raw: string) {
       best = name;
     }
   }
-  return bestScore >= 0.62 ? best : raw.trim().replace(/\s+/g, " ");
+  const minScore = options?.minScore ?? 0.62;
+  if (!best || bestScore < minScore) return null;
+  return { name: best, score: bestScore };
+}
+
+function correctLiquidationProductName(raw: string) {
+  const matched = matchLiquidationProduct(raw, { minScore: 0.55 });
+  if (matched) return matched.name;
+  return raw.trim().replace(/\s+/g, " ");
 }
 
 function repairOcrTariffToken(raw: string) {
@@ -388,6 +442,140 @@ function normalizeLiquidationCoo(raw: string | null | undefined) {
 }
 
 /**
+ * Heavily garbled browser-OCR liquidation rows, e.g.:
+ * 5 Ipockmostation | sow] wn | eermmomn |
+ * = wooRve | #is000] pn | eeviroanss |
+ * Recover catalog product + qty/COO when money/HTS tokens are illegible.
+ */
+function parseGarbledLiquidationPipeRow(
+  raw: string,
+  meta: {
+    documentId?: string | null;
+    segments?: OcrTextSegment[];
+    extractionMethod?: string | null;
+    pageNumber: number | null;
+    lineIndex: number;
+    sectionLabel?: string | null;
+  },
+): ExtractedLine | null {
+  if (!raw.includes("|")) return null;
+
+  const cells = raw
+    .split("|")
+    .map((part) => part.replace(/[\[\]~>~+=]+/g, " ").replace(/\s+/g, " ").trim())
+    .filter(Boolean);
+  if (cells.length < 2) return null;
+
+  let quantity: number | null = null;
+  let productRaw = "";
+  let moneyRaw: string | null = null;
+  let countryOfOrigin: string | null = null;
+  let tariffRaw: string | null = null;
+  let productCellIndex = 0;
+
+  const qtyOnly = cells[0]!.match(/^(\d{1,4})$/);
+  const qtyProduct = cells[0]!.match(/^(\d{1,4})\s+(.+)$/);
+  if (qtyOnly && cells.length >= 2) {
+    quantity = parseNumberCell(qtyOnly[1]);
+    productRaw = cells[1]!.trim();
+    productCellIndex = 1;
+  } else if (qtyProduct) {
+    quantity = parseNumberCell(qtyProduct[1]);
+    productRaw = qtyProduct[2]!.trim();
+  } else {
+    productRaw = cells[0]!.replace(/^[^A-Za-z0-9]+/, "").trim();
+    const leadingQty = productRaw.match(/^(\d{1,4})\b/);
+    if (leadingQty) {
+      quantity = parseNumberCell(leadingQty[1]);
+      productRaw = productRaw.slice(leadingQty[0].length).trim();
+    }
+  }
+
+  // Drop leading single-letter OCR noise ("T bescor", "TT weworv").
+  productRaw = productRaw.replace(/^[A-Za-z]\s+/, "").replace(/^[A-Za-z]{1,2}\s+(?=[A-Za-z]{4,})/, "").trim();
+
+  // Remaining cells: money, COO, tariff (often fused as "sow] wn").
+  for (let i = 0; i < cells.length; i += 1) {
+    if (i === 0 || i === productCellIndex) continue;
+    const cell = cells[i]!;
+    const tokens = cell.split(/\s+/).filter(Boolean);
+    for (const token of tokens) {
+      const coo = normalizeLiquidationCoo(token);
+      if (coo && !countryOfOrigin) {
+        countryOfOrigin = coo;
+        continue;
+      }
+      const asMoney = parseLiquidationMoney(token);
+      if (asMoney != null && moneyRaw == null) {
+        moneyRaw = token;
+        continue;
+      }
+      if (/[0-9SsOoIlZzAaBbGgTt]/.test(token) && token.length >= 6 && !tariffRaw) {
+        tariffRaw = token;
+      }
+    }
+  }
+
+  // Loose COO threshold when a known COO token is present on the row.
+  const matched = matchLiquidationProduct(productRaw, {
+    minScore: countryOfOrigin ? 0.42 : 0.5,
+  });
+  if (!matched) return null;
+
+  const description = matched.name;
+  const lineTotal = parseLiquidationMoney(moneyRaw);
+  const documentHtsCode = formatTariffDigits(tariffRaw);
+  // Require at least one corroborating field so random OCR noise is not a row.
+  if (quantity == null && !countryOfOrigin && lineTotal == null && !documentHtsCode) {
+    return null;
+  }
+
+  return {
+    lineKey: `line-${meta.lineIndex + 1}`,
+    sku: null,
+    description,
+    quantity,
+    unitOfMeasure: null,
+    unitPrice: null,
+    lineTotal,
+    countryOfOrigin,
+    documentHtsCode,
+    productName: description,
+    sectionLabel: meta.sectionLabel ?? null,
+    selected: true,
+    reviewStatus:
+      quantity == null || !documentHtsCode ? "needs_review" : "extracted",
+    pageNumber: meta.pageNumber,
+    sources: {
+      description: cellSource(
+        description,
+        meta.documentId,
+        meta.segments,
+        meta.extractionMethod,
+      ),
+      quantity: cellSource(
+        quantity == null ? null : String(quantity),
+        meta.documentId,
+        meta.segments,
+        meta.extractionMethod,
+      ),
+      countryOfOrigin: cellSource(
+        countryOfOrigin,
+        meta.documentId,
+        meta.segments,
+        meta.extractionMethod,
+      ),
+      documentHtsCode: cellSource(
+        documentHtsCode,
+        meta.documentId,
+        meta.segments,
+        meta.extractionMethod,
+      ),
+    },
+  };
+}
+
+/**
  * Liquidation / bid packing export rows (OCR or digital), e.g.:
  * 3 DOCKING STATION $190.00 VN 8473.30.2000
  * | 5 [HARDDRIVE | 1.35000] PH | 8471704065 |
@@ -400,6 +588,7 @@ function parseLiquidationExportRow(
     extractionMethod?: string | null;
     pageNumber: number | null;
     lineIndex: number;
+    sectionLabel?: string | null;
   },
 ): ExtractedLine | null {
   if (
@@ -409,6 +598,9 @@ function parseLiquidationExportRow(
   ) {
     return null;
   }
+
+  const garbled = parseGarbledLiquidationPipeRow(raw, meta);
+  if (garbled) return garbled;
 
   const normalized = raw
     .replace(/[\[\]|>~=]+/g, " ")
@@ -448,6 +640,7 @@ function parseLiquidationExportRow(
         countryOfOrigin: null,
         documentHtsCode,
         productName: description,
+        sectionLabel: meta.sectionLabel ?? null,
         selected: true,
         reviewStatus:
           quantity == null || !documentHtsCode ? "needs_review" : "extracted",
@@ -491,6 +684,7 @@ function parseLiquidationExportRow(
       countryOfOrigin,
       documentHtsCode,
       productName: description,
+      sectionLabel: meta.sectionLabel ?? null,
       selected: true,
       reviewStatus: !documentHtsCode ? "needs_review" : "extracted",
       pageNumber: meta.pageNumber,
@@ -539,6 +733,7 @@ function parseLiquidationExportRow(
     countryOfOrigin,
     documentHtsCode,
     productName: description,
+    sectionLabel: meta.sectionLabel ?? null,
     selected: true,
     reviewStatus: !documentHtsCode ? "needs_review" : "extracted",
     pageNumber: meta.pageNumber,
@@ -947,11 +1142,19 @@ export function recognizeProductTable(input: {
   let headerRowFound = false;
   let pendingDescription: string | null = null;
   let currentPageHint: number | null = null;
+  let currentSectionLabel: string | null = null;
 
   for (const raw of rawLines) {
     const pageMarker = raw.match(/^---\s*Page\s+(\d+)\s*---$/i);
     if (pageMarker) {
       currentPageHint = Number(pageMarker[1]);
+      continue;
+    }
+
+    const sectionLabel = parseSectionLabel(raw);
+    if (sectionLabel) {
+      currentSectionLabel = sectionLabel;
+      pendingDescription = null;
       continue;
     }
 
@@ -1097,6 +1300,7 @@ export function recognizeProductTable(input: {
         extractionMethod: input.extractionMethod,
         pageNumber: currentPageHint,
         lineIndex: lines.length,
+        sectionLabel: currentSectionLabel,
       };
       const looseLine =
         input.mode === "packing_list"
@@ -1134,6 +1338,7 @@ export function recognizeProductTable(input: {
         extractionMethod: input.extractionMethod,
         pageNumber: currentPageHint,
         lineIndex: lines.length,
+        sectionLabel: currentSectionLabel,
       };
       // Liquidation/bid export rows are denser than generic whitespace tables —
       // prefer the dedicated parser even after headers were detected.

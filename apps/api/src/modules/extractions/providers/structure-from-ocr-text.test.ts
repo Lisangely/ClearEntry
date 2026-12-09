@@ -60,6 +60,8 @@ describe("structureFromOcrText", () => {
     expect(result.status).toBe("ready_for_review");
     expect(result.extractionKind).toBe("customs_product_list");
     expect(result.packingList?.lines.length).toBeGreaterThanOrEqual(3);
+    expect(result.packingList?.supplier).toMatch(/liquidation/i);
+    expect(result.packingList?.consignee).toBe("Export");
     expect(result.errors).toEqual([]);
   });
 
