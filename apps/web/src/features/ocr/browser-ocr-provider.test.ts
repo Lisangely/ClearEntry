@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { BrowserOCRProvider } from "./browser-ocr-provider";
 import { scoreUsableOcrText } from "./ocr-text-score";
+import { shouldPreferPdfTextLayer } from "./pdf-page-renderer";
 import { BROWSER_OCR_CORE_PATH_CANDIDATES } from "./tesseract-page-ocr";
 
 describe("BrowserOCRProvider", () => {
@@ -46,6 +47,14 @@ describe("BrowserOCRProvider", () => {
         "3 DOCKING STATION $190.00 VN 8473.30.2000\n5 HARD DRIVE $1350.00 PH 8471.70.4065",
       ),
     ).toBeGreaterThan(400);
+  });
+
+  it("prefers PDF text layer for TD Synnex digital export tables", () => {
+    expect(
+      shouldPreferPdfTextLayer(
+        "QTY. Product\tExt.Bid\tCOO\tTariff Code\n2\tMOUSE\t72.00\tCN\t8471.60.9050",
+      ),
+    ).toBe(true);
   });
 
   it("pins core CDN to tesseract.js-core@7 relaxedsimd/simd lstm builds", () => {
