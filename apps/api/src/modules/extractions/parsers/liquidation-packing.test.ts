@@ -168,6 +168,66 @@ describe("liquidation packing export recognition", () => {
     expect(byName["BATTERY"]?.lineTotal).toBe(250);
   });
 
+  it("recovers qty/COO/Ext.Bid from live fused-cell browser OCR rows", () => {
+    const text = `
+| 3 DOCKING STATION, | $190.00] VN | 8473.30.2000 |
+PS HARDDRIVE | S1,350.00] PH | 8471.70.4065 |
+[4 inverter | 8900.00} cn | 8504.40.9570 |
+pt KEYBOARD 8120.00] CN | 8471.60.2000 |
+| 8 fMoNITOR, $700.00] cN | 8528.59.0000 |
+po fups $530.00] PH | 8504.40.6007 |
+pt Wate MouNT $150.00] CN] 8302.50.0000 |
+| 200 HEADSET. 83,000.00] MX] 8518.30.2000 |
+pot AC ADAPTER 812.00] CN | 9019.10.2035 |
+po BATTERY | $250.00] vn | 8513.10.4000 |
+[4 | ues | $970.00] P| 8504.40.6007 |
+`.trim();
+    const table = recognizeProductTable({
+      text,
+      mode: "packing_list",
+      extractionMethod: "local_ocr",
+    });
+    const byName = Object.fromEntries(
+      table.lines.map((line) => [line.description ?? "", line]),
+    );
+    expect(byName["HARD DRIVE"]?.quantity).toBe(5);
+    expect(byName["HARD DRIVE"]?.lineTotal).toBe(1350);
+    expect(byName["HARD DRIVE"]?.countryOfOrigin).toBe("PH");
+    expect(byName["INVERTER"]?.lineTotal).toBe(900);
+    expect(byName["KEYBOARD"]?.quantity).toBe(1);
+    expect(byName["KEYBOARD"]?.lineTotal).toBe(120);
+    expect(byName["KEYBOARD"]?.countryOfOrigin).toBe("CN");
+    expect(byName["MONITOR"]?.quantity).toBe(8);
+    expect(byName["MONITOR"]?.lineTotal).toBe(700);
+    expect(byName["MONITOR"]?.countryOfOrigin).toBe("CN");
+    expect(byName["WALL MOUNT"]?.quantity).toBe(1);
+    expect(byName["WALL MOUNT"]?.lineTotal).toBe(150);
+    expect(byName["WALL MOUNT"]?.countryOfOrigin).toBe("CN");
+    expect(byName["HEADSET"]?.lineTotal).toBe(3000);
+    expect(byName["AC ADAPTER"]?.quantity).toBe(1);
+    expect(byName["AC ADAPTER"]?.lineTotal).toBe(12);
+    expect(byName["AC ADAPTER"]?.countryOfOrigin).toBe("CN");
+    expect(byName["BATTERY"]?.lineTotal).toBe(250);
+    expect(byName["BATTERY"]?.countryOfOrigin).toBe("VN");
+    const upsRows = table.lines.filter((line) => line.description === "UPS");
+    expect(
+      upsRows.some(
+        (line) =>
+          line.quantity === 1 &&
+          line.lineTotal === 530 &&
+          line.countryOfOrigin === "PH",
+      ),
+    ).toBe(true);
+    expect(
+      upsRows.some(
+        (line) =>
+          line.quantity === 4 &&
+          line.lineTotal === 970 &&
+          line.countryOfOrigin === "PH",
+      ),
+    ).toBe(true);
+  });
+
   it("extractPackingListFromPdfText returns reviewable lines for liquidation OCR", () => {
     const parsed = extractPackingListFromPdfText(OCR_SPARSE_SAMPLE, {
       extractionMethod: "local_ocr",

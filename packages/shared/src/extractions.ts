@@ -449,6 +449,57 @@ export function recalculateLineMajor(
   return fromMinorUnits(minor);
 }
 
+/**
+ * Customs schedules (Liquidation) often have Ext.Bid as lineTotal without a
+ * printed unit price. Preserve Ext.Bid and derive unit price when qty exists
+ * so Review "Value" is not wiped by qty×unit recalculation.
+ */
+export function resolveExtractedLineAmounts(line: {
+  quantity: number | null;
+  unitPrice: number | null;
+  lineTotal: number | null;
+}): {
+  quantity: number | null;
+  unitPrice: number | null;
+  lineTotal: number | null;
+} {
+  const quantity =
+    line.quantity != null && Number.isFinite(line.quantity)
+      ? line.quantity
+      : null;
+  let unitPrice =
+    line.unitPrice != null && Number.isFinite(line.unitPrice)
+      ? line.unitPrice
+      : null;
+  let lineTotal =
+    line.lineTotal != null && Number.isFinite(line.lineTotal)
+      ? line.lineTotal
+      : null;
+
+  if (unitPrice != null && quantity != null) {
+    return {
+      quantity,
+      unitPrice,
+      lineTotal: recalculateLineMajor(quantity, unitPrice),
+    };
+  }
+
+  if (lineTotal != null && quantity != null && quantity > 0 && unitPrice == null) {
+    unitPrice = Math.round((lineTotal / quantity) * 100) / 100;
+    return { quantity, unitPrice, lineTotal };
+  }
+
+  if (lineTotal != null && unitPrice == null) {
+    return { quantity, unitPrice: null, lineTotal };
+  }
+
+  return {
+    quantity,
+    unitPrice,
+    lineTotal: recalculateLineMajor(quantity, unitPrice),
+  };
+}
+
 export function calculateInvoiceProductTotalMajor(lines: ExtractedLine[]): number {
   const minors = lines
     .filter((line) => line.selected !== false)

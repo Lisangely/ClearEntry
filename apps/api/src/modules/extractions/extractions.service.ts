@@ -11,7 +11,7 @@ import {
   packingRequiredMissing,
   productDescriptionFromExtractedLine,
   productNameFromExtractedLine,
-  recalculateLineMajor,
+  resolveExtractedLineAmounts,
   toMinorUnits,
   type ExtractedInvoice,
   type ExtractedLine,
@@ -81,12 +81,17 @@ function normalizeOptional(value: string | null | undefined) {
 }
 
 function withRecalculatedLines(lines: ExtractedLine[]): ExtractedLine[] {
-  return lines.map((line) => ({
-    ...line,
-    selected: line.selected !== false,
-    manuallyEdited: Boolean(line.manuallyEdited),
-    lineTotal: recalculateLineMajor(line.quantity, line.unitPrice),
-  }));
+  return lines.map((line) => {
+    const amounts = resolveExtractedLineAmounts(line);
+    return {
+      ...line,
+      selected: line.selected !== false,
+      manuallyEdited: Boolean(line.manuallyEdited),
+      quantity: amounts.quantity,
+      unitPrice: amounts.unitPrice,
+      lineTotal: amounts.lineTotal,
+    };
+  });
 }
 
 function yieldEventLoop() {

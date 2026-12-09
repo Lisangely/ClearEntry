@@ -12,7 +12,7 @@ import {
   calculateInvoiceProductTotalMajor,
   extractionStatusLabel,
   formatMinorAsCurrency,
-  recalculateLineMajor,
+  resolveExtractedLineAmounts,
   toMinorUnits,
   type DocumentExtraction,
   type DocumentSelection,
@@ -147,11 +147,16 @@ export function InvoiceExtractionReviewPage() {
       data.invoice.invoiceTotal == null ? "" : String(data.invoice.invoiceTotal),
     );
     setLines(
-      data.invoice.lines.map((line) => ({
-        ...line,
-        selected: line.selected !== false,
-        lineTotal: recalculateLineMajor(line.quantity, line.unitPrice),
-      })),
+      data.invoice.lines.map((line) => {
+        const amounts = resolveExtractedLineAmounts(line);
+        return {
+          ...line,
+          selected: line.selected !== false,
+          quantity: amounts.quantity,
+          unitPrice: amounts.unitPrice,
+          lineTotal: amounts.lineTotal,
+        };
+      }),
     );
     setAcknowledgeWarnings(data.warningsAcknowledged);
     setDirty(false);
@@ -282,7 +287,10 @@ export function InvoiceExtractionReviewPage() {
           ...patch,
           manuallyEdited: true,
         };
-        next.lineTotal = recalculateLineMajor(next.quantity, next.unitPrice);
+        const amounts = resolveExtractedLineAmounts(next);
+        next.quantity = amounts.quantity;
+        next.unitPrice = amounts.unitPrice;
+        next.lineTotal = amounts.lineTotal;
         return next;
       }),
     );
