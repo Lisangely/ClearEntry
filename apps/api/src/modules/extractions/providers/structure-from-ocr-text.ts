@@ -256,18 +256,18 @@ export function structureFromOcrText(
         combinedText,
         input.documentId,
       );
+      // Browser OCR always opens Review when any text exists — table misses are
+      // recoverable manually. Hard-fail only when OCR produced no usable text.
+      const tableMisses = customs.errors.filter(
+        (issue) => issue.code === "table_not_detected",
+      );
       const blockingErrors = customs.errors.filter(
-        (issue) =>
-          issue.code !== "table_not_detected" ||
-          customs.packingList.lines.length === 0,
+        (issue) => issue.code !== "table_not_detected",
       );
       return {
         provider: "browser_ocr",
         format,
-        status:
-          blockingErrors.length > 0 && customs.packingList.lines.length === 0
-            ? "failed"
-            : "ready_for_review",
+        status: "ready_for_review",
         extractionKind: "customs_product_list",
         invoice: emptyInvoiceResult(),
         packingList: customs.packingList,
@@ -281,11 +281,20 @@ export function structureFromOcrText(
             severity: "warning" as const,
           },
           ...customs.warnings,
-          ...customs.errors
-            .filter((issue) => !blockingErrors.includes(issue))
-            .map((issue) => ({ ...issue, severity: "warning" as const })),
+          ...tableMisses.map((issue) => ({
+            ...issue,
+            severity: "warning" as const,
+            message:
+              customs.packingList.lines.length === 0
+                ? `${issue.message} Open Review to enter product rows manually.`
+                : issue.message,
+          })),
+          ...blockingErrors.map((issue) => ({
+            ...issue,
+            severity: "warning" as const,
+          })),
         ],
-        errors: blockingErrors,
+        errors: [],
         missingFields: customs.missingFields,
         rawTextExcerpt: combinedText.slice(0, 4000),
         modelId: `browser-ocr:${env.ocrLanguage}`,
@@ -295,23 +304,16 @@ export function structureFromOcrText(
     }
 
     const parsed = extractPackingListFromPdfText(combinedText, parseOptions);
-    const hasHeaderSignal = Boolean(
-      parsed.packingList.packingListNumber ||
-        parsed.packingList.supplier ||
-        parsed.packingList.consignee,
+    const tableMisses = parsed.errors.filter(
+      (issue) => issue.code === "table_not_detected",
     );
     const blockingErrors = parsed.errors.filter(
-      (issue) =>
-        issue.code !== "table_not_detected" ||
-        (!hasHeaderSignal && parsed.packingList.lines.length === 0),
+      (issue) => issue.code !== "table_not_detected",
     );
     return {
       provider: "browser_ocr",
       format,
-      status:
-        blockingErrors.length > 0 && parsed.packingList.lines.length === 0
-          ? "failed"
-          : "ready_for_review",
+      status: "ready_for_review",
       extractionKind: "packing_list",
       invoice: emptyInvoiceResult(),
       packingList: parsed.packingList,
@@ -319,11 +321,20 @@ export function structureFromOcrText(
       warnings: [
         ...ocrWarnings,
         ...parsed.warnings,
-        ...parsed.errors
-          .filter((issue) => !blockingErrors.includes(issue))
-          .map((issue) => ({ ...issue, severity: "warning" as const })),
+        ...tableMisses.map((issue) => ({
+          ...issue,
+          severity: "warning" as const,
+          message:
+            parsed.packingList.lines.length === 0
+              ? `${issue.message} Open Review to enter product rows manually.`
+              : issue.message,
+        })),
+        ...blockingErrors.map((issue) => ({
+          ...issue,
+          severity: "warning" as const,
+        })),
       ],
-      errors: blockingErrors,
+      errors: [],
       missingFields: parsed.missingFields,
       rawTextExcerpt: combinedText.slice(0, 4000),
       modelId: `browser-ocr:${env.ocrLanguage}`,

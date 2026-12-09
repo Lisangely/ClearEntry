@@ -330,7 +330,15 @@ export function ShipmentDocumentsPanel({
         pushToast({
           tone: "success",
           title: "Scan ready for review",
-          description: finished.progressLabel,
+          description:
+            finished.progressLabel ||
+            "Browser OCR finished. Open Review Extracted Data to verify rows.",
+        });
+      } else if (finished.status === "cancelled") {
+        pushToast({
+          tone: "info",
+          title: "Scan cancelled",
+          description: finished.progressLabel || "Browser OCR was cancelled.",
         });
       } else {
         pushToast({
@@ -338,7 +346,7 @@ export function ShipmentDocumentsPanel({
           title: "Scan failed",
           description:
             finished.errorMessage ??
-            "Browser OCR did not produce a usable extraction. Try Scan Document again.",
+            "Browser OCR did not produce usable text. Try Scan Document again, or enter rows manually in Review if a prior extraction exists.",
         });
       }
     } catch (err) {

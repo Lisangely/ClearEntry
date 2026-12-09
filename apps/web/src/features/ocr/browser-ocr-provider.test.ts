@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { BrowserOCRProvider } from "./browser-ocr-provider";
+import { scoreUsableOcrText } from "./ocr-text-score";
 
 describe("BrowserOCRProvider", () => {
   it("skips unsupported mime types without inventing text", async () => {
@@ -26,5 +27,14 @@ describe("BrowserOCRProvider", () => {
     });
     expect(result.cancelled).toBe(true);
     expect(result.pages).toEqual([]);
+  });
+
+  it("scores Liquidation-like sparse OCR higher than garbage", () => {
+    const sparse =
+      "| 3 |DOCKINGSTATION | $190.00] VN | 8473.30.2000 | |\n| 5 |HARDDRIVE | $1350.00] PH | 8471.70.4065 | |";
+    const garbage = "[FEB, 26 |\n5 Ipockmostation | sow] wn | eermmomn | |";
+    expect(scoreUsableOcrText(sparse)).toBeGreaterThan(
+      scoreUsableOcrText(garbage),
+    );
   });
 });

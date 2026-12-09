@@ -96,11 +96,21 @@ export class BrowserOCRProvider {
 
           let bitmap: ImageBitmap | null = null;
           try {
+            options.onProgress?.({
+              pageNumber,
+              pageCount,
+              label: `Rendering page ${pageNumber} of ${pageCount} for Browser OCR`,
+            });
             const rendered = await renderPdfPageToImageBitmap(pdf, pageNumber, {
-              maxEdgePx: 1400,
+              maxEdgePx: 2200,
             });
             bitmap = rendered.bitmap;
             throwIfAborted(signal);
+            options.onProgress?.({
+              pageNumber,
+              pageCount,
+              label: `Running Browser OCR (page ${pageNumber} of ${pageCount})`,
+            });
             const page = await recognizePageBitmap(
               worker,
               bitmap,
@@ -115,6 +125,11 @@ export class BrowserOCRProvider {
               pageNumber,
               text: "",
               status: "failed",
+            });
+            options.onProgress?.({
+              pageNumber,
+              pageCount,
+              label: `Browser OCR failed on page ${pageNumber} of ${pageCount}`,
             });
           } finally {
             bitmap?.close();
