@@ -102,7 +102,8 @@ export class BrowserOCRProvider {
               label: `Rendering page ${pageNumber} of ${pageCount} for Browser OCR`,
             });
             const rendered = await renderPdfPageToImageBitmap(pdf, pageNumber, {
-              maxEdgePx: 2200,
+              // Dense Liquidation schedules need sharper glyphs than generic scans.
+              maxEdgePx: 2600,
             });
             bitmap = rendered.bitmap;
             throwIfAborted(signal);

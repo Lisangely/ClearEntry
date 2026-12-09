@@ -8,6 +8,7 @@ const BROWSER_OCR_PSM_CHAIN = [
   PSM.SPARSE_TEXT,
   PSM.SINGLE_BLOCK,
   PSM.SINGLE_COLUMN,
+  PSM.AUTO,
 ] as const;
 
 export async function createBrowserTesseractWorker(
@@ -24,11 +25,32 @@ export async function createBrowserTesseractWorker(
   });
 }
 
-export async function recognizePageBitmap(
+function applyContrastBoost(context: CanvasRenderingContext2D, canvas: HTMLCanvasElement) {
+  const image = context.getImageData(0, 0, canvas.width, canvas.height);
+  const data = image.data;
+  for (let i = 0; i < data.length; i += 4) {
+    const gray = data[i]! * 0.299 + data[i + 1]! * 0.587 + data[i + 2]! * 0.114;
+    // Stronger binarize-ish boost for dense scanned schedules.
+    const boosted =
+      gray < 150 ? Math.max(0, gray * 0.72) : Math.min(255, gray * 1.15 + 12);
+    data[i] = boosted;
+    data[i + 1] = boosted;
+    data[i + 2] = boosted;
+  }
+  context.putImageData(image, 0, 0);
+}
+
+type OcrCandidate = {
+  text: string;
+  confidence: number | null;
+  segments: BrowserOcrPage["segments"];
+  score: number;
+};
+
+async function recognizeCanvasVariants(
   worker: Worker,
   bitmap: ImageBitmap,
-  pageNumber: number,
-): Promise<BrowserOcrPage> {
+): Promise<OcrCandidate> {
   const canvas = document.createElement("canvas");
   canvas.width = bitmap.width;
   canvas.height = bitmap.height;
@@ -36,83 +58,94 @@ export async function recognizePageBitmap(
   if (!context) {
     throw new Error("Unable to create canvas context for OCR");
   }
+
+  let best: OcrCandidate = {
+    text: "",
+    confidence: null,
+    segments: [],
+    score: -1,
+  };
+
   try {
-    context.drawImage(bitmap, 0, 0);
-    // Mild contrast boost helps dense scanned schedules without inventing pixels.
-    try {
-      const image = context.getImageData(0, 0, canvas.width, canvas.height);
-      const data = image.data;
-      for (let i = 0; i < data.length; i += 4) {
-        const gray = data[i]! * 0.299 + data[i + 1]! * 0.587 + data[i + 2]! * 0.114;
-        const boosted = gray < 140 ? Math.max(0, gray * 0.85) : Math.min(255, gray * 1.08);
-        data[i] = boosted;
-        data[i + 1] = boosted;
-        data[i + 2] = boosted;
+    const variants: Array<"raw" | "contrast"> = ["raw", "contrast"];
+    for (const variant of variants) {
+      context.fillStyle = "#ffffff";
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.drawImage(bitmap, 0, 0);
+      if (variant === "contrast") {
+        try {
+          applyContrastBoost(context, canvas);
+        } catch {
+          // ImageData may throw on tainted canvases; skip this variant.
+          continue;
+        }
       }
-      context.putImageData(image, 0, 0);
-    } catch {
-      // ImageData may throw on tainted canvases; continue with raw render.
-    }
 
-    let bestText = "";
-    let bestConfidence: number | null = null;
-    let bestLines: BrowserOcrPage["segments"] = [];
-    let bestScore = -1;
-
-    for (const psm of BROWSER_OCR_PSM_CHAIN) {
-      await worker.setParameters({
-        tessedit_pageseg_mode: psm,
-        preserve_interword_spaces: "1",
-      });
-      const result = await worker.recognize(canvas);
-      const text = (result.data.text ?? "").trim();
-      const score = scoreUsableOcrText(text);
-      if (score > bestScore) {
-        bestScore = score;
-        bestText = text;
-        bestConfidence =
-          typeof result.data.confidence === "number"
-            ? result.data.confidence / 100
-            : null;
-        bestLines =
-          result.data.lines?.map((line, index) => {
-            const box = line.bbox;
-            const width = Math.max(bitmap.width, 1);
-            const height = Math.max(bitmap.height, 1);
-            return {
-              text: line.text?.trim() ?? "",
-              confidence:
-                typeof line.confidence === "number"
-                  ? line.confidence / 100
-                  : null,
-              readingOrder: index,
-              bbox: box
-                ? {
-                    x: box.x0 / width,
-                    y: box.y0 / height,
-                    width: Math.max(0, (box.x1 - box.x0) / width),
-                    height: Math.max(0, (box.y1 - box.y0) / height),
-                  }
-                : undefined,
-            };
-          }) ?? [];
+      for (const psm of BROWSER_OCR_PSM_CHAIN) {
+        await worker.setParameters({
+          tessedit_pageseg_mode: psm,
+          preserve_interword_spaces: "1",
+        });
+        const result = await worker.recognize(canvas);
+        const text = (result.data.text ?? "").trim();
+        const score = scoreUsableOcrText(text);
+        if (score > best.score) {
+          best = {
+            score,
+            text,
+            confidence:
+              typeof result.data.confidence === "number"
+                ? result.data.confidence / 100
+                : null,
+            segments:
+              result.data.lines?.map((line, index) => {
+                const box = line.bbox;
+                const width = Math.max(bitmap.width, 1);
+                const height = Math.max(bitmap.height, 1);
+                return {
+                  text: line.text?.trim() ?? "",
+                  confidence:
+                    typeof line.confidence === "number"
+                      ? line.confidence / 100
+                      : null,
+                  readingOrder: index,
+                  bbox: box
+                    ? {
+                        x: box.x0 / width,
+                        y: box.y0 / height,
+                        width: Math.max(0, (box.x1 - box.x0) / width),
+                        height: Math.max(0, (box.y1 - box.y0) / height),
+                      }
+                    : undefined,
+                };
+              }) ?? [],
+          };
+        }
+        // Early exit only when schedule tokens look genuinely readable.
+        if (score >= 700) return best;
       }
-      // Early exit when sparse OCR already looks strong.
-      if (score >= 400) break;
     }
-
-    return {
-      pageNumber,
-      text: bestText,
-      status: bestText ? "completed" : "failed",
-      meanConfidence: bestConfidence,
-      pageWidth: bitmap.width,
-      pageHeight: bitmap.height,
-      segments: (bestLines ?? []).filter((segment) => segment.text),
-    };
+    return best;
   } finally {
     context.clearRect(0, 0, canvas.width, canvas.height);
     canvas.width = 0;
     canvas.height = 0;
   }
+}
+
+export async function recognizePageBitmap(
+  worker: Worker,
+  bitmap: ImageBitmap,
+  pageNumber: number,
+): Promise<BrowserOcrPage> {
+  const best = await recognizeCanvasVariants(worker, bitmap);
+  return {
+    pageNumber,
+    text: best.text,
+    status: best.text ? "completed" : "failed",
+    meanConfidence: best.confidence,
+    pageWidth: bitmap.width,
+    pageHeight: bitmap.height,
+    segments: (best.segments ?? []).filter((segment) => segment.text),
+  };
 }

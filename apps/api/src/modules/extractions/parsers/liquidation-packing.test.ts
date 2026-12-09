@@ -47,6 +47,32 @@ const OCR_SPARSE_SAMPLE = `
 | 3 [|  waemount | $325.00] CN | 8302500000 | |
 `.trim();
 
+/** Live browser OCR excerpt from Liquidation_Feb25_Mar26 (garbled PSM). */
+const OCR_LIVE_GARBLED_SAMPLE = `
+[FEB, 26 |
+
+5 Ipockmostation | sow] wn | eermmomn | |
+= wooRve | #is000] pn | eeviroanss | |
++ Jwvemter | seooo] on | evadosso | |
+ Jkevaomrs | smow] on | eereoson | |
+ Joeror | wow] on ees | |
+ wewory | sooo] tw | eeeczoom | |
+ wonmor | ooo] on | ssassooo0 | |
+7 Joes | wow] pn | esvaaveoor | |
+[7 wacwounr | svoo0] on | sozsooo | |
+[| rcaowrer | seo] on [wwwmn]
+= | eamenv | moo] wn | esuroam | |
+ T bescor | swoo] wx | eeratono| |
+| pockmostaton | som] Tn | eerssozon | |
+[1 weoser | siooo] on | eeazn0] |
+5 | weveown | ow] on | eerieomn | |
+TT weworv | woo on | wwmonm | |
+wonton | sem] on | eeeesooo0 | |
+= svis | soo] ww | eereoaon | |
+| vovemcartRbeE | sion] wx | sesseezon | |
+[5 | vranscewer | sao] wv | esrezaos0 | |
+`.trim();
+
 describe("liquidation packing export recognition", () => {
   it("parses clean liquidation rows without LINE| markers", () => {
     const table = recognizeProductTable({
@@ -110,5 +136,24 @@ describe("liquidation packing export recognition", () => {
     );
     expect(parsed.packingList.lines.length).toBeGreaterThanOrEqual(5);
     expect(parsed.unsupported).toBe(false);
+  });
+
+  it("recovers multiple packing lines from live garbled Liquidation browser OCR", () => {
+    const table = recognizeProductTable({
+      text: OCR_LIVE_GARBLED_SAMPLE,
+      mode: "packing_list",
+      extractionMethod: "local_ocr",
+    });
+    expect(table.lines.length).toBeGreaterThanOrEqual(10);
+    const products = new Set(table.lines.map((line) => line.description));
+    expect(products.has("DOCKING STATION")).toBe(true);
+    expect(products.has("HARD DRIVE")).toBe(true);
+    expect(products.has("MEMORY")).toBe(true);
+    expect(products.has("MONITOR")).toBe(true);
+    expect(products.has("TRANSCEIVER")).toBe(true);
+    expect(products.has("DESKTOP")).toBe(true);
+    expect(
+      table.lines.some((line) => (line.sectionLabel ?? "").startsWith("FEB")),
+    ).toBe(true);
   });
 });

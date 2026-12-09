@@ -42,7 +42,8 @@ export async function renderPdfPageToImageBitmap(
   try {
     const base = page.getViewport({ scale: 1 });
     const longest = Math.max(base.width, base.height);
-    const scale = Math.min(3, maxEdgePx / Math.max(longest, 1));
+    // Allow up to ~4x so dense Liquidation schedules can reach ~2600px edges.
+    const scale = Math.min(4, maxEdgePx / Math.max(longest, 1));
     const viewport = page.getViewport({ scale });
     const canvas = document.createElement("canvas");
     canvas.width = Math.max(1, Math.floor(viewport.width));

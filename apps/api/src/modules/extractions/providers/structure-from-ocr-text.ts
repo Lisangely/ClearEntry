@@ -118,9 +118,43 @@ function combinePageText(pages: BrowserOcrPage[]): string {
     .join("\n\n");
 }
 
+function enrichLiquidationHeaderFields(input: {
+  text: string;
+  filename?: string | null;
+}) {
+  const filename = (input.filename ?? "").replace(/[_-]+/g, " ");
+  const text = input.text;
+  const shipmentReference =
+    filename.match(/liquidation[\w\s,]{0,40}/i)?.[0]?.trim() ??
+    text.match(/\bLiquidation\b[\w\s,]{0,40}/i)?.[0]?.trim() ??
+    null;
+  const packingListNumber =
+    filename.match(
+      /\b((?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*\s*\d{2,4}(?:\s*(?:-|to|–)\s*(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*\s*\d{2,4})?)/i,
+    )?.[1]?.trim() ?? null;
+  // Liquidation schedules rarely print Supplier/Consignee; surface schedule identity instead.
+  const supplier = shipmentReference
+    ? shipmentReference.replace(/\s+/g, " ").trim()
+    : /liquidation/i.test(filename)
+      ? "Liquidation schedule"
+      : null;
+  const consignee = /export/i.test(filename) || /export/i.test(text)
+    ? "Export"
+    : null;
+  return {
+    shipmentReference: shipmentReference
+      ? shipmentReference.replace(/\s+/g, " ").trim()
+      : packingListNumber,
+    packingListNumber,
+    supplier,
+    consignee,
+  };
+}
+
 function extractCustomsProductListFromText(
   combinedText: string,
   documentId?: string | null,
+  originalFilename?: string | null,
 ) {
   const warnings = [] as ExtractionProviderResult["warnings"];
   const errors = [] as ExtractionProviderResult["errors"];
@@ -145,8 +179,16 @@ function extractCustomsProductListFromText(
       "Structured customs product rows from browser OCR text (no server raster OCR).",
     severity: "warning",
   });
+  const header = enrichLiquidationHeaderFields({
+    text: combinedText,
+    filename: originalFilename,
+  });
   const packingList = {
     ...emptyPackingList(),
+    packingListNumber: header.packingListNumber,
+    supplier: header.supplier,
+    consignee: header.consignee,
+    shipmentReference: header.shipmentReference,
     lines,
     fieldStatuses: {},
   };
@@ -255,6 +297,7 @@ export function structureFromOcrText(
       const customs = extractCustomsProductListFromText(
         combinedText,
         input.documentId,
+        input.originalFilename,
       );
       // Browser OCR always opens Review when any text exists — table misses are
       // recoverable manually. Hard-fail only when OCR produced no usable text.
