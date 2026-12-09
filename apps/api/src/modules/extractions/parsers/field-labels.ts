@@ -323,11 +323,31 @@ export function normalizeHeaderToken(value: string) {
     .trim();
 }
 
+/**
+ * Split compound packing headers like "QTY. Product" / "RCVD. QTY. Product"
+ * so quantity and description map to separate columns.
+ */
+export function expandCompoundHeaderCell(header: string): string[] {
+  const trimmed = header.trim();
+  if (!trimmed) return [];
+  const qtyProduct = trimmed.match(
+    /^(?:RCVD\.?\s*)?(QTY\.?|QUANTITY)\s+(Product(?:\s+Description)?|Description|Goods)$/i,
+  );
+  if (qtyProduct) {
+    return [qtyProduct[1]!, qtyProduct[2]!];
+  }
+  return [trimmed];
+}
+
 export function mapHeaderToColumn(header: string): string | null {
   const normalized = normalizeHeaderToken(header);
   // Packing "Units Per Carton" is not a ClearEntry line column.
   if (/^units?\s+per\s+carton/.test(normalized)) {
     return null;
+  }
+  // "qty product" / "rcvd qty product" must not resolve to description via "product".
+  if (/^(?:rcvd\.?\s*)?qty\.?\s+product/.test(normalized)) {
+    return "quantity";
   }
   // Prefer longest exact alias match so "unit price" wins over shorter tokens.
   let best: { column: string; length: number } | null = null;

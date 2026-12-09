@@ -68,6 +68,10 @@ import {
   combineBrowserOcrText,
   structureFromOcrText,
 } from "./providers/structure-from-ocr-text";
+import {
+  shouldFallbackToEmbeddedPdfText,
+  structureFromEmbeddedPdfBuffer,
+} from "./providers/browser-ocr-pdf-fallback";
 import { isSpreadsheetDocument } from "./spreadsheet-document";
 
 async function getPdfPageTexts(
@@ -1226,7 +1230,7 @@ export function createExtractionJobsService(options?: {
       }
 
       const combinedText = combineBrowserOcrText(input.pages);
-      const result = structureFromOcrText({
+      let result = structureFromOcrText({
         combinedText,
         documentType: job.documentType,
         originalFilename: document.originalFilename,
@@ -1234,6 +1238,23 @@ export function createExtractionJobsService(options?: {
         ocrPages: input.pages,
         format: document.mimeType === "application/pdf" ? "pdf" : undefined,
       });
+
+      // Free Browser OCR often destroys digital PDF tabs → 0 packing lines.
+      // Fall back to embedded PDF text (same path as Extract Data) when empty.
+      if (shouldFallbackToEmbeddedPdfText(result, document.mimeType)) {
+        try {
+          const buffer = await storage.getObject(document.storageKey);
+          result = await structureFromEmbeddedPdfBuffer({
+            buffer,
+            documentType: job.documentType,
+            originalFilename: document.originalFilename,
+            documentId: document.id,
+            browserResult: result,
+          });
+        } catch {
+          // Keep browser OCR structuring when storage/PDF text read fails.
+        }
+      }
 
       const extractionId = await persistExtractionFromResult({
         documentId: document.id,

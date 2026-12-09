@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { PDFDocumentProxy } from "pdfjs-dist";
 import type {
   DocumentSelection,
   OcrSegmentDto,
@@ -6,7 +7,6 @@ import type {
 } from "@clearentry/shared";
 import { LoadingIndicator } from "@/components/loading-indicator";
 import { Button } from "@/components/ui/button";
-import { authorizedFetch } from "@/services/api";
 import { downloadDocumentFile, fetchDocumentBlob } from "@/services/documents";
 import {
   boxesIntersect,
@@ -14,6 +14,10 @@ import {
   mergeNormalizedBoxes,
   normalizedBoxFromPoints,
 } from "@/features/documents/selection-coordinates";
+import {
+  openPdfDocument,
+  renderPdfPageToObjectUrl,
+} from "@/features/ocr/pdf-page-renderer";
 
 export interface DocumentPreviewHighlight {
   locations: SourceLocation[];
@@ -88,6 +92,7 @@ export function DocumentPreviewPane({
   const [zoom, setZoom] = useState(1);
   const [rotation, setRotation] = useState<0 | 90 | 180 | 270>(0);
   const [usePageRender, setUsePageRender] = useState(false);
+  const [pdfEpoch, setPdfEpoch] = useState(0);
   const [draftSegmentIds, setDraftSegmentIds] = useState<string[]>([]);
   const [dragOrigin, setDragOrigin] = useState<{ x: number; y: number } | null>(
     null,
@@ -97,6 +102,7 @@ export function DocumentPreviewPane({
     y: number;
   } | null>(null);
   const pageRef = useRef<HTMLDivElement | null>(null);
+  const pdfRef = useRef<PDFDocumentProxy | null>(null);
 
   const highlightPage = highlight?.locations[0]?.pageNumber ?? null;
   const selecting = selectionMode !== "idle";
@@ -119,76 +125,142 @@ export function DocumentPreviewPane({
     setDragCurrent(null);
   }, [selectionMode, pageNumber]);
 
+  // Load PDF once via download URL (client PDF.js). Avoid Free /pages 502.
   useEffect(() => {
-    let revoked = false;
-    let createdUrl: string | null = null;
+    let cancelled = false;
+    let openedPdf: PDFDocumentProxy | null = null;
 
-    async function loadPreview() {
+    async function loadDocument() {
       if (!document?.previewable) {
         setObjectUrl(null);
         setError(null);
         setLoading(false);
+        setUsePageRender(false);
+        setPageCount(1);
+        pdfRef.current = null;
         return;
       }
 
+      const isPdf = document.mimeType === "application/pdf";
+      const isImage =
+        document.mimeType === "image/jpeg" ||
+        document.mimeType === "image/png";
+
       setLoading(true);
       setError(null);
-      setObjectUrl(null);
+      setObjectUrl((previous) => {
+        if (previous) URL.revokeObjectURL(previous);
+        return null;
+      });
+      setPageNumber(1);
 
       try {
-        const isPdf = document.mimeType === "application/pdf";
-        const isImage =
-          document.mimeType === "image/jpeg" ||
-          document.mimeType === "image/png";
-
         if (isPdf) {
-          const response = await authorizedFetch(
-            `/api/documents/${document.id}/pages/${pageNumber}`,
-          );
-          if (!response.ok) {
-            throw new Error(`Unable to render page (${response.status})`);
-          }
-          const blob = await response.blob();
-          createdUrl = URL.createObjectURL(blob);
-          setUsePageRender(true);
-          const countHeader = response.headers.get("X-Page-Count");
-          setPageCount(countHeader ? Number(countHeader) || 1 : 1);
-        } else if (isImage) {
           const blob = await fetchDocumentBlob(document, true);
-          createdUrl = URL.createObjectURL(blob);
+          if (cancelled) return;
+          const data = await blob.arrayBuffer();
+          if (cancelled) return;
+          openedPdf = await openPdfDocument(data);
+          if (cancelled) {
+            await openedPdf.destroy().catch(() => undefined);
+            return;
+          }
+          pdfRef.current = openedPdf;
+          setUsePageRender(true);
+          setPageCount(Math.max(1, openedPdf.numPages));
+          setPdfEpoch((value) => value + 1);
+        } else if (isImage) {
+          pdfRef.current = null;
+          const blob = await fetchDocumentBlob(document, true);
+          if (cancelled) return;
+          const url = URL.createObjectURL(blob);
           setUsePageRender(false);
           setPageCount(1);
+          setObjectUrl(url);
+          setLoading(false);
         } else {
+          pdfRef.current = null;
           const blob = await fetchDocumentBlob(document, true);
-          createdUrl = URL.createObjectURL(blob);
+          if (cancelled) return;
+          const url = URL.createObjectURL(blob);
           setUsePageRender(false);
+          setObjectUrl(url);
+          setLoading(false);
         }
-
-        if (revoked) {
-          if (createdUrl) URL.revokeObjectURL(createdUrl);
-          return;
-        }
-        setObjectUrl(createdUrl);
       } catch (err) {
-        setError(
-          err instanceof Error ? err.message : "Unable to preview document",
-        );
-      } finally {
-        if (!revoked) {
+        if (!cancelled) {
+          setError(
+            err instanceof Error ? err.message : "Unable to preview document",
+          );
           setLoading(false);
         }
       }
     }
 
-    void loadPreview();
+    void loadDocument();
 
     return () => {
-      revoked = true;
-      if (createdUrl) {
-        URL.revokeObjectURL(createdUrl);
+      cancelled = true;
+      const current = pdfRef.current;
+      pdfRef.current = null;
+      if (openedPdf && openedPdf !== current) {
+        void openedPdf.destroy().catch(() => undefined);
+      }
+      if (current) {
+        void current.destroy().catch(() => undefined);
       }
     };
-  }, [document, pageNumber]);
+  }, [document?.id, document?.mimeType, document?.previewable]);
+
+  // Render the active PDF page client-side whenever page changes.
+  useEffect(() => {
+    let cancelled = false;
+    let createdUrl: string | null = null;
+    const pdf = pdfRef.current;
+    if (!document?.previewable || document.mimeType !== "application/pdf") {
+      return;
+    }
+    if (!pdf) {
+      return;
+    }
+
+    async function renderPage() {
+      setLoading(true);
+      setError(null);
+      try {
+        const rendered = await renderPdfPageToObjectUrl(pdf!, pageNumber, {
+          maxEdgePx: 1600,
+        });
+        if (cancelled) {
+          URL.revokeObjectURL(rendered.objectUrl);
+          return;
+        }
+        createdUrl = rendered.objectUrl;
+        setObjectUrl((previous) => {
+          if (previous) URL.revokeObjectURL(previous);
+          return createdUrl;
+        });
+      } catch (err) {
+        if (!cancelled) {
+          setError(
+            err instanceof Error
+              ? err.message
+              : "Unable to render PDF page in browser",
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setLoading(false);
+        }
+      }
+    }
+
+    void renderPage();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [document?.id, document?.mimeType, document?.previewable, pageNumber, pdfEpoch]);
 
   const boxes = useMemo(() => {
     if (!highlight?.locations?.length) return [];

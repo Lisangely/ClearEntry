@@ -627,9 +627,23 @@ export function ShipmentDocumentsPanel({
                           : "neutral"
                   }
                 />
-                {scanJobs[row.id] ? (
+                {scanJobs[row.id] &&
+                !(
+                  // Avoid "Ready for Review" + "Failed" when Extract/prior scan
+                  // already produced a reviewable extraction (e.g. OCR network flake).
+                  (latestByDocument[row.id]?.status === "ready_for_review" ||
+                    latestByDocument[row.id]?.status === "in_review" ||
+                    latestByDocument[row.id]?.status === "approved") &&
+                  (scanJobs[row.id]!.status === "failed" ||
+                    scanJobs[row.id]!.status === "cancelled")
+                ) ? (
                   <StatusBadge
-                    label={scanJobs[row.id]!.progressLabel}
+                    label={
+                      scanJobs[row.id]!.status === "failed" &&
+                      scanJobs[row.id]!.errorMessage
+                        ? scanJobs[row.id]!.errorMessage!
+                        : scanJobs[row.id]!.progressLabel
+                    }
                     tone={
                       scanJobs[row.id]!.status === "completed" ||
                       scanJobs[row.id]!.status === "partial"
