@@ -299,6 +299,7 @@ const COO_OCR_FIX: Record<string, string> = {
   pn: "PH",
   ph: "PH",
   pm: "PH",
+  p: "PH",
   wn: "VN",
   vn: "VN",
   vm: "VN",
@@ -394,8 +395,28 @@ function formatTariffDigits(raw: string | null | undefined) {
 function parseLiquidationQtyToken(raw: string | null | undefined): number | null {
   if (!raw) return null;
   const trimmed = raw.trim();
-  // Sparse OCR often turns leading "1" into +, |, l, I, or t.
-  if (/^[+|lI!tT]$/.test(trimmed)) return 1;
+  // Sparse OCR often turns leading "1" into +, |, l, I, t, or "pt"/"po".
+  // "PS"/"S" is a common misread of "5".
+  const ocrQty: Record<string, number> = {
+    "+": 1,
+    "|": 1,
+    l: 1,
+    I: 1,
+    "!": 1,
+    t: 1,
+    T: 1,
+    pt: 1,
+    po: 1,
+    pot: 1,
+    pts: 1,
+    s: 5,
+    S: 5,
+    ps: 5,
+    PS: 5,
+  };
+  if (trimmed in ocrQty) return ocrQty[trimmed]!;
+  if (/^[pt]s$/i.test(trimmed)) return 5;
+  if (/^p(?:o|t|ot|ts)$/i.test(trimmed)) return 1;
   return parseNumberCell(trimmed);
 }
 
@@ -407,6 +428,16 @@ function parseLiquidationMoney(raw: string | null | undefined) {
   }
   const cleaned = trimmed.replace(/[^\d.,]/g, "");
   if (!cleaned || cleaned === "0" || /^0+$/.test(cleaned)) return null;
+
+  // "$120.00" / "$3,000.00" often OCR as "8120.00" / "83,000.00" (leading 8 = $).
+  // Only strip when no literal "$" survived and the remainder still looks like money.
+  if (!/\$/.test(trimmed) && /^8/.test(cleaned)) {
+    const stripped = cleaned.slice(1);
+    if (/\.\d{2}$/.test(stripped) || /,\d{3}/.test(stripped)) {
+      const major = parseMajorAmount(stripped);
+      if (major != null && major > 0 && major < 100_000) return major;
+    }
+  }
 
   // "$700.00" / "$320.00" often OCR without "$" as 670000 / 932000 (leading
   // 6–9 is the dollar-sign glyph). Strip that artifact before trailing-00.
@@ -494,9 +525,12 @@ const KNOWN_LIQUIDATION_COO = new Set([
 
 function normalizeLiquidationCoo(raw: string | null | undefined) {
   if (!raw) return null;
-  const fixed = COO_OCR_FIX[raw.trim().toLowerCase()];
+  // Strip trailing punctuation from OCR cells like "CN]" / "cN,".
+  const cleaned = raw.trim().replace(/[^A-Za-z]/g, "");
+  if (!cleaned) return null;
+  const fixed = COO_OCR_FIX[cleaned.toLowerCase()];
   if (fixed) return fixed;
-  const upper = raw.trim().toUpperCase();
+  const upper = cleaned.toUpperCase();
   if (!/^[A-Z]{2}$/.test(upper)) return null;
   return KNOWN_LIQUIDATION_COO.has(upper) ? upper : null;
 }
@@ -532,7 +566,8 @@ function parseGarbledLiquidationPipeRow(
         .trim(),
     )
     .filter(Boolean);
-  if (cells.length < 2) return null;
+  // One cell is enough when qty/product/money/COO fuse after pipes drop.
+  if (cells.length < 1) return null;
 
   let quantity: number | null = null;
   let productRaw = "";
@@ -541,8 +576,9 @@ function parseGarbledLiquidationPipeRow(
   let tariffRaw: string | null = null;
   let productCellIndex = 0;
 
-  const qtyOnly = cells[0]!.match(/^(\d{1,4}|[+|lI!tT])$/);
-  const qtyProduct = cells[0]!.match(/^(\d{1,4}|[+|lI!tT])\s+(.+)$/);
+  const qtyToken = String.raw`\d{1,4}|[+|lI!tT]|[pP][sSoOtT]{1,2}`;
+  const qtyOnly = cells[0]!.match(new RegExp(`^(${qtyToken})$`));
+  const qtyProduct = cells[0]!.match(new RegExp(`^(${qtyToken})\\s+(.+)$`));
   if (qtyOnly && cells.length >= 2) {
     quantity = parseLiquidationQtyToken(qtyOnly[1]);
     productRaw = cells[1]!.trim();
@@ -552,7 +588,9 @@ function parseGarbledLiquidationPipeRow(
     productRaw = qtyProduct[2]!.trim();
   } else {
     productRaw = cells[0]!.replace(/^[^A-Za-z0-9+]+/, "").trim();
-    const leadingQty = productRaw.match(/^(\d{1,4}|[+|lI!tT])\b/);
+    const leadingQty = productRaw.match(
+      new RegExp(`^(${qtyToken})\\b`),
+    );
     if (leadingQty) {
       quantity = parseLiquidationQtyToken(leadingQty[1]);
       productRaw = productRaw.slice(leadingQty[0].length).trim();
@@ -561,6 +599,33 @@ function parseGarbledLiquidationPipeRow(
 
   // Drop leading single-letter OCR noise ("T bescor", "TT weworv").
   productRaw = productRaw.replace(/^[A-Za-z]\s+/, "").replace(/^[A-Za-z]{1,2}\s+(?=[A-Za-z]{4,})/, "").trim();
+
+  // Money/COO often fuse into the product cell when pipes drop:
+  // "fMoNITOR, $700.00] cN" or "KEYBOARD 8120.00] CN".
+  // Do not split on commas — they belong inside amounts like 83,000.00.
+  const fusedTokens = productRaw
+    .split(/[\s\]]+/)
+    .map((token) => token.replace(/^,+|,+$/g, "").trim())
+    .filter(Boolean);
+  const fusedMoney = pickLiquidationMoneyToken(fusedTokens);
+  if (fusedMoney) {
+    moneyRaw = fusedMoney;
+    productRaw = productRaw
+      .replace(fusedMoney, " ")
+      .replace(/[\[\]}>]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+  for (const token of fusedTokens) {
+    const coo = normalizeLiquidationCoo(token);
+    if (coo) {
+      countryOfOrigin = countryOfOrigin ?? coo;
+      productRaw = productRaw
+        .replace(new RegExp(`\\b${token}\\b`, "i"), " ")
+        .replace(/\s+/g, " ")
+        .trim();
+    }
+  }
 
   // Remaining cells: money, COO, tariff (often fused as "sow] wn" or "2 $250.00] WN").
   const moneyCandidates: string[] = [];
@@ -580,7 +645,7 @@ function parseGarbledLiquidationPipeRow(
       }
     }
   }
-  moneyRaw = pickLiquidationMoneyToken(moneyCandidates);
+  moneyRaw = pickLiquidationMoneyToken(moneyCandidates) ?? moneyRaw;
 
   // Loose COO threshold when a known COO token is present on the row.
   const matched = matchLiquidationProduct(productRaw, {

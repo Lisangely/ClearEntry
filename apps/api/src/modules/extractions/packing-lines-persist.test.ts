@@ -25,6 +25,24 @@ describe("packing line persistence", () => {
     expect(lines[0]?.documentHtsCode).toBe("9019.10.2035");
   });
 
+  it("resolveExtractedLineAmounts keeps Ext.Bid and derives unit price", async () => {
+    const { resolveExtractedLineAmounts } = await import("@clearentry/shared");
+    expect(
+      resolveExtractedLineAmounts({
+        quantity: 5,
+        unitPrice: null,
+        lineTotal: 1350,
+      }),
+    ).toEqual({ quantity: 5, unitPrice: 270, lineTotal: 1350 });
+    expect(
+      resolveExtractedLineAmounts({
+        quantity: null,
+        unitPrice: null,
+        lineTotal: 1350,
+      }),
+    ).toEqual({ quantity: null, unitPrice: null, lineTotal: 1350 });
+  });
+
   it("keeps Ext.Bid when unit price is absent (customs schedule)", () => {
     const lines = withPackingLinesSafe([
       {
