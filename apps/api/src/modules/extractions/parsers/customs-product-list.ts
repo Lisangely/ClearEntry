@@ -162,34 +162,66 @@ function similarityRatio(a: string, b: string) {
   return 1 - dist[shorter.length]![longer.length]! / longer.length;
 }
 
+/**
+ * Clean digital labels (Title Case / UPPERCASE) stay verbatim.
+ * OCR junk like "Wate MouNT" can still fuzzy-match the Liquidation catalog.
+ */
+function looksLikeCleanDigitalProductLabel(raw: string): boolean {
+  const trimmed = raw.trim().replace(/\s+/g, " ");
+  if (!trimmed || !/\s/.test(trimmed)) return false;
+  const words = trimmed.split(/\s+/);
+  if (words.length < 2) return false;
+  return words.every(
+    (word) =>
+      word.length >= 2 &&
+      word.length <= 24 &&
+      (/^[A-Z]{2,}$/.test(word) || /^[A-Z][a-z]+$/.test(word)),
+  );
+}
+
 export function correctCustomsProductName(raw: string) {
   const cleaned = raw
     .replace(/\b\d{3,}\b/g, " ")
     .replace(/[^A-Za-z0-9 /.&-]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
+  if (!cleaned) return raw.trim();
+  // Keep full packing-list product text from digital PDFs.
+  if (looksLikeCleanDigitalProductLabel(cleaned)) {
+    return cleaned;
+  }
   const compact = lettersOnly(cleaned);
-  if (compact.length < 2) return cleaned || raw.trim();
+  if (compact.length < 2) return cleaned;
   const aliased = OCR_ALIASES[compact];
   if (aliased) return aliased;
-  // Also try the first alphabetic token (OCR often appends money garbage).
-  const firstToken = cleaned.split(/\s+/)[0] ?? cleaned;
-  const firstAlias = OCR_ALIASES[lettersOnly(firstToken)];
-  if (firstAlias) return firstAlias;
+  for (const name of PRODUCT_CATALOG) {
+    if (lettersOnly(name) === compact) return name;
+  }
 
   let best = cleaned;
   let bestScore = 0;
   for (const name of PRODUCT_CATALOG) {
-    const score = Math.max(
-      similarityRatio(compact, lettersOnly(name)),
-      similarityRatio(lettersOnly(firstToken), lettersOnly(name)),
-    );
+    const score = similarityRatio(compact, lettersOnly(name));
     if (score > bestScore) {
       bestScore = score;
       best = name;
     }
   }
-  return bestScore >= 0.62 ? best : cleaned.replace(/\s+/g, " ");
+  if (bestScore < 0.62) return cleaned;
+  const bestCompact = lettersOnly(best);
+  // Never shorten "LED Monitor"/"PRINTER TRAY"/"PRINTING PAPER" to catalog synonyms.
+  if (
+    compact.includes(bestCompact) &&
+    compact.length > bestCompact.length + 2
+  ) {
+    return cleaned;
+  }
+  // Never swap distinct clean digital products (RACK MOUNT → WALL MOUNT).
+  if (looksLikeCleanDigitalProductLabel(cleaned) && bestScore < 0.92) {
+    return cleaned;
+  }
+  // Do not use first-token aliases (PRINTER from PRINTER TRAY) — removed on purpose.
+  return best;
 }
 
 /**
