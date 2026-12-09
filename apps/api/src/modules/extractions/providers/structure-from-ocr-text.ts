@@ -13,6 +13,8 @@ import { extractInvoiceFromPdfText } from "../parsers/pdf-invoice";
 import { extractPackingListFromPdfText } from "../parsers/pdf-packing-list";
 import { shouldUseCustomsProductListExtraction } from "../parsers/extract-customs-product-list";
 import { extractTransportFromText } from "../parsers/transport-document";
+import { recoverMissingScheduleRows } from "../parsers/missing-schedule-rows";
+import { recoverMissingProductCells } from "../parsers/product-cell-recovery";
 import { recognizeProductTable } from "../parsers/table-recognize";
 import type { ExtractionProviderResult } from "./types";
 import { emptyInvoiceResult } from "./types";
@@ -164,7 +166,7 @@ function extractCustomsProductListFromText(
     extractionMethod: "local_ocr",
     mode: "packing_list",
   });
-  const lines = table.lines.map((line, index) => ({
+  let lines = table.lines.map((line, index) => ({
     ...line,
     lineKey: `line-${index + 1}`,
     productName: line.productName ?? line.description,
@@ -173,12 +175,49 @@ function extractCustomsProductListFromText(
   }));
   warnings.push(...table.warnings);
   errors.push(...table.errors);
+
+  // Second-pass cell recovery from row sourceText (qty/COO/HTS/Ext.Bid).
+  const cellRecovery = recoverMissingProductCells({
+    lines,
+    rowTexts: lines.map(
+      (line) => line.sources?.description?.sourceText ?? line.description,
+    ),
+  });
+  lines = cellRecovery.lines;
+  warnings.push(...cellRecovery.warnings);
+
+  // Catalog / money-token missing-row detection + incomplete seeds.
+  const scheduleRecovery = recoverMissingScheduleRows({
+    text: combinedText,
+    lines,
+    seedIncompleteRows: true,
+  });
+  lines = scheduleRecovery.lines.map((line, index) => ({
+    ...line,
+    lineKey: line.lineKey?.startsWith("missing-")
+      ? line.lineKey
+      : `line-${index + 1}`,
+  }));
+  warnings.push(...scheduleRecovery.warnings);
+
   warnings.push({
     code: "browser_ocr_customs_text_path",
     message:
       "Structured customs product rows from browser OCR text (no server raster OCR).",
     severity: "warning",
   });
+
+  if (
+    process.env.CLEARENTRY_OCR_DIAG === "1" ||
+    process.env.NODE_ENV === "development"
+  ) {
+    warnings.push({
+      code: "ocr_diag_schedule_summary",
+      message: `OCR diag: rows=${lines.length}, moneyTokens≈${scheduleRecovery.moneyTokenCount}, seeded=${scheduleRecovery.seededCount}, missingCatalog=[${scheduleRecovery.missingCatalogNames.join(", ")}]`,
+      severity: "warning",
+    });
+  }
+
   const header = enrichLiquidationHeaderFields({
     text: combinedText,
     filename: originalFilename,
