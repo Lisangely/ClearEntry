@@ -285,6 +285,8 @@ const LIQUIDATION_OCR_ALIASES: Record<string, string> = {
   eartery: "BATTERY",
   eatery: "BATTERY",
   eamenv: "BATTERY",
+  freer: "TABLET",
+  freert: "TABLET",
   inverter: "INVERTER",
   jwvemrer: "INVERTER",
   ttweworv: "MEMORY",
@@ -389,28 +391,86 @@ function formatTariffDigits(raw: string | null | undefined) {
   return null;
 }
 
+function parseLiquidationQtyToken(raw: string | null | undefined): number | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  // Sparse OCR often turns leading "1" into +, |, l, I, or t.
+  if (/^[+|lI!tT]$/.test(trimmed)) return 1;
+  return parseNumberCell(trimmed);
+}
+
 function parseLiquidationMoney(raw: string | null | undefined) {
   if (!raw) return null;
-  const cleaned = raw.replace(/[^\d.,]/g, "");
-  if (!cleaned) return null;
+  const trimmed = raw.trim();
+  if (!trimmed || /^0+(?:\.0+)?$/.test(trimmed.replace(/[^\d.]/g, ""))) {
+    return null;
+  }
+  const cleaned = trimmed.replace(/[^\d.,]/g, "");
+  if (!cleaned || cleaned === "0" || /^0+$/.test(cleaned)) return null;
+
+  // "$700.00" / "$320.00" often OCR without "$" as 670000 / 932000 (leading
+  // 6–9 is the dollar-sign glyph). Strip that artifact before trailing-00.
+  if (/^[6-9]\d{5}$/.test(cleaned) && cleaned.endsWith("00")) {
+    const stripped = cleaned.slice(1);
+    if (/^\d{3,4}00$/.test(stripped)) {
+      const major = Number(stripped.slice(0, -2));
+      if (Number.isFinite(major) && major > 0) return major;
+    }
+  }
+
   // OCR of 1,350.00 often becomes 1.35000
   if (/^\d{1,3}\.\d{4,}$/.test(cleaned)) {
     const digits = cleaned.replace(/\D/g, "");
     if (digits.length >= 4) {
       const major = Number(`${digits.slice(0, -2)}.${digits.slice(-2)}`);
-      return Number.isFinite(major) ? major : null;
+      return Number.isFinite(major) && major > 0 ? major : null;
     }
   }
   // Prefer explicit decimals: 190.00 / 1,350.00
   if (/\.\d{2}$/.test(cleaned) || /,\d{2}$/.test(cleaned)) {
-    return parseMajorAmount(cleaned);
+    const major = parseMajorAmount(cleaned);
+    return major != null && major > 0 ? major : null;
   }
   // OCR often drops commas: 135000 → 1350.00 when trailing 00
   if (/^\d+00$/.test(cleaned) && cleaned.length >= 4) {
     const major = Number(cleaned.slice(0, -2));
-    return Number.isFinite(major) ? major : null;
+    return Number.isFinite(major) && major > 0 ? major : null;
   }
-  return parseMajorAmount(cleaned);
+  const major = parseMajorAmount(cleaned);
+  return major != null && major > 0 ? major : null;
+}
+
+function looksLikeTariffToken(token: string): boolean {
+  const trimmed = token.trim();
+  const digits = trimmed.replace(/\D/g, "");
+  // HS codes are 8–10 digits (or dotted 8471.70.4065). Do not treat 6-digit
+  // Ext.Bid OCR like 932000 / 670000 as tariffs.
+  if (digits.length >= 8 && digits.length <= 10) return true;
+  if (/^\d{4}\.\d{2}\.\d{2,4}$/.test(trimmed)) return true;
+  return false;
+}
+
+/** Prefer Ext.Bid tokens with $ / denser digits over FDA noise like bare "2". */
+function pickLiquidationMoneyToken(tokens: string[]): string | null {
+  let best: string | null = null;
+  let bestScore = -1;
+  for (const token of tokens) {
+    if (normalizeLiquidationCoo(token)) continue;
+    if (looksLikeTariffToken(token)) continue;
+    const hasDollar = /\$/.test(token);
+    const digitCount = (token.match(/\d/g) ?? []).length;
+    if (!hasDollar && digitCount < 2) continue;
+    const parsed = parseLiquidationMoney(token);
+    if (parsed == null) continue;
+    // Liquidation Ext.Bid values are bid amounts, not 8–10 digit HS codes.
+    if (parsed >= 1_000_000) continue;
+    const score = (hasDollar ? 100 : 0) + digitCount * 10 + Math.min(parsed, 50);
+    if (score > bestScore) {
+      bestScore = score;
+      best = token;
+    }
+  }
+  return best;
 }
 
 const KNOWN_LIQUIDATION_COO = new Set([
@@ -462,7 +522,15 @@ function parseGarbledLiquidationPipeRow(
 
   const cells = raw
     .split("|")
-    .map((part) => part.replace(/[\[\]~>~+=]+/g, " ").replace(/\s+/g, " ").trim())
+    .map((part) =>
+      // Keep "+" / lone digits — sparse OCR uses "+" for RCVD QTY 1.
+      // Only strip bracket/decoration glyphs, not qty markers.
+      part
+        .replace(/[\[\]~>~]+/g, " ")
+        .replace(/={2,}/g, " ")
+        .replace(/\s+/g, " ")
+        .trim(),
+    )
     .filter(Boolean);
   if (cells.length < 2) return null;
 
@@ -473,20 +541,20 @@ function parseGarbledLiquidationPipeRow(
   let tariffRaw: string | null = null;
   let productCellIndex = 0;
 
-  const qtyOnly = cells[0]!.match(/^(\d{1,4})$/);
-  const qtyProduct = cells[0]!.match(/^(\d{1,4})\s+(.+)$/);
+  const qtyOnly = cells[0]!.match(/^(\d{1,4}|[+|lI!tT])$/);
+  const qtyProduct = cells[0]!.match(/^(\d{1,4}|[+|lI!tT])\s+(.+)$/);
   if (qtyOnly && cells.length >= 2) {
-    quantity = parseNumberCell(qtyOnly[1]);
+    quantity = parseLiquidationQtyToken(qtyOnly[1]);
     productRaw = cells[1]!.trim();
     productCellIndex = 1;
   } else if (qtyProduct) {
-    quantity = parseNumberCell(qtyProduct[1]);
+    quantity = parseLiquidationQtyToken(qtyProduct[1]);
     productRaw = qtyProduct[2]!.trim();
   } else {
-    productRaw = cells[0]!.replace(/^[^A-Za-z0-9]+/, "").trim();
-    const leadingQty = productRaw.match(/^(\d{1,4})\b/);
+    productRaw = cells[0]!.replace(/^[^A-Za-z0-9+]+/, "").trim();
+    const leadingQty = productRaw.match(/^(\d{1,4}|[+|lI!tT])\b/);
     if (leadingQty) {
-      quantity = parseNumberCell(leadingQty[1]);
+      quantity = parseLiquidationQtyToken(leadingQty[1]);
       productRaw = productRaw.slice(leadingQty[0].length).trim();
     }
   }
@@ -494,7 +562,8 @@ function parseGarbledLiquidationPipeRow(
   // Drop leading single-letter OCR noise ("T bescor", "TT weworv").
   productRaw = productRaw.replace(/^[A-Za-z]\s+/, "").replace(/^[A-Za-z]{1,2}\s+(?=[A-Za-z]{4,})/, "").trim();
 
-  // Remaining cells: money, COO, tariff (often fused as "sow] wn").
+  // Remaining cells: money, COO, tariff (often fused as "sow] wn" or "2 $250.00] WN").
+  const moneyCandidates: string[] = [];
   for (let i = 0; i < cells.length; i += 1) {
     if (i === 0 || i === productCellIndex) continue;
     const cell = cells[i]!;
@@ -505,16 +574,13 @@ function parseGarbledLiquidationPipeRow(
         countryOfOrigin = coo;
         continue;
       }
-      const asMoney = parseLiquidationMoney(token);
-      if (asMoney != null && moneyRaw == null) {
-        moneyRaw = token;
-        continue;
-      }
-      if (/[0-9SsOoIlZzAaBbGgTt]/.test(token) && token.length >= 6 && !tariffRaw) {
+      moneyCandidates.push(token);
+      if (!tariffRaw && looksLikeTariffToken(token) && !/\$/.test(token)) {
         tariffRaw = token;
       }
     }
   }
+  moneyRaw = pickLiquidationMoneyToken(moneyCandidates);
 
   // Loose COO threshold when a known COO token is present on the row.
   const matched = matchLiquidationProduct(productRaw, {
@@ -611,7 +677,7 @@ function parseLiquidationExportRow(
   if (!normalized || normalized.length < 8) return null;
 
   const match = normalized.match(
-    /^(\d{1,4})\s+([A-Za-z][A-Za-z0-9 /.&-]{1,48}?)\s+\$?\s*([\d.,]+)\s+([A-Za-z]{2})\s+(\d{4}(?:[.\s]?\d{2}){1,3}|\d{8,10})\b/i,
+    /^(\d{1,4}|[+|lI!tT])\s+([A-Za-z][A-Za-z0-9 /.&-]{1,48}?)\s+\$?\s*([\d.,]+)\s+([A-Za-z]{2})\s+(\d{4}(?:[.\s]?\d{2}){1,3}|\d{8,10})\b/i,
   );
   if (!match) {
     // Qty optional — product $amount COO tariff
@@ -711,7 +777,7 @@ function parseLiquidationExportRow(
     };
   }
 
-  const quantity = parseNumberCell(match[1]);
+  const quantity = parseLiquidationQtyToken(match[1]);
   const description = correctLiquidationProductName(
     (match[2] ?? "").replace(/\s+\d{3,}$/g, "").trim(),
   );
