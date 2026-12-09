@@ -44,6 +44,21 @@ import {
   submitBrowserOcr,
 } from "@/services/extractions";
 
+/** Spreadsheets must use server cell parsing — never Browser OCR / Tesseract. */
+function isSpreadsheetDocument(document: ShipmentDocument) {
+  const mime = (document.mimeType ?? "").toLowerCase();
+  const name = (document.originalFilename ?? "").toLowerCase();
+  return (
+    mime === "text/csv" ||
+    mime === "application/csv" ||
+    mime === "application/vnd.ms-excel" ||
+    mime ===
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" ||
+    mime.includes("spreadsheet") ||
+    /\.(xlsx|xls|csv)$/.test(name)
+  );
+}
+
 interface ShipmentDocumentsPanelProps {
   shipment: ShipmentDetails;
   onDocumentCountChange?: (documentCount: number) => void;
@@ -423,9 +438,10 @@ export function ShipmentDocumentsPanel({
       }
 
       const useBrowserOcr =
-        browserOcrEnabled ||
-        job.provider === "browser_ocr" ||
-        job.progressLabel === "Waiting for browser OCR";
+        !isSpreadsheetDocument(document) &&
+        (browserOcrEnabled ||
+          job.provider === "browser_ocr" ||
+          job.progressLabel === "Waiting for browser OCR");
 
       if (useBrowserOcr) {
         void runBrowserScan(document, job, forceRetry);

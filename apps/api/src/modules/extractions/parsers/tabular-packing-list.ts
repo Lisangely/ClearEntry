@@ -58,10 +58,17 @@ const HEADER_ALIASES: Record<string, string[]> = {
     "part number",
     "part no",
     "item reference",
+    "item",
+  ],
+  // Document HTS/HS stays advisory — never treat tariff columns as SKU.
+  documentHtsCode: [
     "tariff code",
     "hts code",
+    "hts",
     "hs code",
-    "item",
+    "hs tariff",
+    "hs tariff classification",
+    "tariff classification",
   ],
   description: [
     "item description",
@@ -116,7 +123,7 @@ function normalizeHeader(value: string) {
 
 /**
  * Prefer longer alias matches and claim each column once so "Product"
- * maps to description and "Tariff Code" can map to sku separately.
+ * maps to description and "Tariff Code" maps to documentHtsCode (not SKU).
  */
 export function mapPackingHeaderIndexes(headers: string[]) {
   const indexes: Partial<Record<PackingHeaderField, number>> = {};
@@ -182,6 +189,7 @@ function packingHeaderMatchScore(headers: string[]) {
   if (indexes.packages != null) score += 2;
   if (indexes.grossWeight != null || indexes.netWeight != null) score += 2;
   if (indexes.countryOfOrigin != null) score += 1;
+  if (indexes.documentHtsCode != null) score += 1;
   return score;
 }
 
@@ -324,7 +332,7 @@ export function parseTabularPackingList(rows: unknown[][]): {
 
   dataRows.forEach((row, index) => {
     const lineNumber = index + 1;
-    const sku = cell(row, indexes.sku);
+    let sku = cell(row, indexes.sku);
     const description = cell(row, indexes.description);
     const quantity = parseNumber(cell(row, indexes.quantity));
     const unitOfMeasure = cell(row, indexes.unitOfMeasure) ?? "EA";
@@ -334,6 +342,26 @@ export function parseTabularPackingList(rows: unknown[][]): {
     const dimensions = cell(row, indexes.dimensions);
     const packageReferences = cell(row, indexes.packageReferences);
     const lineCountry = cell(row, indexes.countryOfOrigin);
+    let documentHtsCode = cell(row, indexes.documentHtsCode);
+    if (
+      documentHtsCode &&
+      /^\d{4}(\.\d{2}){0,3}$/.test(documentHtsCode.replace(/\s/g, ""))
+    ) {
+      documentHtsCode = documentHtsCode.replace(/\s/g, "");
+    } else if (
+      !documentHtsCode &&
+      sku &&
+      /^\d{4}(\.\d{2}){0,3}$/.test(sku.replace(/\s/g, ""))
+    ) {
+      documentHtsCode = sku.replace(/\s/g, "");
+      sku = null;
+    } else if (
+      sku &&
+      /^\d{4}(\.\d{2}){0,3}$/.test(sku.replace(/\s/g, ""))
+    ) {
+      // Prefer advisory HTS over using the tariff number as the product SKU.
+      sku = null;
+    }
 
     packingListNumber =
       packingListNumber ?? cell(row, indexes.packingListNumber);
@@ -388,6 +416,7 @@ export function parseTabularPackingList(rows: unknown[][]): {
       unitPrice: null,
       lineTotal: null,
       countryOfOrigin: lineCountry,
+      documentHtsCode,
       packages,
       grossWeight,
       netWeight,

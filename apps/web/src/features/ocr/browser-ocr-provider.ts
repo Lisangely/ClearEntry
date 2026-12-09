@@ -66,6 +66,19 @@ export class BrowserOCRProvider {
         return { pages: [page], cancelled: false };
       }
 
+      if (
+        mime.includes("spreadsheet") ||
+        mime.includes("excel") ||
+        mime === "text/csv" ||
+        mime === "application/csv"
+      ) {
+        const error = new Error(
+          "Spreadsheet files must use the server cell parser, not Browser OCR.",
+        );
+        error.name = "SpreadsheetNotOcrableError";
+        throw error;
+      }
+
       if (mime !== "application/pdf" && !mime.includes("pdf")) {
         return {
           pages: [

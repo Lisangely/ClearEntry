@@ -68,6 +68,7 @@ import {
   combineBrowserOcrText,
   structureFromOcrText,
 } from "./providers/structure-from-ocr-text";
+import { isSpreadsheetDocument } from "./spreadsheet-document";
 
 async function getPdfPageTexts(
   buffer: Buffer,
@@ -1053,7 +1054,11 @@ export function createExtractionJobsService(options?: {
 
       const now = new Date();
       const id = createId();
-      const useBrowserOcr = resolveEffectiveOcrProvider() === "browser";
+      const spreadsheet = isSpreadsheetDocument(existing.document);
+      // Free/browser OCR is for PDF/image only. XLSX/XLS/CSV always use the
+      // deterministic spreadsheet path inside processJob (no Tesseract).
+      const useBrowserOcr =
+        !spreadsheet && resolveEffectiveOcrProvider() === "browser";
       const jobValues = {
         id,
         documentId: existing.document.id,
@@ -1069,10 +1074,15 @@ export function createExtractionJobsService(options?: {
                 ...detection.warnings,
                 "Waiting for browser-side OCR (no server Tesseract).",
               ]
-            : [
-                ...detection.warnings,
-                "Queued for background OCR (preprocess deferred from request path).",
-              ],
+            : spreadsheet
+              ? [
+                  ...detection.warnings,
+                  "Queued for spreadsheet cell parsing (Browser OCR skipped).",
+                ]
+              : [
+                  ...detection.warnings,
+                  "Queued for background OCR (preprocess deferred from request path).",
+                ],
         ),
         progressLabel: useBrowserOcr
           ? "Waiting for browser OCR"

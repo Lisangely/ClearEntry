@@ -17,6 +17,7 @@ import { and, desc, eq } from "drizzle-orm";
 import type { Database } from "../../database/client";
 import { db as defaultDb } from "../../database/client";
 import { createId } from "../../database/ids";
+import { isPostgresProvider } from "../../database/postgres/pool";
 import {
   dutyEstimates,
   htsClassificationReviews,
@@ -37,6 +38,14 @@ import {
   rankHtsCandidates,
   type HtsIndexRow,
 } from "./hts-matching";
+import {
+  assertShipmentExistsPostgres,
+  listProductsForShipmentPostgres,
+  loadClassificationAttributesPostgres,
+  loadProductWithShipmentPostgres,
+  saveClassificationAttributesPostgres,
+  updateProductHtsCodePostgres,
+} from "./hts-recommendation.postgres";
 import { createProductComplianceScreeningService } from "../product-compliance/product-compliance.service";
 import { validateHtsCodeAgainstReference } from "./hts-validation";
 import { createCbpRulingsService } from "./cbp-rulings.service";
@@ -169,6 +178,9 @@ export function createHtsRecommendationService(options?: {
   }
 
   async function loadProduct(productId: string) {
+    if (isPostgresProvider()) {
+      return loadProductWithShipmentPostgres(productId);
+    }
     const rows = await database
       .select({
         product: products,
@@ -185,6 +197,9 @@ export function createHtsRecommendationService(options?: {
   async function loadStoredAttributes(
     productId: string,
   ): Promise<ProductClassificationAttributes> {
+    if (isPostgresProvider()) {
+      return loadClassificationAttributesPostgres(productId);
+    }
     const rows = await database
       .select()
       .from(productClassificationAttributes)
@@ -200,6 +215,9 @@ export function createHtsRecommendationService(options?: {
     productId: string,
     attributes: ProductClassificationAttributes,
   ) {
+    if (isPostgresProvider()) {
+      return saveClassificationAttributesPostgres(productId, attributes);
+    }
     const now = new Date();
     const existing = await database
       .select()
@@ -794,17 +812,23 @@ export function createHtsRecommendationService(options?: {
 
     async bulkForShipment(shipmentId: string, rawInput: unknown) {
       const input = parseOrThrow(bulkHtsRecommendationsSchema.safeParse(rawInput ?? {}));
-      const shipmentRows = await database
-        .select()
-        .from(shipments)
-        .where(eq(shipments.id, shipmentId))
-        .limit(1);
-      if (!shipmentRows[0]) throw new HttpError(404, "Shipment not found");
-
-      const productRows = await database
-        .select()
-        .from(products)
-        .where(eq(products.shipmentId, shipmentId));
+      const productRows = isPostgresProvider()
+        ? await (async () => {
+            await assertShipmentExistsPostgres(shipmentId);
+            return listProductsForShipmentPostgres(shipmentId);
+          })()
+        : await (async () => {
+            const shipmentRows = await database
+              .select()
+              .from(shipments)
+              .where(eq(shipments.id, shipmentId))
+              .limit(1);
+            if (!shipmentRows[0]) throw new HttpError(404, "Shipment not found");
+            return database
+              .select()
+              .from(products)
+              .where(eq(products.shipmentId, shipmentId));
+          })();
 
       const selected =
         input.productIds && input.productIds.length > 0
@@ -981,13 +1005,21 @@ export function createHtsRecommendationService(options?: {
       let verifiedClassificationId: string | null = null;
       if (input.applyToProduct === true) {
         const previousHts = product.htsCode?.trim() || null;
-        await database
-          .update(products)
-          .set({
-            htsCode: input.selectedHtsCode,
-            updatedAt: now,
-          })
-          .where(eq(products.id, product.id));
+        if (isPostgresProvider()) {
+          await updateProductHtsCodePostgres(
+            product.id,
+            input.selectedHtsCode,
+            now,
+          );
+        } else {
+          await database
+            .update(products)
+            .set({
+              htsCode: input.selectedHtsCode,
+              updatedAt: now,
+            })
+            .where(eq(products.id, product.id));
+        }
         await database
           .update(htsRecommendationCandidates)
           .set({ reviewStatus: "confirmed" })
