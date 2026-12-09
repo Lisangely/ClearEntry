@@ -18,7 +18,9 @@ export default defineConfig(({ mode }) => {
     },
     optimizeDeps: {
       include: ["pdfjs-dist", "tesseract.js"],
+      exclude: ["tesseract.js-core"],
     },
+    assetsInclude: ["**/*.wasm"],
     worker: {
       format: "es",
     },

@@ -29,27 +29,33 @@ export async function openPdfDocument(
 
 /**
  * Render a single PDF page to an ImageBitmap for OCR, then drop the canvas.
- * Caps scale so Free browsers stay near ~200MB peak.
+ * Caps longest edge (~2200px) so Free browsers stay near ~200MB peak while
+ * keeping enough DPI for dense Liquidation schedules.
  */
 export async function renderPdfPageToImageBitmap(
   pdf: PDFDocumentProxy,
   pageNumber: number,
   options?: { maxEdgePx?: number },
 ): Promise<{ bitmap: ImageBitmap; width: number; height: number }> {
-  const maxEdgePx = options?.maxEdgePx ?? 1400;
+  const maxEdgePx = options?.maxEdgePx ?? 2200;
   const page = await pdf.getPage(pageNumber);
   try {
     const base = page.getViewport({ scale: 1 });
     const longest = Math.max(base.width, base.height);
-    const scale = Math.min(2, maxEdgePx / Math.max(longest, 1));
+    const scale = Math.min(3, maxEdgePx / Math.max(longest, 1));
     const viewport = page.getViewport({ scale });
     const canvas = document.createElement("canvas");
     canvas.width = Math.max(1, Math.floor(viewport.width));
     canvas.height = Math.max(1, Math.floor(viewport.height));
-    const context = canvas.getContext("2d", { alpha: false });
+    const context = canvas.getContext("2d", {
+      alpha: false,
+      willReadFrequently: true,
+    });
     if (!context) {
       throw new Error("Unable to create canvas context for PDF page render");
     }
+    context.fillStyle = "#ffffff";
+    context.fillRect(0, 0, canvas.width, canvas.height);
     await page.render({ canvasContext: context, viewport, canvas }).promise;
     const bitmap = await createImageBitmap(canvas);
     context.clearRect(0, 0, canvas.width, canvas.height);
