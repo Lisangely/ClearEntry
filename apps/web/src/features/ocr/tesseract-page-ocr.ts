@@ -19,7 +19,9 @@ export async function createBrowserTesseractWorker(
   return createWorker(language, 1, {
     workerPath: workerUrl,
     corePath: "https://cdn.jsdelivr.net/npm/tesseract.js-core@v5.0.0",
-    langPath: "https://tessdata.projectnaptha.com/4.0.0_best_int",
+    // 4.0.0_best_int 404s on tessdata CDN; 4.0.0 eng.traineddata is required
+    // for digit/$ recovery on Liquidation Ext.Bid / RCVD QTY columns.
+    langPath: "https://tessdata.projectnaptha.com/4.0.0",
     cacheMethod: "none",
     logger: () => undefined,
   });

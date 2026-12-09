@@ -1168,12 +1168,29 @@ export function createExtractionsService(options?: {
           packingList.countryOfOrigin?.trim() ||
           ""
         ).trim();
-        const unitPriceMajor =
-          line.unitPrice != null && Number.isFinite(line.unitPrice)
-            ? line.unitPrice
-            : 0;
         const isCustoms =
           existing.extraction.extractionKind === "customs_product_list";
+        // Customs schedules carry Ext.Bid as lineTotal (not unit price). Derive
+        // unit price for product rows when qty + extended value are present.
+        let unitPriceMajor =
+          line.unitPrice != null && Number.isFinite(line.unitPrice)
+            ? line.unitPrice
+            : null;
+        let derivedUnitFromExtBid = false;
+        if (
+          unitPriceMajor == null &&
+          line.lineTotal != null &&
+          Number.isFinite(line.lineTotal) &&
+          line.quantity != null &&
+          line.quantity > 0
+        ) {
+          unitPriceMajor =
+            Math.round((line.lineTotal / line.quantity) * 100) / 100;
+          derivedUnitFromExtBid = true;
+        }
+        if (unitPriceMajor == null || !Number.isFinite(unitPriceMajor)) {
+          unitPriceMajor = 0;
+        }
         const baseNote = isCustoms
           ? packingListNumber
             ? `Imported from customs product list ${packingListNumber}`
@@ -1183,9 +1200,11 @@ export function createExtractionsService(options?: {
             : "Imported from packing list extraction";
         const priceNote =
           line.unitPrice == null
-            ? isCustoms
-              ? " Extended line value was preserved separately; unit price was not on the document and was set to 0 for product import."
-              : " Unit price was not on the packing list and was set to 0 for product import."
+            ? derivedUnitFromExtBid && line.lineTotal != null
+              ? ` Ext.Bid/extended value ${line.lineTotal} imported; unit price derived as quantity ÷ extended value.`
+              : isCustoms
+                ? " Extended line value was preserved separately; unit price was not on the document and was set to 0 for product import."
+                : " Unit price was not on the packing list and was set to 0 for product import."
             : "";
         const uomMissing = !line.unitOfMeasure?.trim();
         const uomNote =
@@ -1202,6 +1221,10 @@ export function createExtractionsService(options?: {
         const docHtsNote = line.documentHtsCode?.trim()
           ? ` Document HTS ${line.documentHtsCode.trim()} preserved for comparison (not auto-applied).`
           : "";
+        const extBidNote =
+          isCustoms && line.lineTotal != null && Number.isFinite(line.lineTotal)
+            ? ` Document Ext.Bid/extended value: ${line.lineTotal}.`
+            : "";
         productRows.push({
           id: productId,
           shipmentId: shipment.id,
@@ -1217,7 +1240,7 @@ export function createExtractionsService(options?: {
           grossWeight: line.grossWeight ?? null,
           netWeight: line.netWeight ?? null,
           notes:
-            `${baseNote}.${priceNote}${uomNote}${sectionNote}${docHtsNote}${skuNote}`.trim(),
+            `${baseNote}.${priceNote}${extBidNote}${uomNote}${sectionNote}${docHtsNote}${skuNote}`.trim(),
           sourceDocumentId: existing.extraction.documentId,
           sourceExtractionId: existing.extraction.id,
           sourceLineKey: line.lineKey,

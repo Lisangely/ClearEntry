@@ -24,4 +24,25 @@ describe("packing line persistence", () => {
     expect(lines[0]?.lineTotal).toBe(12);
     expect(lines[0]?.documentHtsCode).toBe("9019.10.2035");
   });
+
+  it("keeps Ext.Bid when unit price is absent (customs schedule)", () => {
+    const lines = withPackingLinesSafe([
+      {
+        lineKey: "line-2",
+        sku: null,
+        description: "HARD DRIVE",
+        productName: "HARD DRIVE",
+        quantity: 5,
+        unitOfMeasure: null,
+        unitPrice: null,
+        lineTotal: 1350,
+        countryOfOrigin: "PH",
+        documentHtsCode: "8471.70.4065",
+        selected: true,
+      },
+    ]);
+    expect(lines[0]?.quantity).toBe(5);
+    expect(lines[0]?.unitPrice).toBeNull();
+    expect(lines[0]?.lineTotal).toBe(1350);
+  });
 });

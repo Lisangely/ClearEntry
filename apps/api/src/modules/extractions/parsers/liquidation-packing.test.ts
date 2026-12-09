@@ -123,8 +123,49 @@ describe("liquidation packing export recognition", () => {
     );
     const hardDrive = table.lines.find((line) => line.description === "HARD DRIVE");
     expect(hardDrive?.quantity).toBe(5);
+    expect(hardDrive?.lineTotal).toBe(1350);
     expect(hardDrive?.countryOfOrigin).toBe("PH");
     expect(hardDrive?.documentHtsCode).toBe("8471.70.4065");
+    const docking = table.lines.find((line) => line.description === "DOCKING STATION");
+    expect(docking?.quantity).toBe(3);
+    expect(docking?.lineTotal).toBe(190);
+  });
+
+  it("maps RCVD QTY and Ext.Bid from sparse Liquidation OCR with + qty and $-glyph noise", () => {
+    const text = `
+| 3 |pockiNGsTATION ~~ | = $190.00] VN | 8473302000 | |
+| 5 [HARDDRVE ~~ 00 |  $135000] PH | 8471704065 | |
+| + [kevBoaRb 0 | = $12000] CN | 8471602000 f |
+| + paptop 00 | 932000] cN | 8471300100 f |
+| 8 ImonmoR 0 0 | 670000] cN | 852859.0000 f |
+| 2 Jus 000 | 953000] PH | 8504406007 f |
+| + qwaimount 0 | 2 915000] cN | 8302500000 |
+| 4 | Battery | 2 $250.00] WN | 8513104000 | |
+`.trim();
+    const table = recognizeProductTable({
+      text,
+      mode: "packing_list",
+      extractionMethod: "local_ocr",
+    });
+    const byName = Object.fromEntries(
+      table.lines.map((line) => [line.description ?? "", line]),
+    );
+    expect(byName["DOCKING STATION"]?.quantity).toBe(3);
+    expect(byName["DOCKING STATION"]?.lineTotal).toBe(190);
+    expect(byName["HARD DRIVE"]?.quantity).toBe(5);
+    expect(byName["HARD DRIVE"]?.lineTotal).toBe(1350);
+    expect(byName["KEYBOARD"]?.quantity).toBe(1);
+    expect(byName["KEYBOARD"]?.lineTotal).toBe(120);
+    expect(byName["LAPTOP"]?.quantity).toBe(1);
+    expect(byName["LAPTOP"]?.lineTotal).toBe(320);
+    expect(byName["MONITOR"]?.quantity).toBe(8);
+    expect(byName["MONITOR"]?.lineTotal).toBe(700);
+    expect(byName["UPS"]?.quantity).toBe(2);
+    expect(byName["UPS"]?.lineTotal).toBe(530);
+    expect(byName["WALL MOUNT"]?.quantity).toBe(1);
+    expect(byName["WALL MOUNT"]?.lineTotal).toBe(150);
+    expect(byName["BATTERY"]?.quantity).toBe(4);
+    expect(byName["BATTERY"]?.lineTotal).toBe(250);
   });
 
   it("extractPackingListFromPdfText returns reviewable lines for liquidation OCR", () => {
