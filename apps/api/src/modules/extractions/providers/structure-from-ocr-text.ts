@@ -325,14 +325,21 @@ export function structureFromOcrText(
     };
   }
 
-  if (kind === "packing_list" || kind === "customs_product_list") {
-    const useCustoms = shouldUseCustomsProductListExtraction({
-      documentType: input.documentType,
-      text: combinedText,
-      filename: input.originalFilename,
-    });
+  const useCustomsSchedule = shouldUseCustomsProductListExtraction({
+    documentType: input.documentType,
+    text: combinedText,
+    filename: input.originalFilename,
+  });
 
-    if (useCustoms) {
+  // Liquidation / product-schedule PDFs are often uploaded as commercial_invoice
+  // in the UI. Route them through the customs text path so missing-row recovery
+  // and Ext.Bid/COO/HTS cell recovery still run.
+  if (
+    kind === "packing_list" ||
+    kind === "customs_product_list" ||
+    (kind === "commercial_invoice" && useCustomsSchedule)
+  ) {
+    if (useCustomsSchedule) {
       const customs = extractCustomsProductListFromText(
         combinedText,
         input.documentId,
@@ -359,7 +366,9 @@ export function structureFromOcrText(
           {
             code: "detected_customs_product_list",
             message:
-              "Document treated as Customs Product List / Product Schedule (not a Packing List).",
+              kind === "commercial_invoice"
+                ? "Liquidation / product schedule detected from commercial_invoice upload — using customs product list extraction."
+                : "Document treated as Customs Product List / Product Schedule (not a Packing List).",
             severity: "warning" as const,
           },
           ...customs.warnings,

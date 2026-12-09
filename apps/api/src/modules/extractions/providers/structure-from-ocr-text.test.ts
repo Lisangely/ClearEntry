@@ -65,6 +65,38 @@ describe("structureFromOcrText", () => {
     expect(result.errors).toEqual([]);
   });
 
+  it("routes Liquidation commercial_invoice uploads through customs missing-row recovery", () => {
+    const partial = `
+| 3 DOCKING STATION, | $190.00] VN | 8473.30.2000 |
+PS HARDDRIVE | S1,350.00] PH | 8471.70.4065 |
+1 PRINTER $70.00] MX | 8443.31.0000 | 2 |
+pts 880.00] VN] 8471.60.4000 |
+garbled LAPTOP line without money
+DESKTOP mention only
+1 TABLET $100.00] MX | 8471.30.0100 | 1 |
+`.trim();
+    const result = structureFromOcrText({
+      combinedText: partial,
+      documentType: "commercial_invoice",
+      originalFilename: "Liquidation_Feb25_Mar26_Export_Copy_Sent.pdf",
+      format: "pdf",
+    });
+    expect(result.extractionKind).toBe("customs_product_list");
+    expect(result.packingList?.lines.length).toBeGreaterThanOrEqual(7);
+    const names = (result.packingList?.lines ?? []).map(
+      (line) => (line.productName ?? line.description ?? "").toUpperCase(),
+    );
+    expect(names).toEqual(expect.arrayContaining(["LAPTOP", "DESKTOP", "STYLUS"]));
+    expect(
+      result.warnings.some((warning) => warning.code === "missing_schedule_rows"),
+    ).toBe(true);
+    expect(
+      result.warnings.some(
+        (warning) => warning.code === "incomplete_product_row_seeded",
+      ),
+    ).toBe(true);
+  });
+
   it("recovers all 27 golden Liquidation rows from clean OCR text", () => {
     const clean = `
 FEB, 26
