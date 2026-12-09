@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { BrowserOCRProvider } from "./browser-ocr-provider";
 import { scoreUsableOcrText } from "./ocr-text-score";
+import { BROWSER_OCR_CORE_PATH_CANDIDATES } from "./tesseract-page-ocr";
 
 describe("BrowserOCRProvider", () => {
   it("skips unsupported mime types without inventing text", async () => {
@@ -45,5 +46,16 @@ describe("BrowserOCRProvider", () => {
         "3 DOCKING STATION $190.00 VN 8473.30.2000\n5 HARD DRIVE $1350.00 PH 8471.70.4065",
       ),
     ).toBeGreaterThan(400);
+  });
+
+  it("pins core CDN to tesseract.js-core@7 relaxedsimd/simd lstm builds", () => {
+    expect(BROWSER_OCR_CORE_PATH_CANDIDATES[0]).toContain(
+      "tesseract.js-core@7.0.0/tesseract-core-relaxedsimd-lstm.wasm.js",
+    );
+    expect(
+      BROWSER_OCR_CORE_PATH_CANDIDATES.some((path) =>
+        path.endsWith("tesseract-core-simd-lstm.wasm.js"),
+      ),
+    ).toBe(true);
   });
 });

@@ -1,4 +1,4 @@
-import { createWorker, PSM, type Worker } from "tesseract.js";
+import { createWorker, OEM, PSM, type Worker } from "tesseract.js";
 import workerUrl from "tesseract.js/dist/worker.min.js?url";
 import type { BrowserOcrPage } from "./browser-ocr-types";
 import { scoreUsableOcrText } from "./ocr-text-score";
@@ -10,10 +10,17 @@ const BROWSER_OCR_PSM_CHAIN = [
   PSM.SINGLE_COLUMN,
 ] as const;
 
-/** Match apps/web tesseract.js-core ^5.1.1; v5.0.0 also works as fallback. */
-const CORE_PATH_CANDIDATES = [
-  "https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1",
-  "https://cdn.jsdelivr.net/npm/tesseract.js-core@v5.0.0",
+/**
+ * Docker/npm workspaces hoist API's tesseract.js@7 (relaxedsimd worker).
+ * Pass explicit *.wasm.js files so getCore skips auto-select into a missing
+ * build, and keep directory + older pins as fallbacks.
+ */
+export const BROWSER_OCR_CORE_PATH_CANDIDATES = [
+  "https://cdn.jsdelivr.net/npm/tesseract.js-core@7.0.0/tesseract-core-relaxedsimd-lstm.wasm.js",
+  "https://cdn.jsdelivr.net/npm/tesseract.js-core@7.0.0/tesseract-core-simd-lstm.wasm.js",
+  "https://cdn.jsdelivr.net/npm/tesseract.js-core@7.0.0",
+  "https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1/tesseract-core-simd-lstm.wasm.js",
+  "https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1/tesseract-core-lstm.wasm.js",
 ] as const;
 
 /**
@@ -38,10 +45,10 @@ function formatOcrAssetError(error: unknown): string {
 
 async function createWorkerWithFallbacks(language: string): Promise<Worker> {
   const errors: string[] = [];
-  for (const corePath of CORE_PATH_CANDIDATES) {
+  for (const corePath of BROWSER_OCR_CORE_PATH_CANDIDATES) {
     for (const langPath of LANG_PATH_CANDIDATES) {
       try {
-        const worker = await createWorker(language, 1, {
+        const worker = await createWorker(language, OEM.LSTM_ONLY, {
           // Same-origin Vite worker; CDN core/lang for SPA-on-API deploys.
           workerPath: workerUrl,
           corePath,
