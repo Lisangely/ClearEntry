@@ -252,6 +252,61 @@ export function PackingListReviewPage() {
     return items;
   }, [lines]);
 
+  const incompleteTableWarnings = useMemo(() => {
+    const codes = new Set([
+      "missing_schedule_rows",
+      "incomplete_table_rows",
+      "incomplete_product_row_seeded",
+      "table_rows_missing",
+    ]);
+    return (extraction?.warnings ?? []).filter((issue) => codes.has(issue.code));
+  }, [extraction?.warnings]);
+
+  function handleRetryMissingFields() {
+    if (!canEdit) return;
+    let recovered = 0;
+    for (const item of missingProductCells) {
+      const line = lines.find((entry) => entry.lineKey === item.lineKey);
+      if (!line) continue;
+      if (item.fields.includes("quantity")) {
+        const value = recoverLineCellFromSource(line, "quantity");
+        if (value) {
+          updateLine(line.lineKey, { quantity: Number(value) });
+          recovered += 1;
+        }
+      }
+      if (item.fields.includes("COO")) {
+        const value = recoverLineCellFromSource(line, "countryOfOrigin");
+        if (value) {
+          updateLine(line.lineKey, { countryOfOrigin: value });
+          recovered += 1;
+        }
+      }
+      if (item.fields.includes("HTS")) {
+        const value = recoverLineCellFromSource(line, "documentHtsCode");
+        if (value) {
+          updateLine(line.lineKey, { documentHtsCode: value });
+          recovered += 1;
+        }
+      }
+    }
+    if (recovered > 0) {
+      markDirty();
+      pushToast({
+        title: "Retry Missing Fields",
+        description: `Recovered ${recovered} field candidate(s) from source text. Confirm before saving.`,
+        tone: "success",
+      });
+    } else {
+      pushToast({
+        title: "Retry Missing Fields",
+        description:
+          "No additional candidates found in source text. Enter values manually or Re-Scan.",
+        tone: "error",
+      });
+    }
+  }
+
   async function handleRetryHeaderField(
     fieldPath: string,
     apply: (value: string) => void,
@@ -976,12 +1031,39 @@ export function PackingListReviewPage() {
                   </Button>
                 ) : null}
               </div>
+              {incompleteTableWarnings.length > 0 ? (
+                <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-950">
+                  <p className="font-medium">
+                    Some product rows or values may not have been extracted
+                    correctly. Please review the highlighted sections.
+                  </p>
+                  <ul className="mt-1 list-disc pl-5 text-xs">
+                    {incompleteTableWarnings.slice(0, 4).map((issue) => (
+                      <li key={`${issue.code}-${issue.message}`}>
+                        {issue.message}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
               {missingProductCells.length > 0 ? (
                 <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
-                  <p className="font-medium">
-                    Missing product fields ({missingProductCells.length} row
-                    {missingProductCells.length === 1 ? "" : "s"})
-                  </p>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="font-medium">
+                      Missing product fields ({missingProductCells.length} row
+                      {missingProductCells.length === 1 ? "" : "s"})
+                    </p>
+                    {canEdit ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={handleRetryMissingFields}
+                      >
+                        Retry Missing Fields
+                      </Button>
+                    ) : null}
+                  </div>
                   <ul className="mt-1 list-disc pl-5 text-xs">
                     {missingProductCells.slice(0, 8).map((item) => (
                       <li key={item.lineKey}>

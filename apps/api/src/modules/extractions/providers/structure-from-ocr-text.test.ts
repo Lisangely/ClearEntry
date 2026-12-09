@@ -65,6 +65,71 @@ describe("structureFromOcrText", () => {
     expect(result.errors).toEqual([]);
   });
 
+  it("recovers all 27 golden Liquidation rows from clean OCR text", () => {
+    const clean = `
+FEB, 26
+RCVD. QTY. Product Ext. Bid US$$ COO Tariff Code FDA#
+3 DOCKING STATION $190.00 VN 8473.30.2000
+5 HARD DRIVE $1,350.00 PH 8471.70.4065
+4 INVERTER $900.00 CN 8504.40.9570
+1 KEYBOARD $120.00 CN 8471.60.2000
+1 LAPTOP $320.00 CN 8471.30.0100
+1 MEMORY $90.00 TW 8542.32.0023
+8 MONITOR $700.00 CN 8528.59.0000
+1 PRINTER $70.00 MX 8443.31.0000 2
+1 TABLET $100.00 MX 8471.30.0100 1
+2 UPS $530.00 PH 8504.40.6007
+1 WALL MOUNT $150.00 CN 8302.50.0000
+Total $4,520.00
+
+200 HEADSET $3,000.00 MX 8518.30.2000
+9 TABLET $5,400.00 VN 8471.30.0100 1
+
+MAR, 26
+1 AC ADAPTER $12.00 CN 9019.10.2035
+4 BATTERY $250.00 VN 8513.10.4000
+1 DESKTOP $280.00 MX 8471.41.0150
+2 DOCKING STATION $200.00 TH 8473.30.2000
+1 HEADSET $40.00 CN 8518.30.2000
+3 KEYBOARD $330.00 CN 8471.60.2000
+1 MEMORY $85.00 CN 8542.32.0023
+1 MONITOR $90.00 CN 8528.59.0000
+1 PRINTER $145.00 CN 8443.31.0000 2
+2 STYLUS $80.00 VN 8471.60.4000
+2 TONER CARTRIDGE $180.00 MX 8443.99.2010
+3 TRANSCEIVER $41.00 MY 8517.62.0090
+4 UPS $970.00 PH 8504.40.6007
+3 WALL MOUNT $325.00 CN 8302.50.0000
+`.trim();
+    const result = structureFromOcrText({
+      combinedText: clean,
+      documentType: "packing_list",
+      originalFilename: "Liquidation_Feb25_Mar26_Export_Copy_Sent.pdf",
+      format: "pdf",
+    });
+    expect(result.status).toBe("ready_for_review");
+    expect(result.packingList?.lines.length).toBe(27);
+    expect(
+      result.packingList?.lines.some((line) =>
+        /stylus/i.test(line.productName ?? line.description ?? ""),
+      ),
+    ).toBe(true);
+    expect(
+      result.packingList?.lines.filter((line) =>
+        /printer/i.test(line.productName ?? line.description ?? ""),
+      ).length,
+    ).toBe(2);
+    expect(
+      result.packingList?.lines.every(
+        (line) =>
+          line.quantity != null &&
+          line.lineTotal != null &&
+          Boolean(line.countryOfOrigin) &&
+          Boolean(line.documentHtsCode),
+      ),
+    ).toBe(true);
+  });
+
   it("soft-fails table misses to ready_for_review when OCR text exists", () => {
     const result = structureFromOcrText({
       combinedText: "Scanned page with no recoverable product rows",

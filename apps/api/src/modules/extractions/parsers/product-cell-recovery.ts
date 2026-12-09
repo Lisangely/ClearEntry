@@ -1,4 +1,5 @@
 import type { ExtractedLine, ExtractionIssue } from "@clearentry/shared";
+import { parseMajorAmount } from "./money-parse";
 
 /**
  * Second-pass recovery for missing product-table cells using already-captured
@@ -188,6 +189,33 @@ export function recoverMissingProductCells(input: {
       if (hts) {
         next = { ...next, documentHtsCode: hts };
         recoveredFields.push("documentHtsCode");
+      }
+    }
+
+    if (next.lineTotal == null) {
+      // Prefer Ext.Bid-like money tokens; skip leading qty digits.
+      const moneyMatch = String(rowText).match(
+        /(?:\$|S|8)\s*([\d,]+\.?\d{0,2})|([\d,]+\.\d{2})\s*(?:\]|$)/,
+      );
+      const moneyRaw =
+        moneyMatch?.[1] ?? moneyMatch?.[2] ?? cells[3] ?? null;
+      const amount = moneyRaw ? parseMajorAmount(moneyRaw) : null;
+      if (amount != null && amount > 0) {
+        next = { ...next, lineTotal: amount };
+        recoveredFields.push("lineTotal");
+      }
+    }
+
+    if (
+      next.quantity != null &&
+      next.lineTotal != null &&
+      next.quantity > 0 &&
+      next.unitPrice == null
+    ) {
+      const derived = Math.round((next.lineTotal / next.quantity) * 100) / 100;
+      if (Number.isFinite(derived) && derived > 0) {
+        next = { ...next, unitPrice: derived };
+        recoveredFields.push("unitPrice");
       }
     }
 

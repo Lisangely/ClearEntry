@@ -4,6 +4,7 @@ import type {
   BrowserOcrRunResult,
 } from "./browser-ocr-types";
 import { openPdfDocument, renderPdfPageToImageBitmap } from "./pdf-page-renderer";
+import { enrichPageWithNumericCellOcr } from "./numeric-cell-ocr";
 import {
   createBrowserTesseractWorker,
   recognizePageBitmap,
@@ -112,11 +113,22 @@ export class BrowserOCRProvider {
               pageCount,
               label: `Running Browser OCR (page ${pageNumber} of ${pageCount})`,
             });
-            const page = await recognizePageBitmap(
+            let page = await recognizePageBitmap(
               worker,
               bitmap,
               pageNumber,
             );
+            // Targeted qty/Ext.Bid crops when full-page OCR left gaps.
+            try {
+              options.onProgress?.({
+                pageNumber,
+                pageCount,
+                label: `Recovering numeric cells (page ${pageNumber} of ${pageCount})`,
+              });
+              page = await enrichPageWithNumericCellOcr(worker, bitmap, page);
+            } catch {
+              // Keep full-page OCR if numeric recovery fails.
+            }
             pages.push(page);
           } catch (error) {
             if (signal?.aborted || (error as Error)?.name === "AbortError") {
