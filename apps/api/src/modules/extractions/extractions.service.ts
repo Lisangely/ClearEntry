@@ -1201,7 +1201,7 @@ export function createExtractionsService(options?: {
         const priceNote =
           line.unitPrice == null
             ? derivedUnitFromExtBid && line.lineTotal != null
-              ? ` Ext.Bid/extended value ${line.lineTotal} imported; unit price derived as quantity ÷ extended value.`
+              ? ` Ext.Bid/extended value ${line.lineTotal} imported; unit price derived as extended value ÷ quantity.`
               : isCustoms
                 ? " Extended line value was preserved separately; unit price was not on the document and was set to 0 for product import."
                 : " Unit price was not on the packing list and was set to 0 for product import."
