@@ -331,14 +331,42 @@ const COO_OCR_FIX: Record<string, string> = {
   tn: "TH",
 };
 
+/**
+ * Clean digital packing labels (Title Case / UPPERCASE words) stay verbatim.
+ * OCR junk like "Wate MouNT" / "bockins station" still goes through fuzzy recovery.
+ */
+function looksLikeCleanDigitalProductLabel(raw: string): boolean {
+  const trimmed = raw.trim().replace(/\s+/g, " ");
+  if (!trimmed || !/\s/.test(trimmed)) return false;
+  const words = trimmed.split(/\s+/);
+  if (words.length < 2) return false;
+  return words.every(
+    (word) =>
+      word.length >= 2 &&
+      word.length <= 24 &&
+      (/^[A-Z]{2,}$/.test(word) || /^[A-Z][a-z]+$/.test(word)),
+  );
+}
+
 function matchLiquidationProduct(
   raw: string,
   options?: { minScore?: number },
 ): { name: string; score: number } | null {
-  const compact = lettersOnly(raw);
+  const trimmed = raw.trim().replace(/\s+/g, " ");
+  // Keep full document product text — do not shorten "LED Monitor" → MONITOR.
+  if (looksLikeCleanDigitalProductLabel(trimmed)) {
+    return { name: trimmed, score: 1 };
+  }
+  const compact = lettersOnly(trimmed);
   if (compact.length < 3) return null;
   const aliased = LIQUIDATION_OCR_ALIASES[compact];
   if (aliased) return { name: aliased, score: 1 };
+  // Exact catalog match (normalize casing/spacing only).
+  for (const name of LIQUIDATION_PRODUCT_CATALOG) {
+    if (lettersOnly(name) === compact) {
+      return { name, score: 1 };
+    }
+  }
   let best: string | null = null;
   let bestScore = 0;
   for (const name of LIQUIDATION_PRODUCT_CATALOG) {
@@ -350,13 +378,29 @@ function matchLiquidationProduct(
   }
   const minScore = options?.minScore ?? 0.62;
   if (!best || bestScore < minScore) return null;
+  const bestCompact = lettersOnly(best);
+  // Never shorten a longer document label to a catalog synonym.
+  if (
+    compact.includes(bestCompact) &&
+    compact.length > bestCompact.length + 2
+  ) {
+    return { name: trimmed, score: 1 };
+  }
+  // Never swap distinct clean digital products (RACK MOUNT → WALL MOUNT).
+  if (looksLikeCleanDigitalProductLabel(trimmed) && bestScore < 0.92) {
+    return { name: trimmed, score: 1 };
+  }
   return { name: best, score: bestScore };
 }
 
 function correctLiquidationProductName(raw: string) {
-  const matched = matchLiquidationProduct(raw, { minScore: 0.55 });
+  const trimmed = raw.trim().replace(/\s+/g, " ");
+  if (looksLikeCleanDigitalProductLabel(trimmed)) {
+    return trimmed;
+  }
+  const matched = matchLiquidationProduct(trimmed, { minScore: 0.62 });
   if (matched) return matched.name;
-  return raw.trim().replace(/\s+/g, " ");
+  return trimmed;
 }
 
 function repairOcrTariffToken(raw: string) {
@@ -1373,12 +1417,29 @@ export function parseTdSynnexExportRow(
     lineTotal = parseMajorAmount(cells[2]);
     countryOfOrigin = cells[4]!;
     documentHtsCode = cells[5]!.replace(/\s/g, "");
+  } else if (
+    cells.length >= 5 &&
+    /^\d{1,6}$/.test(cells[0]!) &&
+    /^[A-Za-z]/.test(cells[1]!) &&
+    isMoneyLikeToken(cells[2]) &&
+    /^[A-Za-z]{2,}$/.test(cells[3]!) &&
+    isValidDocumentHts(cells[4])
+  ) {
+    // Tab row without a standalone "$" cell.
+    quantity = parseNumberCell(cells[0]);
+    description = cells[1]!;
+    lineTotal = parseMajorAmount(cells[2]);
+    countryOfOrigin = cells[3]!;
+    documentHtsCode = cells[4]!.replace(/\s/g, "");
   } else {
+    // Space-separated digital rows (PDF.js text layer often drops tabs).
+    // Product words are alphabetic (no digits) so qty/money stay out of description.
+    // HTS last segment may be 2–4 digits (8524.91.1000). "$" may follow amount.
     const spaced = raw
       .replace(/\s+/g, " ")
       .trim()
       .match(
-        /^(\d{1,6})\s+([A-Za-z][\w ./-]{1,60}?)\s+(\d{1,3}(?:,\d{3})*\.\d{2})\s+\$?\s+([A-Za-z]{2}|[A-Za-z][a-z]+)\s+(\d{4}(?:\.\d{2}){1,3})\s*$/,
+        /^(\d{1,6})\s+([A-Za-z][A-Za-z0-9&./-]*(?:\s+[A-Za-z][A-Za-z0-9&./-]*)*)\s+(\d{1,3}(?:,\d{3})*\.\d{2})\s+\$?\s*([A-Za-z]{2}|[A-Za-z][a-z]{2,})\s+(\d{4}(?:\.\d{2,4}){1,3})\s*$/,
       );
     if (!spaced) return null;
     quantity = parseNumberCell(spaced[1]);
@@ -1388,7 +1449,9 @@ export function parseTdSynnexExportRow(
     documentHtsCode = spaced[5]!.replace(/\s/g, "");
   }
 
+  // Never catalog-alias the document product name on the TD Synnex path.
   if (!description || quantity == null) return null;
+  if (!isValidDocumentHts(documentHtsCode)) return null;
 
   return {
     lineKey: `line-${meta.lineIndex + 1}`,

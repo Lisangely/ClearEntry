@@ -74,25 +74,33 @@ function countByName(lines: ExtractedLine[]) {
 function matchCatalogInCell(token: string): string | null {
   const trimmed = token.trim();
   if (!trimmed) return null;
+  const compact = lettersOnly(trimmed);
+  if (compact.length < 3) return null;
 
   // Prefer short OCR aliases as whole words (pts → STYLUS) before compacting.
   for (const [alias, name] of Object.entries(ALIASES)) {
-    if (new RegExp(`(?:^|[^a-z])${alias}(?:[^a-z]|$)`, "i").test(trimmed)) {
-      return name;
+    if (!new RegExp(`(?:^|[^a-z])${alias}(?:[^a-z]|$)`, "i").test(trimmed)) {
+      continue;
     }
+    const nameCompact = lettersOnly(name);
+    // "LED Monitor" / "PRINTER TRAY" / "TABLET COVER" contain catalog tokens but
+    // are longer document products — do not count as MONITOR/PRINTER/TABLET.
+    if (
+      compact !== nameCompact &&
+      compact.includes(nameCompact) &&
+      compact.length > nameCompact.length + 2
+    ) {
+      continue;
+    }
+    return name;
   }
 
-  const compact = lettersOnly(trimmed);
-  if (compact.length < 3) return null;
   const aliased = ALIASES[compact];
   if (aliased) return aliased;
   for (const name of CATALOG) {
     const target = lettersOnly(name);
-    if (
-      compact === target ||
-      (compact.includes(target) && target.length >= 5) ||
-      (target.includes(compact) && compact.length >= 5)
-    ) {
+    // Exact compact match only — substring includes caused LED Monitor→MONITOR.
+    if (compact === target) {
       return name;
     }
   }
