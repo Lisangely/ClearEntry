@@ -8,31 +8,75 @@ const BROWSER_OCR_PSM_CHAIN = [
   PSM.SPARSE_TEXT,
   PSM.SINGLE_BLOCK,
   PSM.SINGLE_COLUMN,
-  PSM.AUTO,
 ] as const;
+
+/** Match apps/web tesseract.js-core ^5.1.1; v5.0.0 also works as fallback. */
+const CORE_PATH_CANDIDATES = [
+  "https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1",
+  "https://cdn.jsdelivr.net/npm/tesseract.js-core@v5.0.0",
+] as const;
+
+/**
+ * 4.0.0_fast (~2MB) loads reliably in browsers and recovers Liquidation $ / qty.
+ * Full 4.0.0 (~10MB) is a fallback; 4.0.0_best_int 404s on the public CDN.
+ */
+const LANG_PATH_CANDIDATES = [
+  "https://tessdata.projectnaptha.com/4.0.0_fast",
+  "https://cdn.jsdelivr.net/gh/naptha/tessdata@gh-pages/4.0.0_fast",
+  "https://tessdata.projectnaptha.com/4.0.0",
+  "https://cdn.jsdelivr.net/gh/naptha/tessdata@gh-pages/4.0.0",
+  "https://cdn.jsdelivr.net/npm/@tesseract.js-data/eng/4.0.0",
+] as const;
+
+function formatOcrAssetError(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  if (/404|failed to fetch|network|load|traineddata|wasm/i.test(message)) {
+    return `Browser OCR could not load Tesseract assets (${message}). Check network/CDN access and try Scan again.`;
+  }
+  return `Browser OCR worker failed (${message})`;
+}
+
+async function createWorkerWithFallbacks(language: string): Promise<Worker> {
+  const errors: string[] = [];
+  for (const corePath of CORE_PATH_CANDIDATES) {
+    for (const langPath of LANG_PATH_CANDIDATES) {
+      try {
+        const worker = await createWorker(language, 1, {
+          // Same-origin Vite worker; CDN core/lang for SPA-on-API deploys.
+          workerPath: workerUrl,
+          corePath,
+          langPath,
+          // Cache traineddata in IndexedDB so Free browsers do not re-download
+          // multi‑MB models on every Scan.
+          cacheMethod: "write",
+          logger: () => undefined,
+        });
+        return worker;
+      } catch (error) {
+        errors.push(`${corePath} + ${langPath}: ${formatOcrAssetError(error)}`);
+      }
+    }
+  }
+  throw new Error(
+    errors[0] ??
+      "Browser OCR could not initialize Tesseract (no working CDN path).",
+  );
+}
 
 export async function createBrowserTesseractWorker(
   language: string,
 ): Promise<Worker> {
-  // Same-origin worker via Vite; CDN core/lang so WASM + traineddata resolve
-  // reliably when the SPA is served from the API on Render Free.
-  return createWorker(language, 1, {
-    workerPath: workerUrl,
-    corePath: "https://cdn.jsdelivr.net/npm/tesseract.js-core@v5.0.0",
-    // 4.0.0_best_int 404s on tessdata CDN; 4.0.0 eng.traineddata is required
-    // for digit/$ recovery on Liquidation Ext.Bid / RCVD QTY columns.
-    langPath: "https://tessdata.projectnaptha.com/4.0.0",
-    cacheMethod: "none",
-    logger: () => undefined,
-  });
+  return createWorkerWithFallbacks(language);
 }
 
-function applyContrastBoost(context: CanvasRenderingContext2D, canvas: HTMLCanvasElement) {
+function applyContrastBoost(
+  context: CanvasRenderingContext2D,
+  canvas: HTMLCanvasElement,
+) {
   const image = context.getImageData(0, 0, canvas.width, canvas.height);
   const data = image.data;
   for (let i = 0; i < data.length; i += 4) {
     const gray = data[i]! * 0.299 + data[i + 1]! * 0.587 + data[i + 2]! * 0.114;
-    // Stronger binarize-ish boost for dense scanned schedules.
     const boosted =
       gray < 150 ? Math.max(0, gray * 0.72) : Math.min(255, gray * 1.15 + 12);
     data[i] = boosted;
@@ -49,6 +93,63 @@ type OcrCandidate = {
   score: number;
 };
 
+async function recognizeOne(
+  worker: Worker,
+  canvas: HTMLCanvasElement,
+  bitmap: ImageBitmap,
+): Promise<OcrCandidate> {
+  let best: OcrCandidate = {
+    text: "",
+    confidence: null,
+    segments: [],
+    score: -1,
+  };
+  for (const psm of BROWSER_OCR_PSM_CHAIN) {
+    await worker.setParameters({
+      tessedit_pageseg_mode: psm,
+      preserve_interword_spaces: "1",
+    });
+    const result = await worker.recognize(canvas);
+    const text = (result.data.text ?? "").trim();
+    const score = scoreUsableOcrText(text);
+    if (score > best.score) {
+      best = {
+        score,
+        text,
+        confidence:
+          typeof result.data.confidence === "number"
+            ? result.data.confidence / 100
+            : null,
+        segments:
+          result.data.lines?.map((line, index) => {
+            const box = line.bbox;
+            const width = Math.max(bitmap.width, 1);
+            const height = Math.max(bitmap.height, 1);
+            return {
+              text: line.text?.trim() ?? "",
+              confidence:
+                typeof line.confidence === "number"
+                  ? line.confidence / 100
+                  : null,
+              readingOrder: index,
+              bbox: box
+                ? {
+                    x: box.x0 / width,
+                    y: box.y0 / height,
+                    width: Math.max(0, (box.x1 - box.x0) / width),
+                    height: Math.max(0, (box.y1 - box.y0) / height),
+                  }
+                : undefined,
+            };
+          }) ?? [],
+      };
+    }
+    // Strong schedule text: stop early to avoid Free-browser OOM/timeouts.
+    if (score >= 500) break;
+  }
+  return best;
+}
+
 async function recognizeCanvasVariants(
   worker: Worker,
   bitmap: ImageBitmap,
@@ -61,70 +162,20 @@ async function recognizeCanvasVariants(
     throw new Error("Unable to create canvas context for OCR");
   }
 
-  let best: OcrCandidate = {
-    text: "",
-    confidence: null,
-    segments: [],
-    score: -1,
-  };
-
   try {
-    const variants: Array<"raw" | "contrast"> = ["raw", "contrast"];
-    for (const variant of variants) {
-      context.fillStyle = "#ffffff";
-      context.fillRect(0, 0, canvas.width, canvas.height);
-      context.drawImage(bitmap, 0, 0);
-      if (variant === "contrast") {
-        try {
-          applyContrastBoost(context, canvas);
-        } catch {
-          // ImageData may throw on tainted canvases; skip this variant.
-          continue;
-        }
-      }
+    context.fillStyle = "#ffffff";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(bitmap, 0, 0);
+    let best = await recognizeOne(worker, canvas, bitmap);
 
-      for (const psm of BROWSER_OCR_PSM_CHAIN) {
-        await worker.setParameters({
-          tessedit_pageseg_mode: psm,
-          preserve_interword_spaces: "1",
-        });
-        const result = await worker.recognize(canvas);
-        const text = (result.data.text ?? "").trim();
-        const score = scoreUsableOcrText(text);
-        if (score > best.score) {
-          best = {
-            score,
-            text,
-            confidence:
-              typeof result.data.confidence === "number"
-                ? result.data.confidence / 100
-                : null,
-            segments:
-              result.data.lines?.map((line, index) => {
-                const box = line.bbox;
-                const width = Math.max(bitmap.width, 1);
-                const height = Math.max(bitmap.height, 1);
-                return {
-                  text: line.text?.trim() ?? "",
-                  confidence:
-                    typeof line.confidence === "number"
-                      ? line.confidence / 100
-                      : null,
-                  readingOrder: index,
-                  bbox: box
-                    ? {
-                        x: box.x0 / width,
-                        y: box.y0 / height,
-                        width: Math.max(0, (box.x1 - box.x0) / width),
-                        height: Math.max(0, (box.y1 - box.y0) / height),
-                      }
-                    : undefined,
-                };
-              }) ?? [],
-          };
-        }
-        // Early exit only when schedule tokens look genuinely readable.
-        if (score >= 700) return best;
+    // Only spend a contrast pass when the raw render looks weak.
+    if (best.score < 350) {
+      try {
+        applyContrastBoost(context, canvas);
+        const contrasted = await recognizeOne(worker, canvas, bitmap);
+        if (contrasted.score > best.score) best = contrasted;
+      } catch {
+        // ImageData may throw on tainted canvases; keep raw best.
       }
     }
     return best;

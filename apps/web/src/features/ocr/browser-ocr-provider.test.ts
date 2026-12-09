@@ -37,4 +37,13 @@ describe("BrowserOCRProvider", () => {
       scoreUsableOcrText(garbage),
     );
   });
+
+  it("prefers readable schedule scoring over empty OCR", () => {
+    expect(scoreUsableOcrText("")).toBe(0);
+    expect(
+      scoreUsableOcrText(
+        "3 DOCKING STATION $190.00 VN 8473.30.2000\n5 HARD DRIVE $1350.00 PH 8471.70.4065",
+      ),
+    ).toBeGreaterThan(400);
+  });
 });

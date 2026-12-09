@@ -145,4 +145,68 @@ A1 Widget 10 EA 2
 
     expect(tesseractOcr.createTesseractOcr).not.toHaveBeenCalled();
   });
+
+  it("marks stuck Waiting browser OCR jobs failed so Scan can retry", async () => {
+    const { app, shipment } = await seedShipment();
+    const form = new FormData();
+    form.append(
+      "file",
+      new Blob([Buffer.from("%PDF-1.4 trailer<<>>\n%%EOF")], {
+        type: "application/pdf",
+      }),
+      "Liquidation_Feb25_Mar26_Export_Copy_Sent.pdf",
+    );
+    form.append("documentType", "commercial_invoice");
+    const uploadResponse = await app.request(
+      `/api/shipments/${shipment.id}/documents`,
+      { method: "POST", body: form },
+    );
+    expect(uploadResponse.status).toBe(201);
+    const upload = (await uploadResponse.json()) as { data: { id: string } };
+    createdDocumentIds.push(upload.data.id);
+
+    const jobId = createId();
+    const now = new Date();
+    await db.insert(extractionJobs).values({
+      id: jobId,
+      documentId: upload.data.id,
+      shipmentId: shipment.id,
+      status: "extracting_text",
+      provider: "browser_ocr",
+      model: null,
+      documentType: "commercial_invoice",
+      detectionMethod: "user_selected",
+      detectionWarningsJson: "[]",
+      progressLabel: "Waiting for browser OCR",
+      attemptCount: 0,
+      maxAttempts: 1,
+      errorMessage: null,
+      extractionId: null,
+      preprocessingJson: null,
+      usageJson: null,
+      force: false,
+      startedAt: now,
+      finishedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+    createdJobIds.push(jobId);
+
+    const failResponse = await app.request(
+      `/api/documents/${upload.data.id}/browser-ocr/cancel`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          jobId,
+          asFailed: true,
+          errorMessage: "Browser OCR could not load Tesseract assets",
+        }),
+      },
+    );
+    expect(failResponse.status).toBe(200);
+    const failBody = (await failResponse.json()) as ExtractionJobResponse;
+    expect(failBody.data.status).toBe("failed");
+    expect(failBody.data.errorMessage).toMatch(/Tesseract assets/i);
+  });
 });
