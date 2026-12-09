@@ -896,10 +896,10 @@ export function createExtractionsService(options?: {
               .from(products)
               .where(eq(products.shipmentId, shipment.id))
           ).map((row) => row.sku);
-      const allocatedSkus = allocateUniqueSkus(
-        linesToImport.map((line) => line.sku),
-        existingSkus,
+      const desiredSkus = linesToImport.map((line, index) =>
+        invoiceLineImportSku(line, index),
       );
+      const allocatedSkus = allocateUniqueSkus(desiredSkus, existingSkus);
 
       const invoiceNumber = normalizeOptional(existing.extraction.invoiceNumber);
       const importedProductIds: string[] = [];
@@ -913,7 +913,7 @@ export function createExtractionsService(options?: {
 
       for (let i = 0; i < linesToImport.length; i += 1) {
         const line = linesToImport[i]!;
-        const originalSku = line.sku!.trim();
+        const originalSku = desiredSkus[i]!;
         const sku = allocatedSkus[i]!;
         const productId = createId();
         importedProductIds.push(productId);
@@ -936,7 +936,7 @@ export function createExtractionsService(options?: {
           id: productId,
           shipmentId: shipment.id,
           sku,
-          productName: productNameFromExtractedLine(line),
+          productName: importProductName(line),
           description,
           // Document HS is stored in classification attributes only — never
           // auto-applied as a confirmed product HTS code.
@@ -955,7 +955,14 @@ export function createExtractionsService(options?: {
           updatedAt: now,
         });
 
-        const attributes = classificationAttributesFromExtractedLine(line);
+        const attributes = classificationAttributesFromExtractedLine({
+          ...line,
+          documentHtsCode:
+            line.documentHtsCode ??
+            (looksLikeDocumentHtsCode(line.sku)
+              ? line.sku!.replace(/\s/g, "")
+              : null),
+        });
         if (Object.keys(attributes).length > 0) {
           attributeRows.push({
             productId,
@@ -1234,7 +1241,7 @@ export function createExtractionsService(options?: {
           id: productId,
           shipmentId: shipment.id,
           sku,
-          productName: productNameFromExtractedLine(line),
+          productName: importProductName(line),
           description,
           // Never overwrite with document HTS — leave null for ClearEntry recommendations.
           htsCode: null,
@@ -1257,9 +1264,8 @@ export function createExtractionsService(options?: {
           ...line,
           documentHtsCode:
             line.documentHtsCode ??
-            (line.sku &&
-            /^\d{4}(\.\d{2}){0,3}$/.test(line.sku.replace(/\s/g, ""))
-              ? line.sku.replace(/\s/g, "")
+            (looksLikeDocumentHtsCode(line.sku)
+              ? line.sku!.replace(/\s/g, "")
               : null),
         });
         if (Object.keys(attributes).length > 0) {
@@ -1325,18 +1331,64 @@ export function createExtractionsService(options?: {
   };
 }
 
-function packingLineImportSku(line: PackingLine, index: number) {
-  if (line.sku?.trim()) {
-    return line.sku.trim();
-  }
-  if (line.description?.trim()) {
-    return line.description
-      .trim()
+function looksLikeDocumentHtsCode(value: string | null | undefined) {
+  if (!value?.trim()) return false;
+  return /^\d{4}(\.\d{2}){0,3}$/.test(value.replace(/\s/g, ""));
+}
+
+function skuFromDescriptionOrName(
+  line: {
+    description?: string | null;
+    productName?: string | null;
+  },
+  index: number,
+  prefix: string,
+) {
+  const source = line.productName?.trim() || line.description?.trim() || "";
+  if (source) {
+    const cleaned = source
       .slice(0, 48)
       .replace(/\s+/g, "_")
       .replace(/[^\w.\-#]/g, "");
+    if (cleaned) return cleaned;
   }
-  return `PL-LINE-${index + 1}`;
+  return `${prefix}-${index + 1}`;
+}
+
+function packingLineImportSku(line: PackingLine, index: number) {
+  const rawSku = line.sku?.trim() || null;
+  // Document HTS/HS must not become the product SKU (Products table confusion).
+  if (rawSku && !looksLikeDocumentHtsCode(rawSku)) {
+    return rawSku;
+  }
+  return skuFromDescriptionOrName(line, index, "PL-LINE");
+}
+
+function invoiceLineImportSku(
+  line: {
+    sku?: string | null;
+    description?: string | null;
+    productName?: string | null;
+  },
+  index: number,
+) {
+  const rawSku = line.sku?.trim() || null;
+  if (rawSku && !looksLikeDocumentHtsCode(rawSku)) {
+    return rawSku;
+  }
+  return skuFromDescriptionOrName(line, index, "INV-LINE");
+}
+
+function importProductName(
+  line: {
+    productName?: string | null;
+    description?: string | null;
+  },
+) {
+  return (
+    productNameFromExtractedLine(line) ||
+    (line.description?.trim() ? line.description.trim().slice(0, 200) : null)
+  );
 }
 
 export const extractionsService = createExtractionsService();

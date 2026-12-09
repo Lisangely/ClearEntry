@@ -22,7 +22,9 @@ describe("TD Synnex-style packing list extraction", () => {
     expect(indexes.quantity).toBe(0);
     expect(indexes.description).toBe(1);
     expect(indexes.countryOfOrigin).toBe(3);
-    expect(indexes.sku).toBe(4);
+    // Tariff Code is advisory document HTS — never treated as product SKU.
+    expect(indexes.documentHtsCode).toBe(4);
+    expect(indexes.sku).toBeUndefined();
   });
 
   it("finds header below a title row", () => {
@@ -35,6 +37,7 @@ describe("TD Synnex-style packing list extraction", () => {
     expect(found?.index).toBe(1);
     expect(found?.indexes.quantity).toBe(0);
     expect(found?.indexes.description).toBe(1);
+    expect(found?.indexes.documentHtsCode).toBe(4);
   });
 
   it("extracts lines from the live TD Synnex workbook when present", () => {
@@ -49,7 +52,8 @@ describe("TD Synnex-style packing list extraction", () => {
     );
     expect(mouse?.quantity).toBe(2);
     expect(mouse?.countryOfOrigin).toMatch(/CN/i);
-    expect(mouse?.sku).toMatch(/^8471/);
+    expect(mouse?.documentHtsCode).toMatch(/^8471/);
+    expect(mouse?.sku).toBeNull();
   });
 
   it("extracts from a synthetic titled packing sheet", () => {
@@ -66,6 +70,9 @@ describe("TD Synnex-style packing list extraction", () => {
     const parsed = extractPackingListFromWorkbook(buffer);
     expect(parsed.packingList.lines).toHaveLength(2);
     expect(parsed.packingList.lines[0]?.description).toBe("MOUSE");
+    expect(parsed.packingList.lines[0]?.quantity).toBe(2);
+    expect(parsed.packingList.lines[0]?.documentHtsCode).toBe("8471.60.9050");
+    expect(parsed.packingList.lines[0]?.sku).toBeNull();
     expect(parsed.packingList.shipmentReference).toMatch(/TD 1ST BATCH/i);
   });
 });

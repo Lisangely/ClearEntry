@@ -1276,11 +1276,82 @@ function recoverSpacedCells(
       cells[columnMap.sku] = middle.shift()!;
     }
   }
-  if (columnMap.description != null) {
+  // Lone numeric "middle" is almost always qty when description would otherwise
+  // become "2"/"571" and quantity stays empty (JT-style OCR collapse).
+  if (
+    middle.length === 1 &&
+    isIntLike(middle[0]!) &&
+    columnMap.quantity != null &&
+    !cells[columnMap.quantity]
+  ) {
+    cells[columnMap.quantity] = middle[0]!;
+  } else if (columnMap.description != null) {
     cells[columnMap.description] = middle.join(" ");
   }
 
   return cells.some(Boolean) ? cells : null;
+}
+
+/** True when OCR parked a quantity (or similar) in a text cell. */
+function isNumericOnlyToken(value: string | null | undefined) {
+  if (!value) return false;
+  const trimmed = value.trim();
+  return /^\d{1,6}(?:[.,]\d+)?$/.test(trimmed);
+}
+
+function isNumericOnlyDescription(value: string | null | undefined) {
+  return isNumericOnlyToken(value);
+}
+
+/**
+ * Repair rows where Description (or SKU) holds a bare number and Qty is empty.
+ * Never invents product names — drops qty-only ghost rows.
+ */
+export function remapNumericDescriptionToQuantity(
+  line: ExtractedLine,
+): ExtractedLine | null {
+  const description = line.description?.trim() ?? "";
+  const sku = line.sku?.trim() || null;
+  const productName = line.productName?.trim() || null;
+  const commodity = line.commoditySpecification?.trim() || null;
+
+  // Bare numeric SKU with no real product text is the same JT failure mode.
+  if (
+    isNumericOnlyToken(sku) &&
+    !description &&
+    !productName &&
+    !commodity &&
+    !line.documentHtsCode?.trim()
+  ) {
+    return null;
+  }
+
+  if (!isNumericOnlyDescription(description)) {
+    return line;
+  }
+
+  const parsedQty =
+    line.quantity == null ? parseNumberCell(description) : line.quantity;
+  const identitySku =
+    sku && !isNumericOnlyToken(sku) ? sku : null;
+  const hasProductIdentity =
+    Boolean(productName) ||
+    Boolean(identitySku) ||
+    Boolean(line.documentHtsCode?.trim()) ||
+    Boolean(commodity);
+
+  if (!hasProductIdentity) {
+    // Qty-only ghost row (no item name) — drop rather than show "2" as description.
+    return null;
+  }
+
+  return {
+    ...line,
+    sku: identitySku,
+    description: productName || identitySku || commodity || null,
+    quantity: parsedQty,
+    reviewStatus: "needs_review",
+  };
 }
 
 /**
@@ -1582,8 +1653,13 @@ export function recognizeProductTable(input: {
     }
     const unitWeight = get("unitWeight") || null;
     let documentHtsCode = get("documentHtsCode") || null;
-    const quantity = parseNumberCell(get("quantity"));
-    const sku = get("sku") ?? null;
+    let quantity = parseNumberCell(get("quantity"));
+    let sku = get("sku") ?? null;
+    // Description column sometimes captures qty when OCR collapses the row.
+    if (isNumericOnlyDescription(description) && quantity == null) {
+      quantity = parseNumberCell(description ?? undefined);
+      description = productName || null;
+    }
     const unitPriceCell = parseMajorAmount(get("unitPrice") ?? null);
     const lineTotalCell = parseMajorAmount(get("lineTotal") ?? null);
     const hasProductSignal =
@@ -1615,6 +1691,8 @@ export function recognizeProductTable(input: {
       /^\d{4}(\.\d{2}){0,3}$/.test(sku.replace(/\s/g, ""))
     ) {
       documentHtsCode = sku.replace(/\s/g, "");
+      // Keep HTS advisory in documentHtsCode; do not treat tariff as SKU.
+      sku = null;
     }
 
     const unitPrice = parseMajorAmount(get("unitPrice") ?? null);
@@ -1649,7 +1727,7 @@ export function recognizeProductTable(input: {
       });
     }
 
-    lines.push({
+    const candidate: ExtractedLine = {
       lineKey,
       sku,
       description: description ?? null,
@@ -1681,7 +1759,10 @@ export function recognizeProductTable(input: {
           input.extractionMethod,
         ),
         quantity: cellSource(
-          get("quantity"),
+          get("quantity") ??
+            (isNumericOnlyDescription(get("description"))
+              ? get("description")
+              : undefined),
           input.documentId,
           input.segments,
           input.extractionMethod,
@@ -1705,8 +1786,38 @@ export function recognizeProductTable(input: {
           input.extractionMethod,
         ),
       },
-    });
+    };
+    const remapped = remapNumericDescriptionToQuantity(candidate);
+    if (
+      remapped &&
+      (remapped.description?.trim() ||
+        remapped.sku?.trim() ||
+        remapped.productName?.trim() ||
+        remapped.documentHtsCode?.trim() ||
+        remapped.commoditySpecification?.trim())
+    ) {
+      lines.push(remapped);
+    }
     pendingDescription = null;
+  }
+
+  // Final pass: drop qty-only ghost rows from loose parsers too.
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const remapped = remapNumericDescriptionToQuantity(lines[i]!);
+    if (
+      !remapped ||
+      !(
+        remapped.description?.trim() ||
+        remapped.sku?.trim() ||
+        remapped.productName?.trim() ||
+        remapped.documentHtsCode?.trim() ||
+        remapped.commoditySpecification?.trim()
+      )
+    ) {
+      lines.splice(i, 1);
+    } else {
+      lines[i] = remapped;
+    }
   }
 
   if (!headerRowFound && lines.length === 0) {
