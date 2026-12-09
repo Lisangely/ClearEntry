@@ -5,6 +5,7 @@ import type {
 } from "@clearentry/shared";
 import { almostEqual, parseMajorAmount } from "./money-parse";
 import {
+  expandCompoundHeaderCell,
   mapHeaderToColumn,
   normalizeHeaderToken,
   TABLE_HEADER_ALIASES,
@@ -123,7 +124,11 @@ function isHeaderRow(cells: string[]) {
 
 function buildColumnMap(cells: string[]) {
   const map: Record<string, number> = {};
-  cells.forEach((cell, index) => {
+  // Expand compound labels for mapping only when the physical cell count already
+  // matches data rows; otherwise indices drift (TD Synnex has a lone "$" column).
+  const expanded = cells.flatMap((cell) => expandCompoundHeaderCell(cell));
+  const useExpanded = expanded.length === cells.length;
+  (useExpanded ? expanded : cells).forEach((cell, index) => {
     const column = mapHeaderToColumn(cell);
     if (column && map[column] == null) {
       map[column] = index;
@@ -1303,6 +1308,132 @@ function isNumericOnlyDescription(value: string | null | undefined) {
   return isNumericOnlyToken(value);
 }
 
+function isMoneyLikeToken(value: string | null | undefined) {
+  if (!value) return false;
+  return /^\$?\d{1,3}(?:,\d{3})*(?:\.\d{2})?$/.test(value.trim());
+}
+
+function isValidDocumentHts(value: string | null | undefined) {
+  if (!value) return false;
+  // US HTS statistical suffixes are often 4 digits (e.g. 8471.60.9050).
+  return /^\d{4}(\.\d{2,4}){1,3}$/.test(value.replace(/\s/g, ""));
+}
+
+function hasRealProductIdentity(line: ExtractedLine) {
+  const description = line.description?.trim() || "";
+  const productName = line.productName?.trim() || "";
+  const commodity = line.commoditySpecification?.trim() || "";
+  const sku = line.sku?.trim() || "";
+  const textIdentity = [description, productName, commodity, sku].find(
+    (value) =>
+      value &&
+      !isNumericOnlyToken(value) &&
+      !isMoneyLikeToken(value) &&
+      value !== "$",
+  );
+  return Boolean(textIdentity);
+}
+
+/**
+ * TD Synnex / bid packing export rows (PDF text often tab-separated):
+ * 2\tMOUSE\t72.00\t$\tCN\t8471.60.9050
+ */
+export function parseTdSynnexExportRow(
+  raw: string,
+  meta: {
+    documentId?: string | null;
+    segments?: OcrTextSegment[];
+    extractionMethod?: string | null;
+    pageNumber: number | null;
+    lineIndex: number;
+    sectionLabel?: string | null;
+  },
+): ExtractedLine | null {
+  const cells = raw
+    .split(/\t+/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  let quantity: number | null = null;
+  let description: string | null = null;
+  let lineTotal: number | null = null;
+  let countryOfOrigin: string | null = null;
+  let documentHtsCode: string | null = null;
+
+  if (
+    cells.length >= 6 &&
+    /^\d{1,6}$/.test(cells[0]!) &&
+    /^[A-Za-z]/.test(cells[1]!) &&
+    isMoneyLikeToken(cells[2]) &&
+    cells[3] === "$" &&
+    /^[A-Za-z]{2,}$/.test(cells[4]!) &&
+    isValidDocumentHts(cells[5])
+  ) {
+    quantity = parseNumberCell(cells[0]);
+    description = cells[1]!;
+    lineTotal = parseMajorAmount(cells[2]);
+    countryOfOrigin = cells[4]!;
+    documentHtsCode = cells[5]!.replace(/\s/g, "");
+  } else {
+    const spaced = raw
+      .replace(/\s+/g, " ")
+      .trim()
+      .match(
+        /^(\d{1,6})\s+([A-Za-z][\w ./-]{1,60}?)\s+(\d{1,3}(?:,\d{3})*\.\d{2})\s+\$?\s+([A-Za-z]{2}|[A-Za-z][a-z]+)\s+(\d{4}(?:\.\d{2}){1,3})\s*$/,
+      );
+    if (!spaced) return null;
+    quantity = parseNumberCell(spaced[1]);
+    description = spaced[2]!.trim();
+    lineTotal = parseMajorAmount(spaced[3]);
+    countryOfOrigin = spaced[4]!;
+    documentHtsCode = spaced[5]!.replace(/\s/g, "");
+  }
+
+  if (!description || quantity == null) return null;
+
+  return {
+    lineKey: `line-${meta.lineIndex + 1}`,
+    sku: null,
+    description,
+    productName: description,
+    quantity,
+    unitOfMeasure: null,
+    unitPrice: null,
+    lineTotal,
+    countryOfOrigin,
+    documentHtsCode,
+    sectionLabel: meta.sectionLabel ?? null,
+    selected: true,
+    reviewStatus: "extracted",
+    pageNumber: meta.pageNumber,
+    sources: {
+      description: cellSource(
+        description,
+        meta.documentId,
+        meta.segments,
+        meta.extractionMethod,
+      ),
+      quantity: cellSource(
+        String(quantity),
+        meta.documentId,
+        meta.segments,
+        meta.extractionMethod,
+      ),
+      countryOfOrigin: cellSource(
+        countryOfOrigin,
+        meta.documentId,
+        meta.segments,
+        meta.extractionMethod,
+      ),
+      documentHtsCode: cellSource(
+        documentHtsCode,
+        meta.documentId,
+        meta.segments,
+        meta.extractionMethod,
+      ),
+    },
+  };
+}
+
 /**
  * Repair rows where Description (or SKU) holds a bare number and Qty is empty.
  * Never invents product names — drops qty-only ghost rows.
@@ -1310,48 +1441,64 @@ function isNumericOnlyDescription(value: string | null | undefined) {
 export function remapNumericDescriptionToQuantity(
   line: ExtractedLine,
 ): ExtractedLine | null {
-  const description = line.description?.trim() ?? "";
-  const sku = line.sku?.trim() || null;
-  const productName = line.productName?.trim() || null;
-  const commodity = line.commoditySpecification?.trim() || null;
+  let next: ExtractedLine = { ...line };
+
+  // Drop bogus "$" / money parked in HTS or COO from misaligned columns.
+  if (next.documentHtsCode && !isValidDocumentHts(next.documentHtsCode)) {
+    next = { ...next, documentHtsCode: null };
+  }
+  if (next.countryOfOrigin && isMoneyLikeToken(next.countryOfOrigin)) {
+    next = { ...next, countryOfOrigin: null };
+  }
+  if (
+    next.commoditySpecification &&
+    (isNumericOnlyToken(next.commoditySpecification) ||
+      isMoneyLikeToken(next.commoditySpecification))
+  ) {
+    next = { ...next, commoditySpecification: null };
+  }
+
+  const description = next.description?.trim() ?? "";
+  const sku = next.sku?.trim() || null;
+  const productName = next.productName?.trim() || null;
 
   // Bare numeric SKU with no real product text is the same JT failure mode.
   if (
     isNumericOnlyToken(sku) &&
     !description &&
     !productName &&
-    !commodity &&
-    !line.documentHtsCode?.trim()
+    !hasRealProductIdentity(next)
   ) {
     return null;
   }
 
-  if (!isNumericOnlyDescription(description)) {
-    return line;
+  if (isNumericOnlyDescription(description) && next.quantity == null) {
+    const parsedQty = parseNumberCell(description);
+    const identitySku = sku && !isNumericOnlyToken(sku) ? sku : null;
+    if (!productName && !identitySku && !hasRealProductIdentity(next)) {
+      return null;
+    }
+    next = {
+      ...next,
+      sku: identitySku,
+      description: productName || identitySku || null,
+      quantity: parsedQty,
+      reviewStatus: "needs_review",
+    };
+  } else if (isNumericOnlyDescription(description) && !productName) {
+    // Description is a number but qty already filled — clear bogus description.
+    next = {
+      ...next,
+      description: null,
+      reviewStatus: "needs_review",
+    };
   }
 
-  const parsedQty =
-    line.quantity == null ? parseNumberCell(description) : line.quantity;
-  const identitySku =
-    sku && !isNumericOnlyToken(sku) ? sku : null;
-  const hasProductIdentity =
-    Boolean(productName) ||
-    Boolean(identitySku) ||
-    Boolean(line.documentHtsCode?.trim()) ||
-    Boolean(commodity);
-
-  if (!hasProductIdentity) {
-    // Qty-only ghost row (no item name) — drop rather than show "2" as description.
+  if (!hasRealProductIdentity(next)) {
     return null;
   }
 
-  return {
-    ...line,
-    sku: identitySku,
-    description: productName || identitySku || commodity || null,
-    quantity: parsedQty,
-    reviewStatus: "needs_review",
-  };
+  return next;
 }
 
 /**
@@ -1368,11 +1515,26 @@ export function recognizeProductTable(input: {
   const warnings: ExtractionIssue[] = [];
   const errors: ExtractionIssue[] = [];
   const lines: ExtractedLine[] = [];
-  const rawLines = input.text
+  const splitRaw = input.text
     .replace(/\r/g, "")
     .split("\n")
     .map((line) => line.trim())
     .filter(Boolean);
+  // PDF often wraps "RCVD." onto its own line before "QTY. Product ...".
+  const rawLines: string[] = [];
+  for (let i = 0; i < splitRaw.length; i += 1) {
+    const line = splitRaw[i]!;
+    if (
+      /^RCVD\.?$/i.test(line) &&
+      i + 1 < splitRaw.length &&
+      /^(QTY\.?|QUANTITY)\b/i.test(splitRaw[i + 1]!)
+    ) {
+      rawLines.push(`${line} ${splitRaw[i + 1]}`);
+      i += 1;
+      continue;
+    }
+    rawLines.push(line);
+  }
 
   let columnMap: Record<string, number> = {};
   let headerRowFound = false;
@@ -1540,7 +1702,8 @@ export function recognizeProductTable(input: {
       };
       const looseLine =
         input.mode === "packing_list"
-          ? parseLiquidationExportRow(raw, looseMeta) ??
+          ? parseTdSynnexExportRow(raw, looseMeta) ??
+            parseLiquidationExportRow(raw, looseMeta) ??
             parseLoosePackingRow(raw, looseMeta) ??
             parseLooseProductRow(raw, looseMeta)
           : parseLooseProductRow(raw, looseMeta) ??
@@ -1576,9 +1739,15 @@ export function recognizeProductTable(input: {
         lineIndex: lines.length,
         sectionLabel: currentSectionLabel,
       };
-      // Liquidation/bid export rows are denser than generic whitespace tables —
-      // prefer the dedicated parser even after headers were detected.
+      // TD Synnex / Liquidation bid export rows are denser than generic
+      // whitespace tables — prefer dedicated parsers after headers too.
       if (input.mode === "packing_list") {
+        const tdSynnex = parseTdSynnexExportRow(raw, looseMeta);
+        if (tdSynnex) {
+          lines.push(tdSynnex);
+          pendingDescription = null;
+          continue;
+        }
         const liquidation = parseLiquidationExportRow(raw, looseMeta);
         if (liquidation) {
           lines.push(liquidation);
@@ -1788,32 +1957,16 @@ export function recognizeProductTable(input: {
       },
     };
     const remapped = remapNumericDescriptionToQuantity(candidate);
-    if (
-      remapped &&
-      (remapped.description?.trim() ||
-        remapped.sku?.trim() ||
-        remapped.productName?.trim() ||
-        remapped.documentHtsCode?.trim() ||
-        remapped.commoditySpecification?.trim())
-    ) {
+    if (remapped && hasRealProductIdentity(remapped)) {
       lines.push(remapped);
     }
     pendingDescription = null;
   }
 
-  // Final pass: drop qty-only ghost rows from loose parsers too.
+  // Final pass: drop qty-only / misaligned ghost rows from loose parsers too.
   for (let i = lines.length - 1; i >= 0; i -= 1) {
     const remapped = remapNumericDescriptionToQuantity(lines[i]!);
-    if (
-      !remapped ||
-      !(
-        remapped.description?.trim() ||
-        remapped.sku?.trim() ||
-        remapped.productName?.trim() ||
-        remapped.documentHtsCode?.trim() ||
-        remapped.commoditySpecification?.trim()
-      )
-    ) {
+    if (!remapped || !hasRealProductIdentity(remapped)) {
       lines.splice(i, 1);
     } else {
       lines[i] = remapped;
