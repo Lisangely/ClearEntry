@@ -282,11 +282,23 @@ const LIQUIDATION_OCR_ALIASES: Record<string, string> = {
   stvius: "STYLUS",
   svius: "STYLUS",
   svis: "STYLUS",
+  pts: "STYLUS",
+  ptss: "STYLUS",
+  stylus: "STYLUS",
   eartery: "BATTERY",
   eatery: "BATTERY",
   eamenv: "BATTERY",
   freer: "TABLET",
   freert: "TABLET",
+  fraptet: "TABLET",
+  frapte: "TABLET",
+  fraptt: "TABLET",
+  printer: "PRINTER",
+  peinter: "PRINTER",
+  prlnter: "PRINTER",
+  pninter: "PRINTER",
+  orinter: "PRINTER",
+  prnter: "PRINTER",
   inverter: "INVERTER",
   jwvemrer: "INVERTER",
   ttweworv: "MEMORY",
@@ -377,6 +389,16 @@ function formatTariffDigits(raw: string | null | undefined) {
   } else if (digits.length === 9 && /^52859/.test(digits)) {
     digits = `8${digits}`;
   }
+
+  // Leading chapter "8" often OCR'd as "2" → 8473/8471/8443 become 2473/2471/2443.
+  if (/^24(43|71|73)/.test(digits) && (digits.length === 8 || digits.length === 10)) {
+    digits = `8${digits.slice(1)}`;
+  }
+  // Short dotted OCR like 8473.30.20 → pad to 10 digits.
+  if (digits.length === 8 && /^(84|85|90)/.test(digits)) {
+    digits = `${digits}00`;
+  }
+
   if (digits.length === 10) {
     return `${digits.slice(0, 4)}.${digits.slice(4, 6)}.${digits.slice(6)}`;
   }
@@ -408,15 +430,15 @@ function parseLiquidationQtyToken(raw: string | null | undefined): number | null
     pt: 1,
     po: 1,
     pot: 1,
-    pts: 1,
+    // Do not map "pts" → qty 1; OCR uses "pts" for STYLUS.
     s: 5,
     S: 5,
     ps: 5,
     PS: 5,
   };
   if (trimmed in ocrQty) return ocrQty[trimmed]!;
-  if (/^[pt]s$/i.test(trimmed)) return 5;
-  if (/^p(?:o|t|ot|ts)$/i.test(trimmed)) return 1;
+  if (/^[pP][sS]$/.test(trimmed)) return 5;
+  if (/^p(?:o|t|ot)$/i.test(trimmed)) return 1;
   return parseNumberCell(trimmed);
 }
 
@@ -576,9 +598,12 @@ function parseGarbledLiquidationPipeRow(
   let tariffRaw: string | null = null;
   let productCellIndex = 0;
 
-  const qtyToken = String.raw`\d{1,4}|[+|lI!tT]|[pP][sSoOtT]{1,2}`;
+  // Qty prefixes: digits/+ and pt/po/pot/ps — but never "pts" (STYLUS OCR).
+  const qtyToken = String.raw`\d{1,4}|[+|lI!tT]|[pP]ot|[pP][oOtT]|[pP][sS](?![A-Za-z])`;
   const qtyOnly = cells[0]!.match(new RegExp(`^(${qtyToken})$`));
-  const qtyProduct = cells[0]!.match(new RegExp(`^(${qtyToken})\\s+(.+)$`));
+  const qtyProduct = cells[0]!.match(
+    new RegExp(`^(${qtyToken})\\s+([A-Za-z].+)$`),
+  );
   if (qtyOnly && cells.length >= 2) {
     quantity = parseLiquidationQtyToken(qtyOnly[1]);
     productRaw = cells[1]!.trim();
@@ -589,10 +614,11 @@ function parseGarbledLiquidationPipeRow(
   } else {
     productRaw = cells[0]!.replace(/^[^A-Za-z0-9+]+/, "").trim();
     const leadingQty = productRaw.match(
-      new RegExp(`^(${qtyToken})\\b`),
+      new RegExp(`^(${qtyToken})\\s+(?=[A-Za-z])`),
     );
     if (leadingQty) {
-      quantity = parseLiquidationQtyToken(leadingQty[1]);
+      const token = leadingQty[1] ?? leadingQty[0]!.trim();
+      quantity = parseLiquidationQtyToken(token);
       productRaw = productRaw.slice(leadingQty[0].length).trim();
     }
   }
@@ -622,6 +648,14 @@ function parseGarbledLiquidationPipeRow(
       countryOfOrigin = countryOfOrigin ?? coo;
       productRaw = productRaw
         .replace(new RegExp(`\\b${token}\\b`, "i"), " ")
+        .replace(/\s+/g, " ")
+        .trim();
+      continue;
+    }
+    if (!tariffRaw && looksLikeTariffToken(token) && !/\$/.test(token)) {
+      tariffRaw = token;
+      productRaw = productRaw
+        .replace(token, " ")
         .replace(/\s+/g, " ")
         .trim();
     }
