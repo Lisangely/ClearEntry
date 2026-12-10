@@ -197,6 +197,13 @@
       "when": 1796900000000,
       "tag": "0027_browser_ocr_provider",
       "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "6",
+      "when": 1797000000000,
+      "tag": "0028_product_source_provenance",
+      "breakpoints": true
     }
   ]
 }

@@ -51,6 +51,20 @@ export const products = sqliteTable(
       },
     ),
     sourceLineKey: text("source_line_key"),
+    sourceWorksheetName: text("source_worksheet_name"),
+    sourceWorksheetIndex: integer("source_worksheet_index"),
+    sourceRowNumber: integer("source_row_number"),
+    sourceOriginalName: text("source_original_name"),
+    sourceOriginalDescription: text("source_original_description"),
+    sourceOriginalQuantity: real("source_original_quantity"),
+    sourceExtendedValue: real("source_extended_value"),
+    sourceCountryOfOrigin: text("source_country_of_origin"),
+    sourceTariffCode: text("source_tariff_code"),
+    documentHtsCode: text("document_hts_code"),
+    importOperationId: text("import_operation_id"),
+    unitPriceDerived: integer("unit_price_derived"),
+    skuGenerated: integer("sku_generated"),
+    importedSnapshotJson: text("imported_snapshot_json"),
     createdAt: integer("created_at", { mode: "timestamp_ms" })
       .notNull()
       .default(sql`(unixepoch() * 1000)`),
@@ -68,6 +82,12 @@ export const products = sqliteTable(
     index("products_hts_code_idx").on(table.htsCode),
     index("products_product_name_idx").on(table.productName),
     index("products_source_document_id_idx").on(table.sourceDocumentId),
+    uniqueIndex("products_source_row_identity_uidx").on(
+      table.shipmentId,
+      table.sourceDocumentId,
+      table.sourceWorksheetIndex,
+      table.sourceRowNumber,
+    ),
     check("products_quantity_nonnegative", sql`${table.quantity} >= 0`),
     check("products_unit_price_nonnegative", sql`${table.unitPrice} >= 0`),
     check(

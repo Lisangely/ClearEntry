@@ -19,7 +19,10 @@ function toIso(value: Date | number | string | null | undefined) {
   return new Date(value).toISOString();
 }
 
-export function mapProduct(row: ProductRow, currency: string): Product {
+export function mapProduct(
+  row: ProductRow | (Omit<ProductRow, never> & Record<string, unknown>),
+  currency: string,
+): Product {
   const quantity = Number(row.quantity);
   const unitPrice = Number(row.unitPrice);
 
@@ -41,5 +44,14 @@ export function mapProduct(row: ProductRow, currency: string): Product {
     notes: row.notes,
     createdAt: toIso(row.createdAt),
     updatedAt: toIso(row.updatedAt),
+    documentHtsCode: row.documentHtsCode ?? null,
+    sourceDocumentId: row.sourceDocumentId ?? null,
+    sourceWorksheetName: row.sourceWorksheetName ?? null,
+    sourceWorksheetIndex: row.sourceWorksheetIndex ?? null,
+    sourceRowNumber: row.sourceRowNumber ?? null,
+    sourceExtendedValue: row.sourceExtendedValue ?? null,
+    unitPriceDerived: Boolean(row.unitPriceDerived),
+    skuGenerated: Boolean(row.skuGenerated),
+    importOperationId: row.importOperationId ?? null,
   };
 }

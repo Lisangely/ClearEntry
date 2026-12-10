@@ -1,0 +1,15 @@
+ALTER TABLE `products` ADD `source_worksheet_name` text;--> statement-breakpoint
+ALTER TABLE `products` ADD `source_worksheet_index` integer;--> statement-breakpoint
+ALTER TABLE `products` ADD `source_row_number` integer;--> statement-breakpoint
+ALTER TABLE `products` ADD `source_original_name` text;--> statement-breakpoint
+ALTER TABLE `products` ADD `source_original_description` text;--> statement-breakpoint
+ALTER TABLE `products` ADD `source_original_quantity` real;--> statement-breakpoint
+ALTER TABLE `products` ADD `source_extended_value` real;--> statement-breakpoint
+ALTER TABLE `products` ADD `source_country_of_origin` text;--> statement-breakpoint
+ALTER TABLE `products` ADD `source_tariff_code` text;--> statement-breakpoint
+ALTER TABLE `products` ADD `document_hts_code` text;--> statement-breakpoint
+ALTER TABLE `products` ADD `import_operation_id` text;--> statement-breakpoint
+ALTER TABLE `products` ADD `unit_price_derived` integer;--> statement-breakpoint
+ALTER TABLE `products` ADD `sku_generated` integer;--> statement-breakpoint
+ALTER TABLE `products` ADD `imported_snapshot_json` text;--> statement-breakpoint
+CREATE UNIQUE INDEX `products_source_row_identity_uidx` ON `products` (`shipment_id`,`source_document_id`,`source_worksheet_index`,`source_row_number`);

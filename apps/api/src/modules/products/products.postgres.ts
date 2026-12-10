@@ -31,6 +31,14 @@ type ProductRow = {
   source_document_id: string | null;
   source_extraction_id: string | null;
   source_line_key: string | null;
+  source_worksheet_name?: string | null;
+  source_worksheet_index?: number | null;
+  source_row_number?: number | null;
+  source_extended_value?: number | string | null;
+  document_hts_code?: string | null;
+  import_operation_id?: string | null;
+  unit_price_derived?: number | null;
+  sku_generated?: number | null;
   created_at: number | string;
   updated_at: number | string;
   currency?: string;
@@ -60,6 +68,22 @@ function toProductShape(row: ProductRow) {
     sourceDocumentId: row.source_document_id,
     sourceExtractionId: row.source_extraction_id,
     sourceLineKey: row.source_line_key,
+    sourceWorksheetName: row.source_worksheet_name ?? null,
+    sourceWorksheetIndex:
+      row.source_worksheet_index == null ? null : Number(row.source_worksheet_index),
+    sourceRowNumber: row.source_row_number == null ? null : Number(row.source_row_number),
+    sourceExtendedValue:
+      row.source_extended_value == null ? null : Number(row.source_extended_value),
+    documentHtsCode: row.document_hts_code ?? null,
+    importOperationId: row.import_operation_id ?? null,
+    unitPriceDerived: Boolean(row.unit_price_derived),
+    skuGenerated: Boolean(row.sku_generated),
+    sourceOriginalName: null,
+    sourceOriginalDescription: null,
+    sourceOriginalQuantity: null,
+    sourceCountryOfOrigin: null,
+    sourceTariffCode: null,
+    importedSnapshotJson: null,
     createdAt: new Date(requireEpochMs(row.created_at)),
     updatedAt: new Date(requireEpochMs(row.updated_at)),
   };

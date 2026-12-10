@@ -1,9 +1,9 @@
-import * as XLSX from "xlsx";
 import { parseTabularInvoice } from "./tabular-invoice";
+import { readWorkbookSheets } from "./workbook-sheet";
 
 export function extractInvoiceFromWorkbook(buffer: Buffer) {
-  const workbook = XLSX.read(buffer, { type: "buffer", cellDates: true });
-  if (workbook.SheetNames.length === 0) {
+  const sheets = readWorkbookSheets(buffer);
+  if (sheets.length === 0) {
     return {
       invoice: {
         invoiceNumber: null,
@@ -27,58 +27,79 @@ export function extractInvoiceFromWorkbook(buffer: Buffer) {
     };
   }
 
-  let best:
-    | (ReturnType<typeof parseTabularInvoice> & { rawTextExcerpt: string })
-    | null = null;
-
-  for (const sheetName of workbook.SheetNames) {
-    const sheet = workbook.Sheets[sheetName];
-    if (!sheet) continue;
-    const rows = XLSX.utils.sheet_to_json<(string | number | null)[]>(sheet, {
-      header: 1,
-      defval: "",
-      raw: false,
+  const parsedSheets = sheets.map((sheet) => {
+    const parsed = parseTabularInvoice(sheet.rows, {
+      rowNumbers: sheet.rowNumbers,
+      worksheetName: sheet.sheetName,
+      worksheetIndex: sheet.sheetIndex,
+      rowMeta: sheet.rowMeta,
     });
-    const parsed = parseTabularInvoice(rows as unknown[][]);
-    const csvPreview = XLSX.utils.sheet_to_csv(sheet).slice(0, 4000);
-    const candidate = { ...parsed, rawTextExcerpt: csvPreview };
-    if (!best) {
-      best = candidate;
-      continue;
-    }
-    const bestLines = best.invoice.lines.length;
-    const nextLines = candidate.invoice.lines.length;
-    const bestErrors = best.errors.length;
-    const nextErrors = candidate.errors.length;
-    if (
-      nextLines > bestLines ||
-      (nextLines === bestLines && nextErrors < bestErrors)
-    ) {
-      best = candidate;
-    }
+    const csvPreview = sheet.rows
+      .slice(0, 40)
+      .map((row) => row.map((cell) => String(cell ?? "")).join(","))
+      .join("\n")
+      .slice(0, 4000);
+    return { ...parsed, rawTextExcerpt: csvPreview, sheetName: sheet.sheetName };
+  });
+
+  const withLines = parsedSheets.filter((sheet) => sheet.invoice.lines.length > 0);
+  if (withLines.length === 0) {
+    const best = [...parsedSheets].sort((left, right) => {
+      const lineDelta = right.invoice.lines.length - left.invoice.lines.length;
+      if (lineDelta !== 0) return lineDelta;
+      return left.errors.length - right.errors.length;
+    })[0];
+    return (
+      best ?? {
+        invoice: {
+          invoiceNumber: null,
+          invoiceDate: null,
+          supplier: null,
+          consignee: null,
+          currency: null,
+          countryOfOrigin: null,
+          invoiceTotal: null,
+          lines: [],
+        },
+        warnings: [],
+        errors: [
+          {
+            code: "empty_workbook",
+            message: "Workbook does not contain any usable sheets",
+          },
+        ],
+        missingFields: ["lines", "currency", "supplier"],
+        rawTextExcerpt: null,
+      }
+    );
   }
 
-  return (
-    best ?? {
-      invoice: {
-        invoiceNumber: null,
-        invoiceDate: null,
-        supplier: null,
-        consignee: null,
-        currency: null,
-        countryOfOrigin: null,
-        invoiceTotal: null,
-        lines: [],
+  const primary = withLines[0]!;
+  if (withLines.length === 1) {
+    return primary;
+  }
+
+  const lines = withLines.flatMap((sheet) => sheet.invoice.lines);
+  // Keep line keys unique across sheets while preserving source row identity.
+  const renumbered = lines.map((line, index) => ({
+    ...line,
+    lineKey: `line-${index + 1}`,
+  }));
+
+  return {
+    ...primary,
+    invoice: {
+      ...primary.invoice,
+      lines: renumbered,
+    },
+    warnings: [
+      ...withLines.flatMap((sheet) => sheet.warnings),
+      {
+        code: "multiple_sheets_combined",
+        message: `Combined product rows from ${withLines.length} worksheets. Each row keeps its worksheet and Excel row number.`,
       },
-      warnings: [],
-      errors: [
-        {
-          code: "empty_workbook",
-          message: "Workbook does not contain any usable sheets",
-        },
-      ],
-      missingFields: ["lines", "currency", "supplier"],
-      rawTextExcerpt: null,
-    }
-  );
+    ],
+    errors: withLines.flatMap((sheet) => sheet.errors).filter((error) => error.code !== "no_lines"),
+    rawTextExcerpt: primary.rawTextExcerpt,
+  };
 }

@@ -4,6 +4,18 @@ import type {
   ExtractionIssue,
 } from "@clearentry/shared";
 import { almostEqual, parseMajorAmount } from "./money-parse";
+import { divideDecimal, preserveHtsCode } from "./decimal-divide";
+import { consolidateExtractedLines } from "./consolidate-source-rows";
+
+export interface TabularParseContext {
+  rowNumbers?: number[];
+  worksheetName?: string | null;
+  worksheetIndex?: number | null;
+  rowMeta?: import("./workbook-sheet").WorkbookRowMeta[];
+}
+
+export const REPEATED_PRODUCT_NAME_NOTE =
+  "Repeated product name — separate source rows.";
 
 const HEADER_ALIASES: Record<string, string[]> = {
   invoiceNumber: ["invoice number", "invoice no", "invoice #", "inv no", "inv #"],
@@ -181,8 +193,8 @@ function headerMatchScore(headers: string[]) {
   return score;
 }
 
-/** Find the strongest invoice/COO header row within the first N rows. */
-export function findTabularHeaderRow(rows: unknown[][], maxScan = 60) {
+/** Find the strongest invoice/COO header row. Title rows above the table are skipped. */
+export function findTabularHeaderRow(rows: unknown[][], maxScan = 200) {
   let best: { index: number; score: number; indexes: ReturnType<typeof mapHeaderIndexes> } | null =
     null;
   const limit = Math.min(rows.length, maxScan);
@@ -234,7 +246,10 @@ function cell(
   return text === "" ? null : text;
 }
 
-export function parseTabularInvoice(rows: unknown[][]): {
+export function parseTabularInvoice(
+  rows: unknown[][],
+  context: TabularParseContext = {},
+): {
   invoice: ExtractedInvoice;
   warnings: ExtractionIssue[];
   errors: ExtractionIssue[];
@@ -290,9 +305,26 @@ export function parseTabularInvoice(rows: unknown[][]): {
   }
 
   const preamble = extractPartiesFromPreamble(rows.slice(0, foundHeader.index));
-  const dataRows = rows.slice(foundHeader.index + 1).filter((row) =>
-    row.some((value) => String(value ?? "").trim() !== ""),
+  const headerLabels = (rows[foundHeader.index] ?? []).map((value) =>
+    normalizeHeader(String(value ?? "")),
   );
+  const dataRows: Array<{ row: unknown[]; absoluteIndex: number }> = [];
+  for (let absoluteIndex = foundHeader.index + 1; absoluteIndex < rows.length; absoluteIndex += 1) {
+    const row = rows[absoluteIndex] ?? [];
+    if (!row.some((value) => String(value ?? "").trim() !== "")) continue;
+    const labels = row.map((value) => normalizeHeader(String(value ?? "")));
+    const repeatedHeader =
+      labels.filter(Boolean).length > 0 &&
+      labels.every((label, cellIndex) => !label || label === headerLabels[cellIndex]);
+    if (repeatedHeader && headerMatchScore(row.map((value) => String(value ?? ""))) >= 4) {
+      warnings.push({
+        code: "repeated_header_skipped",
+        message: `Skipped repeated header on row ${context.rowNumbers?.[absoluteIndex] ?? absoluteIndex + 1}`,
+      });
+      continue;
+    }
+    dataRows.push({ row, absoluteIndex });
+  }
 
   /** USMCA / COO grids: goods + HS + origin/net cost, no classic qty/unit price. */
   const certificateStyle =
@@ -320,12 +352,15 @@ export function parseTabularInvoice(rows: unknown[][]): {
   let goodsLineNumber = 0;
 
   for (let index = 0; index < dataRows.length; index += 1) {
-    const row = dataRows[index] ?? [];
+    const row = dataRows[index]?.row ?? [];
+    const absoluteIndex = dataRows[index]?.absoluteIndex ?? index;
+    const sourceRowNumber =
+      context.rowNumbers?.[absoluteIndex] ?? absoluteIndex + 1;
     let sku = cell(row, indexes.sku);
     const productName = cell(row, indexes.productName);
     let commoditySpecification = cell(row, indexes.commoditySpecification);
     const unitWeight = cell(row, indexes.unitWeight);
-    let documentHtsCode = cell(row, indexes.documentHtsCode);
+    let documentHtsCode = preserveHtsCode(cell(row, indexes.documentHtsCode));
     // Keep Product Name and Description as separate fields when both exist.
     // Only fall back across fields when one column is missing.
     let description =
@@ -345,6 +380,7 @@ export function parseTabularInvoice(rows: unknown[][]): {
     const unitOfMeasure = cell(row, indexes.unitOfMeasure) ?? "EA";
     let unitPrice = parseMajorAmount(cell(row, indexes.unitPrice));
     let lineTotal = parseMajorAmount(cell(row, indexes.lineTotal));
+    let unitPriceDerived = false;
     // Bid-export sheets expose Ext.Bid as line total — derive unit price for
     // invoice review when qty × value is available (never invent amounts).
     if (
@@ -354,7 +390,8 @@ export function parseTabularInvoice(rows: unknown[][]): {
       quantity != null &&
       quantity !== 0
     ) {
-      unitPrice = lineTotal / quantity;
+      unitPrice = divideDecimal(lineTotal, quantity);
+      unitPriceDerived = unitPrice != null;
     }
     const lineOrigin = cell(row, indexes.countryOfOrigin);
     const rowJoined = (row as unknown[])
@@ -400,13 +437,13 @@ export function parseTabularInvoice(rows: unknown[][]): {
       documentHtsCode &&
       /^\d{4}(\.\d{2}){0,3}$/.test(documentHtsCode.replace(/\s/g, ""))
     ) {
-      documentHtsCode = documentHtsCode.replace(/\s/g, "");
+      documentHtsCode = preserveHtsCode(documentHtsCode);
     } else if (
       !documentHtsCode &&
       sku &&
       /^\d{4}(\.\d{2}){0,3}$/.test(sku)
     ) {
-      documentHtsCode = sku;
+      documentHtsCode = preserveHtsCode(sku);
     }
     // Packing/bid exports: Tariff Code is advisory HTS — never product SKU.
     if (
@@ -500,8 +537,46 @@ export function parseTabularInvoice(rows: unknown[][]): {
       lineTotal,
       countryOfOrigin: lineOrigin,
       selected: true,
+      sourceWorksheetName: context.worksheetName ?? null,
+      sourceWorksheetIndex: context.worksheetIndex ?? null,
+      sourceRowNumber,
+      sourceProductName: productName ?? description,
+      sourceDescription: description,
+      sourceQuantity: quantity != null && Number.isFinite(quantity) ? quantity : null,
+      sourceExtendedValue: lineTotal,
+      sourceCountryOfOrigin: lineOrigin,
+      sourceTariffCode: documentHtsCode,
+      unitPriceDerived,
+      importStatus: "ready",
+      importWarnings: unitPriceDerived
+        ? ["Unit price calculated from extended value ÷ quantity"]
+        : [],
     });
   }
+
+  const nameCounts = new Map<string, number>();
+  for (const line of lines) {
+    const key = (line.description ?? line.productName ?? "").trim().toLowerCase();
+    if (!key) continue;
+    nameCounts.set(key, (nameCounts.get(key) ?? 0) + 1);
+  }
+  for (const line of lines) {
+    const key = (line.description ?? line.productName ?? "").trim().toLowerCase();
+    if (key && (nameCounts.get(key) ?? 0) > 1) {
+      line.repeatedNameNote = REPEATED_PRODUCT_NAME_NOTE;
+      line.importWarnings = [
+        ...(line.importWarnings ?? []),
+        REPEATED_PRODUCT_NAME_NOTE,
+      ];
+    }
+  }
+
+  const consolidated = consolidateExtractedLines(lines, {
+    rowMeta: context.rowMeta,
+    rowNumbers: context.rowNumbers,
+  });
+  lines.splice(0, lines.length, ...consolidated.lines);
+  warnings.push(...consolidated.warnings);
 
   const invoice: ExtractedInvoice = {
     invoiceNumber,

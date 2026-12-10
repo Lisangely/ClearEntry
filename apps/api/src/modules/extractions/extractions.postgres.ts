@@ -485,11 +485,25 @@ export type ProductInsertRow = {
   sourceDocumentId: string | null;
   sourceExtractionId: string | null;
   sourceLineKey: string | null;
+  sourceWorksheetName?: string | null;
+  sourceWorksheetIndex?: number | null;
+  sourceRowNumber?: number | null;
+  sourceOriginalName?: string | null;
+  sourceOriginalDescription?: string | null;
+  sourceOriginalQuantity?: number | null;
+  sourceExtendedValue?: number | null;
+  sourceCountryOfOrigin?: string | null;
+  sourceTariffCode?: string | null;
+  documentHtsCode?: string | null;
+  importOperationId?: string | null;
+  unitPriceDerived?: number | null;
+  skuGenerated?: number | null;
+  importedSnapshotJson?: string | null;
   createdAt: Date;
   updatedAt: Date;
 };
 
-const PRODUCT_INSERT_COLUMNS = 18;
+const PRODUCT_INSERT_COLUMNS = 33;
 /** Keep Free approve/import under proxy/health timeouts (~5s). */
 export const PRODUCT_INSERT_BATCH_SIZE = 25;
 
@@ -520,6 +534,20 @@ export async function insertProductsBatchPostgres(inputs: ProductInsertRow[]) {
       input.sourceDocumentId,
       input.sourceExtractionId,
       input.sourceLineKey,
+      input.sourceWorksheetName ?? null,
+      input.sourceWorksheetIndex ?? null,
+      input.sourceRowNumber ?? null,
+      input.sourceOriginalName ?? null,
+      input.sourceOriginalDescription ?? null,
+      input.sourceOriginalQuantity ?? null,
+      input.sourceExtendedValue ?? null,
+      input.sourceCountryOfOrigin ?? null,
+      input.sourceTariffCode ?? null,
+      input.documentHtsCode ?? null,
+      input.importOperationId ?? null,
+      input.unitPriceDerived ?? null,
+      input.skuGenerated ?? null,
+      input.importedSnapshotJson ?? null,
       input.createdAt.getTime(),
       input.updatedAt.getTime(),
     );
@@ -534,8 +562,18 @@ export async function insertProductsBatchPostgres(inputs: ProductInsertRow[]) {
     `INSERT INTO products (
       id, shipment_id, sku, product_name, description, hts_code, country_of_origin,
       quantity, unit_of_measure, unit_price, gross_weight, net_weight, notes,
-      source_document_id, source_extraction_id, source_line_key, created_at, updated_at
-    ) VALUES ${placeholders.join(",")}`,
+      source_document_id, source_extraction_id, source_line_key,
+      source_worksheet_name, source_worksheet_index, source_row_number,
+      source_original_name, source_original_description, source_original_quantity,
+      source_extended_value, source_country_of_origin, source_tariff_code,
+      document_hts_code, import_operation_id, unit_price_derived, sku_generated,
+      imported_snapshot_json, created_at, updated_at
+    ) VALUES ${placeholders.join(",")}
+    ON CONFLICT (shipment_id, source_document_id, source_worksheet_index, source_row_number)
+    WHERE source_document_id IS NOT NULL
+      AND source_row_number IS NOT NULL
+      AND source_worksheet_index IS NOT NULL
+    DO NOTHING`,
     values,
   );
 }

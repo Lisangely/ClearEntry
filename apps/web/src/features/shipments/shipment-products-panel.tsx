@@ -356,7 +356,14 @@ export function ShipmentProductsPanel({
         id: "sku",
         header: "SKU",
         cell: (row) => (
-          <span className="font-mono text-xs tracking-wide">{row.sku}</span>
+          <span className="font-mono text-xs tracking-wide">
+            {row.sku}
+            {row.skuGenerated ? (
+              <span className="mt-1 block font-sans text-[11px] text-muted-foreground">
+                Generated import key
+              </span>
+            ) : null}
+          </span>
         ),
       },
       {
@@ -378,6 +385,21 @@ export function ShipmentProductsPanel({
         id: "hts",
         header: "HTS Code",
         cell: (row) => row.htsCode || "—",
+      },
+      {
+        id: "documentHts",
+        header: "Document HTS",
+        cell: (row) => (
+          <span className="font-mono text-xs">{row.documentHtsCode || "—"}</span>
+        ),
+      },
+      {
+        id: "sourceRow",
+        header: "Excel Row",
+        cell: (row) =>
+          row.sourceRowNumber == null
+            ? "—"
+            : `${row.sourceWorksheetName ?? "Sheet"} ${row.sourceRowNumber}`,
       },
       {
         id: "htsValidation",
@@ -456,7 +478,16 @@ export function ShipmentProductsPanel({
       {
         id: "unitPrice",
         header: "Unit Price",
-        cell: (row) => formatMinorAsCurrency(row.unitPrice, row.currency),
+        cell: (row) => (
+          <span>
+            {formatMinorAsCurrency(row.unitPrice, row.currency)}
+            {row.unitPriceDerived ? (
+              <span className="mt-1 block text-[11px] text-muted-foreground">
+                Calculated
+              </span>
+            ) : null}
+          </span>
+        ),
       },
       {
         id: "total",

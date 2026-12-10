@@ -255,6 +255,34 @@ export const extractedLineSchema = z.object({
   reviewStatus: fieldReviewStatusSchema.optional(),
   sources: lineCellSourcesSchema,
   pageNumber: z.number().int().positive().nullable().optional(),
+  /** Worksheet name from the source workbook. */
+  sourceWorksheetName: z.string().nullable().optional(),
+  /** Zero-based worksheet index from the source workbook. */
+  sourceWorksheetIndex: z.number().int().nonnegative().nullable().optional(),
+  /** Original Excel row number (1-based). */
+  sourceRowNumber: z.number().int().positive().nullable().optional(),
+  sourceProductName: z.string().nullable().optional(),
+  sourceDescription: z.string().nullable().optional(),
+  sourceQuantity: z.number().nullable().optional(),
+  sourceExtendedValue: z.number().nullable().optional(),
+  sourceCountryOfOrigin: z.string().nullable().optional(),
+  /** Original tariff / HTS text from the source document. */
+  sourceTariffCode: z.string().nullable().optional(),
+  /** True when unit price was derived from extended value ÷ quantity. */
+  unitPriceDerived: z.boolean().optional(),
+  /** Neutral note when the same product name appears on separate source rows. */
+  repeatedNameNote: z.string().nullable().optional(),
+  importStatus: z.string().nullable().optional(),
+  importWarnings: z.array(z.string()).optional(),
+  /** product, detail, summary, consolidated, or uncertain_summary. */
+  rowRole: z
+    .enum(["product", "detail", "summary", "consolidated", "uncertain_summary"])
+    .nullable()
+    .optional(),
+  sourceRowNumbers: z.array(z.number().int().positive()).optional(),
+  summaryRowNumber: z.number().int().positive().nullable().optional(),
+  summaryHtsCode: z.string().nullable().optional(),
+  consolidationNote: z.string().nullable().optional(),
 });
 export type ExtractedLine = z.infer<typeof extractedLineSchema>;
 
@@ -319,6 +347,13 @@ export type UpdateExtractionDraftInput = z.infer<
 export const importExtractionSchema = z.object({
   lineKeys: z.array(z.string().min(1)).optional(),
   acknowledgeWarnings: z.boolean().optional(),
+  /**
+   * Reimport policy when this source document already has shipment products.
+   * Omitted mode skips source rows that are already imported.
+   */
+  reimportMode: z
+    .enum(["view_existing", "reprocess", "update_from_source"])
+    .optional(),
 });
 export type ImportExtractionInput = z.infer<typeof importExtractionSchema>;
 

@@ -71,6 +71,14 @@ import { createProductComplianceScreeningService } from "../product-compliance/p
 import { createProductWebResearchService } from "../hts/product-web-research.service";
 import { createHtsAssignedValidationService } from "../hts/hts-assigned-validation.service";
 import { requiredMissing } from "./parsers/tabular-invoice";
+import {
+  listSourceProductsForDocument,
+  productSnapshot,
+  sourceRowIdentity,
+  updateSourceProductFromImport,
+  wasManuallyCorrected,
+  type ExistingSourceProduct,
+} from "./source-row-identity";
 
 function normalizeOptional(value: string | null | undefined) {
   if (value == null) {
@@ -89,13 +97,42 @@ function withRecalculatedLines(lines: ExtractedLine[]): ExtractedLine[] {
       manuallyEdited: Boolean(line.manuallyEdited),
       quantity: amounts.quantity,
       unitPrice: amounts.unitPrice,
-      lineTotal: amounts.lineTotal,
+      // Ext.Bid / extended value stays the source amount when unit price was derived.
+      lineTotal: line.unitPriceDerived ? (line.lineTotal ?? amounts.lineTotal) : amounts.lineTotal,
     };
   });
 }
 
 function yieldEventLoop() {
   return new Promise<void>((resolve) => setImmediate(resolve));
+}
+
+const importLocks = new Map<string, Promise<void>>();
+
+async function withImportLock<T>(key: string, run: () => Promise<T>): Promise<T> {
+  const previous = importLocks.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const chained = previous.then(() => gate);
+  importLocks.set(key, chained);
+  await previous.catch(() => undefined);
+  try {
+    return await run();
+  } finally {
+    release();
+    if (importLocks.get(key) === chained) importLocks.delete(key);
+  }
+}
+
+function isSourceIdentityConflict(error: unknown) {
+  const message = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+  return (
+    message.includes("products_source_row_identity_uidx") ||
+    message.includes("duplicate key") ||
+    message.includes("unique constraint")
+  );
 }
 
 async function insertProductsInBatches(
@@ -108,30 +145,106 @@ async function insertProductsInBatches(
   }>,
 ) {
   if (isPostgresProvider()) {
-    for (let i = 0; i < rows.length; i += PRODUCT_INSERT_BATCH_SIZE) {
-      await insertProductsBatchPostgres(
-        rows.slice(i, i + PRODUCT_INSERT_BATCH_SIZE),
-      );
-      await yieldEventLoop();
-    }
-    for (
-      let i = 0;
-      i < attributeRows.length;
-      i += PRODUCT_INSERT_BATCH_SIZE
-    ) {
-      await insertClassificationAttributesBatchPostgres(
-        attributeRows.slice(i, i + PRODUCT_INSERT_BATCH_SIZE),
-      );
-      await yieldEventLoop();
+    const pool = (await import("../../database/postgres/pool")).getAppPostgresPool();
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      for (const row of rows) {
+        await client.query(
+          `INSERT INTO products (
+            id, shipment_id, sku, product_name, description, hts_code, country_of_origin,
+            quantity, unit_of_measure, unit_price, gross_weight, net_weight, notes,
+            source_document_id, source_extraction_id, source_line_key,
+            source_worksheet_name, source_worksheet_index, source_row_number,
+            source_original_name, source_original_description, source_original_quantity,
+            source_extended_value, source_country_of_origin, source_tariff_code,
+            document_hts_code, import_operation_id, unit_price_derived, sku_generated,
+            imported_snapshot_json, created_at, updated_at
+          ) VALUES (
+            $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,
+            $21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32
+          )
+          ON CONFLICT (shipment_id, source_document_id, source_worksheet_index, source_row_number)
+          WHERE source_document_id IS NOT NULL
+            AND source_row_number IS NOT NULL
+            AND source_worksheet_index IS NOT NULL
+          DO NOTHING`,
+          [
+            row.id,
+            row.shipmentId,
+            row.sku,
+            row.productName,
+            row.description,
+            row.htsCode,
+            row.countryOfOrigin,
+            row.quantity,
+            row.unitOfMeasure,
+            row.unitPrice,
+            row.grossWeight,
+            row.netWeight,
+            row.notes,
+            row.sourceDocumentId,
+            row.sourceExtractionId,
+            row.sourceLineKey,
+            row.sourceWorksheetName ?? null,
+            row.sourceWorksheetIndex ?? null,
+            row.sourceRowNumber ?? null,
+            row.sourceOriginalName ?? null,
+            row.sourceOriginalDescription ?? null,
+            row.sourceOriginalQuantity ?? null,
+            row.sourceExtendedValue ?? null,
+            row.sourceCountryOfOrigin ?? null,
+            row.sourceTariffCode ?? null,
+            row.documentHtsCode ?? null,
+            row.importOperationId ?? null,
+            row.unitPriceDerived ?? null,
+            row.skuGenerated ?? null,
+            row.importedSnapshotJson ?? null,
+            row.createdAt.getTime(),
+            row.updatedAt.getTime(),
+          ],
+        );
+      }
+      for (const attribute of attributeRows) {
+        const exists = await client.query<{ id: string }>(
+          `SELECT id FROM products WHERE id = $1 LIMIT 1`,
+          [attribute.productId],
+        );
+        if (!exists.rows[0]) continue;
+        await client.query(
+          `INSERT INTO product_classification_attributes (product_id, attributes_json, updated_at)
+           VALUES ($1, $2, $3)
+           ON CONFLICT (product_id) DO UPDATE
+           SET attributes_json = EXCLUDED.attributes_json,
+               updated_at = EXCLUDED.updated_at`,
+          [attribute.productId, attribute.attributesJson, attribute.updatedAt.getTime()],
+        );
+      }
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
     }
     return;
   }
 
   // SQLite path stays sequential inside the caller's transaction — no yield.
   for (const row of rows) {
-    await database.insert(products).values(row);
+    try {
+      await database.insert(products).values(row);
+    } catch (error) {
+      if (!isSourceIdentityConflict(error)) throw error;
+    }
   }
   for (const attribute of attributeRows) {
+    const existing = await database
+      .select({ id: products.id })
+      .from(products)
+      .where(eq(products.id, attribute.productId))
+      .limit(1);
+    if (!existing[0]) continue;
     await database.insert(productClassificationAttributes).values({
       productId: attribute.productId,
       attributesJson: attribute.attributesJson,
@@ -764,6 +877,10 @@ export function createExtractionsService(options?: {
     },
 
     async importApproved(id: string, input: ImportExtractionInput = {}) {
+      return withImportLock(id, () => this.importApprovedUnlocked(id, input));
+    },
+
+    async importApprovedUnlocked(id: string, input: ImportExtractionInput = {}) {
       const existing = await findExtractionRow(id);
       if (!existing) {
         throw new HttpError(404, "Extraction not found");
@@ -880,19 +997,18 @@ export function createExtractionsService(options?: {
         );
       }
 
-      const alreadyImported = isPostgresProvider()
-        ? await findProductIdsBySourceExtractionPostgres(id)
-        : await database
-            .select({ id: products.id })
-            .from(products)
-            .where(eq(products.sourceExtractionId, id))
-            .limit(1);
-      if (alreadyImported[0]) {
-        throw new HttpError(
-          409,
-          "Products from this extraction were already imported",
-        );
+      const existingSourceProducts = await listSourceProductsForDocument(
+        database,
+        shipment.id,
+        existing.extraction.documentId,
+      );
+      const existingByIdentity = new Map<string, ExistingSourceProduct>();
+      for (const product of existingSourceProducts) {
+        const key = sourceRowIdentity(product);
+        if (key) existingByIdentity.set(key, product);
       }
+      const importOperationId = createId();
+      const reimportMode = input.reimportMode;
 
       const existingSkus = isPostgresProvider()
         ? await listSkusForShipmentPostgres(shipment.id)
@@ -921,6 +1037,50 @@ export function createExtractionsService(options?: {
         const line = linesToImport[i]!;
         const originalSku = desiredSkus[i]!;
         const sku = allocatedSkus[i]!;
+        const identity = sourceRowIdentity({
+          sourceDocumentId: existing.extraction.documentId,
+          sourceWorksheetIndex: line.sourceWorksheetIndex ?? null,
+          sourceRowNumber: line.sourceRowNumber ?? null,
+        });
+        const prior = identity ? existingByIdentity.get(identity) : undefined;
+        if (prior) {
+          importedProductIds.push(prior.id);
+          const wantsUpdate =
+            reimportMode === "update_from_source" || reimportMode === "reprocess";
+          if (wantsUpdate && !wasManuallyCorrected(prior)) {
+            const descriptionForUpdate = productDescriptionFromExtractedLine(line);
+            if (descriptionForUpdate && line.countryOfOrigin && line.quantity != null && line.unitPrice != null) {
+              const nextSnapshot = productSnapshot({
+                productName: importProductName(line),
+                description: descriptionForUpdate,
+                quantity: line.quantity,
+                countryOfOrigin: line.countryOfOrigin.trim(),
+                unitPrice: toMinorUnits(line.unitPrice),
+              });
+              await updateSourceProductFromImport(database, prior.id, {
+                productName: importProductName(line),
+                description: descriptionForUpdate,
+                quantity: line.quantity,
+                countryOfOrigin: line.countryOfOrigin.trim(),
+                unitPrice: toMinorUnits(line.unitPrice),
+                documentHtsCode: line.documentHtsCode ?? line.sourceTariffCode ?? null,
+                sourceTariffCode: line.sourceTariffCode ?? line.documentHtsCode ?? null,
+                importedSnapshotJson: nextSnapshot,
+                updatedAt: new Date(),
+              });
+            }
+          }
+          continue;
+        }
+        if (
+          existingSourceProducts.some((product) => product.sourceRowNumber == null) &&
+          existingSourceProducts.length > 0
+        ) {
+          continue;
+        }
+        if (reimportMode === "view_existing") {
+          continue;
+        }
         const productId = createId();
         importedProductIds.push(productId);
         const baseNote = invoiceNumber
@@ -953,10 +1113,30 @@ export function createExtractionsService(options?: {
           unitPrice: toMinorUnits(line.unitPrice!),
           grossWeight: null,
           netWeight: null,
-          notes: note,
+          notes: line.consolidationNote ? `${note}. ${line.consolidationNote}` : note,
           sourceDocumentId: existing.extraction.documentId,
           sourceExtractionId: existing.extraction.id,
           sourceLineKey: line.lineKey,
+          sourceWorksheetName: line.sourceWorksheetName ?? null,
+          sourceWorksheetIndex: line.sourceWorksheetIndex ?? null,
+          sourceRowNumber: line.sourceRowNumber ?? null,
+          sourceOriginalName: line.sourceProductName ?? line.productName ?? line.description,
+          sourceOriginalDescription: line.sourceDescription ?? line.description,
+          sourceOriginalQuantity: line.sourceQuantity ?? line.quantity,
+          sourceExtendedValue: line.sourceExtendedValue ?? line.lineTotal,
+          sourceCountryOfOrigin: line.sourceCountryOfOrigin ?? line.countryOfOrigin,
+          sourceTariffCode: line.sourceTariffCode ?? line.documentHtsCode ?? null,
+          documentHtsCode: line.documentHtsCode ?? line.sourceTariffCode ?? null,
+          importOperationId,
+          unitPriceDerived: line.unitPriceDerived ? 1 : 0,
+          skuGenerated: line.sku?.trim() ? 0 : 1,
+          importedSnapshotJson: productSnapshot({
+            productName: importProductName(line),
+            description,
+            quantity: line.quantity!,
+            countryOfOrigin: line.countryOfOrigin!.trim(),
+            unitPrice: toMinorUnits(line.unitPrice!),
+          }),
           createdAt: now,
           updatedAt: now,
         });
@@ -1099,19 +1279,18 @@ export function createExtractionsService(options?: {
         throw new HttpError(404, "Shipment not found");
       }
 
-      const alreadyImported = isPostgresProvider()
-        ? await findProductIdsBySourceExtractionPostgres(id)
-        : await database
-            .select({ id: products.id })
-            .from(products)
-            .where(eq(products.sourceExtractionId, id))
-            .limit(1);
-      if (alreadyImported[0]) {
-        throw new HttpError(
-          409,
-          "Products from this packing list were already imported",
-        );
+      const existingSourceProducts = await listSourceProductsForDocument(
+        database,
+        shipment.id,
+        existing.extraction.documentId,
+      );
+      const existingByIdentity = new Map<string, ExistingSourceProduct>();
+      for (const product of existingSourceProducts) {
+        const key = sourceRowIdentity(product);
+        if (key) existingByIdentity.set(key, product);
       }
+      const importOperationId = createId();
+      const reimportMode = input.reimportMode;
 
       const selectedKeys = input.lineKeys ? new Set(input.lineKeys) : null;
       const linesToImport = packingList.lines.filter((line) => {
@@ -1175,6 +1354,54 @@ export function createExtractionsService(options?: {
         const line = linesToImport[i]!;
         const originalSku = desiredSkus[i]!;
         const sku = allocatedSkus[i]!;
+        const identity = sourceRowIdentity({
+          sourceDocumentId: existing.extraction.documentId,
+          sourceWorksheetIndex: line.sourceWorksheetIndex ?? null,
+          sourceRowNumber: line.sourceRowNumber ?? null,
+        });
+        const prior = identity ? existingByIdentity.get(identity) : undefined;
+        if (prior) {
+          importedProductIds.push(prior.id);
+          const wantsUpdate =
+            reimportMode === "update_from_source" || reimportMode === "reprocess";
+          if (wantsUpdate && !wasManuallyCorrected(prior)) {
+            const descriptionForUpdate =
+              productDescriptionFromExtractedLine(line) || line.sku?.trim() || originalSku;
+            const countryForUpdate = (
+              line.countryOfOrigin?.trim() ||
+              packingList.countryOfOrigin?.trim() ||
+              prior.countryOfOrigin
+            ).trim();
+            const nextSnapshot = productSnapshot({
+              productName: importProductName(line),
+              description: descriptionForUpdate,
+              quantity: line.quantity ?? prior.quantity,
+              countryOfOrigin: countryForUpdate,
+              unitPrice: prior.unitPrice,
+            });
+            await updateSourceProductFromImport(database, prior.id, {
+              productName: importProductName(line),
+              description: descriptionForUpdate,
+              quantity: line.quantity ?? prior.quantity,
+              countryOfOrigin: countryForUpdate,
+              unitPrice: prior.unitPrice,
+              documentHtsCode: line.documentHtsCode ?? line.sourceTariffCode ?? null,
+              sourceTariffCode: line.sourceTariffCode ?? line.documentHtsCode ?? null,
+              importedSnapshotJson: nextSnapshot,
+              updatedAt: new Date(),
+            });
+          }
+          continue;
+        }
+        if (
+          existingSourceProducts.some((product) => product.sourceRowNumber == null) &&
+          existingSourceProducts.length > 0
+        ) {
+          continue;
+        }
+        if (reimportMode === "view_existing") {
+          continue;
+        }
         const productId = createId();
         importedProductIds.push(productId);
         const description =
@@ -1258,10 +1485,32 @@ export function createExtractionsService(options?: {
           grossWeight: line.grossWeight ?? null,
           netWeight: line.netWeight ?? null,
           notes:
-            `${baseNote}.${priceNote}${extBidNote}${uomNote}${sectionNote}${docHtsNote}${skuNote}`.trim(),
+            `${baseNote}.${priceNote}${extBidNote}${uomNote}${sectionNote}${docHtsNote}${skuNote}${
+              line.consolidationNote ? ` ${line.consolidationNote}` : ""
+            }`.trim(),
           sourceDocumentId: existing.extraction.documentId,
           sourceExtractionId: existing.extraction.id,
           sourceLineKey: line.lineKey,
+          sourceWorksheetName: line.sourceWorksheetName ?? null,
+          sourceWorksheetIndex: line.sourceWorksheetIndex ?? null,
+          sourceRowNumber: line.sourceRowNumber ?? null,
+          sourceOriginalName: line.sourceProductName ?? line.description,
+          sourceOriginalDescription: line.sourceDescription ?? line.description,
+          sourceOriginalQuantity: line.sourceQuantity ?? line.quantity,
+          sourceExtendedValue: line.sourceExtendedValue ?? line.lineTotal,
+          sourceCountryOfOrigin: line.sourceCountryOfOrigin ?? countryOfOrigin,
+          sourceTariffCode: line.sourceTariffCode ?? line.documentHtsCode ?? null,
+          documentHtsCode: line.documentHtsCode ?? line.sourceTariffCode ?? null,
+          importOperationId,
+          unitPriceDerived: line.unitPriceDerived || derivedUnitFromExtBid ? 1 : 0,
+          skuGenerated: line.sku?.trim() ? 0 : 1,
+          importedSnapshotJson: productSnapshot({
+            productName: importProductName(line),
+            description,
+            quantity: line.quantity!,
+            countryOfOrigin,
+            unitPrice: toMinorUnits(unitPriceMajor),
+          }),
           createdAt: now,
           updatedAt: now,
         });
