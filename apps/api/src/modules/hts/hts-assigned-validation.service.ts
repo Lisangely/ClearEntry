@@ -12,6 +12,7 @@ import { and, desc, eq, inArray } from "drizzle-orm";
 import type { Database } from "../../database/client";
 import { db as defaultDb } from "../../database/client";
 import { createId } from "../../database/ids";
+import { isPostgresProvider } from "../../database/postgres/pool";
 import {
   dutyEstimates,
   htsAssignedCodeValidations,
@@ -34,6 +35,15 @@ import {
   reconstructHierarchy,
   type HtsIndexRow,
 } from "./hts-matching";
+import {
+  getActiveHtsEditionPostgres,
+  getHtsEditionPostgres,
+  listHtsCodeIndexRowsPostgres,
+} from "./hts.postgres";
+import {
+  loadClassificationAttributesPostgres,
+  loadProductWithShipmentPostgres,
+} from "./hts-recommendation.postgres";
 
 const editionIndexCache = new Map<
   string,
@@ -127,6 +137,21 @@ export function createHtsAssignedValidationService(options?: {
   const database = options?.database ?? defaultDb;
 
   async function activeEdition(editionId?: string) {
+    if (isPostgresProvider()) {
+      if (editionId) {
+        const edition = await getHtsEditionPostgres(editionId);
+        if (!edition) throw new HttpError(404, "HTS edition not found");
+        return edition;
+      }
+      const active = await getActiveHtsEditionPostgres();
+      if (!active) {
+        throw new HttpError(
+          409,
+          "No active HTS reference edition is available. Import an official USITC dataset first.",
+        );
+      }
+      return active;
+    }
     if (editionId) {
       const rows = await database
         .select()
@@ -154,10 +179,12 @@ export function createHtsAssignedValidationService(options?: {
   async function loadEditionIndex(editionId: string) {
     const cached = editionIndexCache.get(editionId);
     if (cached && Date.now() - cached.builtAt < 10 * 60_000) return cached;
-    const codeRows = await database
-      .select()
-      .from(htsCodes)
-      .where(eq(htsCodes.editionId, editionId));
+    const codeRows = isPostgresProvider()
+      ? await listHtsCodeIndexRowsPostgres(editionId)
+      : await database
+          .select()
+          .from(htsCodes)
+          .where(eq(htsCodes.editionId, editionId));
     const rows = codeRows.map((row) =>
       buildHtsIndexRow({
         id: row.id,
@@ -177,6 +204,9 @@ export function createHtsAssignedValidationService(options?: {
   }
 
   async function loadAttributes(productId: string) {
+    if (isPostgresProvider()) {
+      return loadClassificationAttributesPostgres(productId);
+    }
     const rows = await database
       .select()
       .from(productClassificationAttributes)
@@ -378,13 +408,16 @@ export function createHtsAssignedValidationService(options?: {
     productId: string,
     options?: { editionId?: string; forceAlternatives?: boolean },
   ) {
-    const productRows = await database
-      .select({ product: products, shipment: shipments })
-      .from(products)
-      .innerJoin(shipments, eq(shipments.id, products.shipmentId))
-      .where(eq(products.id, productId))
-      .limit(1);
-    const row = productRows[0];
+    const row = isPostgresProvider()
+      ? await loadProductWithShipmentPostgres(productId)
+      : (
+          await database
+            .select({ product: products, shipment: shipments })
+            .from(products)
+            .innerJoin(shipments, eq(shipments.id, products.shipmentId))
+            .where(eq(products.id, productId))
+            .limit(1)
+        )[0];
     if (!row) throw new HttpError(404, "Product not found");
 
     const edition = await activeEdition(options?.editionId);
@@ -498,9 +531,14 @@ export function createHtsAssignedValidationService(options?: {
         id: edition.id,
         editionLabel: edition.editionLabel,
       },
-      importDate: row.shipment.estimatedArrival
-        ? toIso(row.shipment.estimatedArrival).slice(0, 10)
-        : null,
+      importDate: (() => {
+        const arrival =
+          "estimatedArrival" in row.shipment
+            ? (row.shipment as { estimatedArrival?: Date | string | null })
+                .estimatedArrival
+            : null;
+        return arrival ? toIso(arrival).slice(0, 10) : null;
+      })(),
     });
   }
 

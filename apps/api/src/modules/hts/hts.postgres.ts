@@ -166,6 +166,99 @@ export async function getActiveOrLatestHtsEditionPostgres() {
   return latest.rows[0] ? mapEditionRow(latest.rows[0]) : null;
 }
 
+/** Strict active edition only (no latest fallback) — Find Matches / assigned validation. */
+export async function getActiveHtsEditionPostgres() {
+  const pool = getAppPostgresPool();
+  const active = await pool.query<HtsEditionRow>(
+    `SELECT * FROM hts_editions
+     WHERE is_active = 1
+     ORDER BY imported_at DESC
+     LIMIT 1`,
+  );
+  return active.rows[0] ? mapEditionRow(active.rows[0]) : null;
+}
+
+export type HtsCodeIndexRow = {
+  id: string;
+  htsCode: string;
+  normalizedCode: string;
+  parentCode: string | null;
+  description: string;
+  classificationLevel: string;
+  generalRate: string | null;
+  specialRate: string | null;
+};
+
+/** Full edition code set for in-memory local FTS/relevance ranking (parity with SQLite). */
+export async function listHtsCodeIndexRowsPostgres(
+  editionId: string,
+): Promise<HtsCodeIndexRow[]> {
+  const pool = getAppPostgresPool();
+  const result = await pool.query<{
+    id: string;
+    hts_code: string;
+    normalized_code: string;
+    parent_code: string | null;
+    description: string;
+    classification_level: string;
+    general_rate: string | null;
+    special_rate: string | null;
+  }>(
+    `SELECT id, hts_code, normalized_code, parent_code, description,
+            classification_level, general_rate, special_rate
+     FROM hts_codes
+     WHERE edition_id = $1
+     ORDER BY normalized_code ASC`,
+    [editionId],
+  );
+  return result.rows.map((row) => ({
+    id: row.id,
+    htsCode: row.hts_code,
+    normalizedCode: row.normalized_code,
+    parentCode: row.parent_code ?? null,
+    description: row.description,
+    classificationLevel: row.classification_level,
+    generalRate: row.general_rate,
+    specialRate: row.special_rate,
+  }));
+}
+
+export async function listHtsCodesByIdsPostgres(ids: string[]) {
+  if (ids.length === 0) return [] as HtsCodeIndexRow[];
+  const pool = getAppPostgresPool();
+  const result = await pool.query<{
+    id: string;
+    hts_code: string;
+    normalized_code: string;
+    parent_code: string | null;
+    description: string;
+    classification_level: string;
+    general_rate: string | null;
+    special_rate: string | null;
+  }>(
+    `SELECT id, hts_code, normalized_code, parent_code, description,
+            classification_level, general_rate, special_rate
+     FROM hts_codes
+     WHERE id = ANY($1::text[])`,
+    [ids],
+  );
+  return result.rows.map((row) => ({
+    id: row.id,
+    htsCode: row.hts_code,
+    normalizedCode: row.normalized_code,
+    parentCode: row.parent_code ?? null,
+    description: row.description,
+    classificationLevel: row.classification_level,
+    generalRate: row.general_rate,
+    specialRate: row.special_rate,
+  }));
+}
+
+export async function getHtsCodeByIdPostgres(codeId: string) {
+  const rows = await listHtsCodesByIdsPostgres([codeId]);
+  return rows[0] ?? null;
+}
+
 export async function findHtsEditionByChecksumPostgres(checksum: string) {
   const pool = getAppPostgresPool();
   const result = await pool.query<HtsEditionRow>(
