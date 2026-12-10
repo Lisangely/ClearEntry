@@ -1,6 +1,10 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
+import {
+  invalidDatabaseUrlMessage,
+  missingDatabaseUrlMessage,
+} from "./database/configuration-error";
 
 const repoRoot = path.resolve(
   fileURLToPath(new URL(".", import.meta.url)),
@@ -188,6 +192,25 @@ const envSchema = z.object({
     if (typeof value !== "string" || value.trim() === "") return undefined;
     return value.trim().toLowerCase();
   }, z.enum(["true", "false", "1", "0"]).default("true")),
+}).superRefine((data, ctx) => {
+  if (data.DATABASE_PROVIDER !== "postgres") return;
+
+  if (!data.DATABASE_URL) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["DATABASE_URL"],
+      message: missingDatabaseUrlMessage(),
+    });
+    return;
+  }
+
+  if (!/^postgres(ql)?:\/\//i.test(data.DATABASE_URL)) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["DATABASE_URL"],
+      message: invalidDatabaseUrlMessage(),
+    });
+  }
 });
 
 const parsed = envSchema.parse({

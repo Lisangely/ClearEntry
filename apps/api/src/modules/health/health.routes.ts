@@ -2,23 +2,20 @@ import { API_SERVICE_NAME, type HealthResponse } from "@clearentry/shared";
 import { Hono } from "hono";
 import { env } from "../../config";
 import { checkDatabase } from "../../database/client";
+import { checkPostgresDatabase } from "../../database/postgres/client";
 import {
-  checkPostgresDatabase,
-  createPostgresPool,
-} from "../../database/postgres/client";
+  getAppPostgresPool,
+  isPostgresProvider,
+} from "../../database/postgres/pool";
 import { resolveAppVersion } from "../../lib/app-version";
 
 export const healthRoutes = new Hono();
 
 async function probeDatabase() {
-  if (env.databaseProvider === "postgres") {
+  if (isPostgresProvider()) {
     if (!env.databaseUrl) return false;
-    const pool = createPostgresPool(env.databaseUrl);
-    try {
-      return await checkPostgresDatabase(pool);
-    } finally {
-      await pool.end();
-    }
+    // Shared pool — do not open/close a pool per health probe.
+    return checkPostgresDatabase(getAppPostgresPool());
   }
   return checkDatabase();
 }
@@ -42,7 +39,12 @@ healthRoutes.get("/health", async (context) => {
       };
     }
   } catch (error) {
-    console.error(error);
+    // Never log connection strings / secrets from driver errors.
+    const message =
+      error instanceof Error ? error.message.split("\n")[0] : "health probe failed";
+    console.error(
+      message.replace(/postgres(?:ql)?:\/\/\S+/gi, "[redacted]"),
+    );
   }
 
   return context.json(body);

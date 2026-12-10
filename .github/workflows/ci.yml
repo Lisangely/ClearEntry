@@ -23,8 +23,10 @@ jobs:
           cache: npm
       - name: Install
         run: npm ci
+      - name: Production persistence guards
+        run: npm run check:production-persistence
       - name: Phase 3 unit tests
-        run: npm test -w @clearentry/api -- src/auth/supabase-auth.test.ts src/storage/supabase-object-storage.test.ts src/database/migrate-sqlite-to-postgres.test.ts src/database/postgres/hts-search.test.ts src/config.phase3.test.ts src/modules/extractions/ocr/temp-workspace.test.ts src/lib/app-version.test.ts src/modules/bug-reports/bug-reports.service.test.ts src/modules/health/health.routes.test.ts
+        run: npm test -w @clearentry/api -- src/auth/supabase-auth.test.ts src/storage/supabase-object-storage.test.ts src/database/migrate-sqlite-to-postgres.test.ts src/database/postgres/hts-search.test.ts src/config.phase3.test.ts src/database/provider-enforcement.test.ts src/modules/extractions/ocr/temp-workspace.test.ts src/lib/app-version.test.ts src/modules/bug-reports/bug-reports.service.test.ts src/modules/health/health.routes.test.ts
         env:
           NODE_ENV: test
       - name: Test

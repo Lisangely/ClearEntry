@@ -1,6 +1,10 @@
 import { sql } from "drizzle-orm";
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import pg from "pg";
+import {
+  DatabaseConfigurationError,
+  missingDatabaseUrlMessage,
+} from "../configuration-error";
 
 export type PostgresDatabase = NodePgDatabase<Record<string, never>>;
 
@@ -12,7 +16,7 @@ export interface PostgresConnection {
 
 export function createPostgresPool(databaseUrl: string) {
   if (!databaseUrl) {
-    throw new Error("DATABASE_URL is required when DATABASE_PROVIDER=postgres");
+    throw new DatabaseConfigurationError(missingDatabaseUrlMessage());
   }
 
   return new pg.Pool({
