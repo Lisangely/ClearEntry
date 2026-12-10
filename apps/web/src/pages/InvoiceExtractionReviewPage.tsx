@@ -179,6 +179,18 @@ export function InvoiceExtractionReviewPage() {
         if (review.shipmentId !== shipmentId) {
           throw new ApiError(404, "Document does not belong to this shipment");
         }
+        // Browser OCR may classify a Commercial Invoice upload as packing /
+        // customs (lines live on packingList). Route to the matching review UI.
+        if (
+          review.extractionKind === "packing_list" ||
+          review.extractionKind === "customs_product_list"
+        ) {
+          navigate(
+            `/shipments/${shipmentId}/documents/${documentId}/packing-review`,
+            { replace: true },
+          );
+          return;
+        }
         hydrate(review);
         setLoadState("ready");
       } catch (err) {
@@ -195,7 +207,7 @@ export function InvoiceExtractionReviewPage() {
       );
       setLoadState("error");
     }
-  }, [documentId, hydrate, shipmentId]);
+  }, [documentId, hydrate, navigate, shipmentId]);
 
   useEffect(() => {
     void load();

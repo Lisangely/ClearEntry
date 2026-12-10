@@ -323,14 +323,118 @@ export function createLocalOcrProvider(options?: {
         text: combinedText,
         filename: input.originalFilename,
       });
+      const liquidationStyleUpload =
+        /liquidation|customs.?product|product.?schedule/i.test(
+          input.originalFilename ?? "",
+        );
 
-      // Packing/customs schedules (and mislabeled commercial_invoice uploads)
-      // share RCVD/Ext.Bid/Tariff columns — route through customs or packing.
-      if (
-        kind === "packing_list" ||
-        kind === "customs_product_list" ||
-        (kind === "commercial_invoice" && useCustoms)
-      ) {
+      // Mislabeled commercial_invoice + packing columns: keep invoice shape so
+      // Invoice Review can show product lines. Liquidation filenames still use
+      // the customs schedule path (missing-row recovery).
+      if (kind === "commercial_invoice" && useCustoms) {
+        if (!liquidationStyleUpload) {
+          const invoiceParsed = extractInvoiceFromPdfText(
+            combinedText,
+            parseOptions,
+          );
+          if (invoiceParsed.invoice.lines.length > 0) {
+            const hasHeaderSignal = Boolean(
+              invoiceParsed.invoice.invoiceNumber ||
+                invoiceParsed.invoice.supplier ||
+                invoiceParsed.invoice.consignee ||
+                invoiceParsed.invoice.invoiceTotal != null ||
+                invoiceParsed.invoice.purchaseOrderReference,
+            );
+            const blockingErrors = invoiceParsed.errors.filter(
+              (issue) =>
+                issue.code !== "table_not_detected" ||
+                (!hasHeaderSignal && invoiceParsed.invoice.lines.length === 0),
+            );
+            return {
+              provider: "local_ocr",
+              format,
+              status:
+                blockingErrors.length > 0 &&
+                invoiceParsed.invoice.lines.length === 0
+                  ? "failed"
+                  : "ready_for_review",
+              extractionKind: "commercial_invoice",
+              invoice: invoiceParsed.invoice,
+              packingList: null,
+              transport: null,
+              warnings: [
+                ...ocrWarnings,
+                {
+                  code: "packing_columns_on_invoice",
+                  message:
+                    "Packing / bid-export columns detected on commercial_invoice upload — product rows kept on Invoice Review.",
+                  severity: "warning" as const,
+                },
+                ...invoiceParsed.warnings,
+                ...invoiceParsed.errors
+                  .filter((issue) => !blockingErrors.includes(issue))
+                  .map((issue) => ({
+                    ...issue,
+                    severity: "warning" as const,
+                  })),
+              ],
+              errors: blockingErrors,
+              missingFields: invoiceParsed.missingFields,
+              rawTextExcerpt: combinedText.slice(0, 4000),
+              modelId: `tesseract:${env.ocrLanguage}`,
+              textExtractionMethod: extractionMethod,
+              ocrPages,
+            };
+          }
+        }
+
+        const customs = await extractCustomsProductListFromDocument({
+          buffer: input.buffer,
+          format: format === "image" ? "image" : "pdf",
+          documentId: input.documentId,
+          engine: options?.engine,
+          pageTextHint: combinedText,
+        });
+        const blockingErrors = customs.errors.filter(
+          (issue) =>
+            issue.code !== "table_not_detected" ||
+            customs.packingList.lines.length === 0,
+        );
+        return {
+          provider: "local_ocr",
+          format,
+          status:
+            blockingErrors.length > 0 && customs.packingList.lines.length === 0
+              ? "failed"
+              : "ready_for_review",
+          extractionKind: "customs_product_list",
+          invoice: emptyInvoiceResult(),
+          packingList: customs.packingList,
+          transport: null,
+          warnings: [
+            ...ocrWarnings,
+            {
+              code: "detected_customs_product_list",
+              message:
+                "Liquidation / product schedule detected from commercial_invoice upload — using customs product list extraction.",
+              severity: "warning" as const,
+            },
+            ...customs.warnings,
+            ...customs.errors
+              .filter((issue) => !blockingErrors.includes(issue))
+              .map((issue) => ({ ...issue, severity: "warning" as const })),
+          ],
+          errors: blockingErrors,
+          missingFields: customs.missingFields,
+          rawTextExcerpt:
+            customs.rawTextExcerpt ?? combinedText.slice(0, 4000),
+          modelId: `tesseract:${env.ocrLanguage}`,
+          textExtractionMethod: extractionMethod,
+          ocrPages,
+        };
+      }
+
+      if (kind === "packing_list" || kind === "customs_product_list") {
         if (useCustoms) {
           const customs = await extractCustomsProductListFromDocument({
             buffer: input.buffer,
@@ -360,9 +464,7 @@ export function createLocalOcrProvider(options?: {
               {
                 code: "detected_customs_product_list",
                 message:
-                  kind === "commercial_invoice"
-                    ? "Liquidation / product schedule detected from commercial_invoice upload — using customs product list extraction."
-                    : "Document treated as Customs Product List / Product Schedule (not a Packing List).",
+                  "Document treated as Customs Product List / Product Schedule (not a Packing List).",
                 severity: "warning" as const,
               },
               ...customs.warnings,
