@@ -11,6 +11,7 @@ import {
 import { and, desc, eq, like, sql } from "drizzle-orm";
 import type { Database } from "../../database/client";
 import { db as defaultDb } from "../../database/client";
+import { isPostgresProvider } from "../../database/postgres/pool";
 import { createId } from "../../database/ids";
 import {
   cbpRulingRelationships,
@@ -20,7 +21,16 @@ import { env } from "../../config";
 import { HttpError } from "../../lib/http-error";
 import { parseOrThrow } from "../../lib/parse";
 import { getCrossAutomationStatus } from "./cbp-cross-client";
-
+import {
+  countCbpRulingsPostgres,
+  getCbpRulingByNormalizedPostgres,
+  getCbpRulingPostgres,
+  insertCbpRulingRelationshipPostgres,
+  listCbpRulingRelationshipsPostgres,
+  listCbpRulingsForMatchingPostgres,
+  searchCbpRulingsPostgres,
+  upsertCbpRulingPostgres,
+} from "./hts-satellites.postgres";
 function toIso(value: Date | number | string | null | undefined) {
   if (value == null) return null;
   if (value instanceof Date) return value.toISOString();
@@ -28,7 +38,35 @@ function toIso(value: Date | number | string | null | undefined) {
   return new Date(value).toISOString();
 }
 
+type CbpRulingMapped = NonNullable<
+  Awaited<ReturnType<typeof getCbpRulingPostgres>>
+>;
+
 function mapRuling(row: typeof cbpRulings.$inferSelect): CbpRuling {
+  return mapRulingFromPostgres({
+    id: row.id,
+    rulingNumber: row.rulingNumber,
+    normalizedRulingNumber: row.normalizedRulingNumber,
+    rulingDate: row.rulingDate,
+    officialUrl: row.officialUrl,
+    productDescription: row.productDescription,
+    productType: row.productType,
+    materials: row.materials,
+    intendedUse: row.intendedUse,
+    technicalCharacteristics: row.technicalCharacteristics,
+    htsCode: row.htsCode,
+    reasoning: row.reasoning,
+    legalReferences: row.legalReferences,
+    status: row.status,
+    statusNotes: row.statusNotes,
+    lastVerifiedAt: row.lastVerifiedAt,
+    sourceMode: row.sourceMode,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  });
+}
+
+function mapRulingFromPostgres(row: CbpRulingMapped): CbpRuling {
   return {
     id: row.id,
     rulingNumber: row.rulingNumber,
@@ -61,6 +99,24 @@ export function createCbpRulingsService(options?: { database?: Database }) {
 
     async search(rawInput: SearchCbpRulingsInput = {}) {
       const input = parseOrThrow(searchCbpRulingsSchema.safeParse(rawInput));
+
+      if (isPostgresProvider()) {
+        const rows = await searchCbpRulingsPostgres({
+          q: input.q,
+          htsCode: input.htsCode,
+          status: input.status,
+          limit: input.limit ?? 25,
+        });
+        const data = rows.map(mapRulingFromPostgres);
+        return {
+          data,
+          meta: {
+            ...getCrossAutomationStatus(),
+            count: data.length,
+          },
+        };
+      }
+
       const filters = [];
       if (input.q) {
         const pattern = `%${input.q.toLowerCase()}%`;
@@ -98,6 +154,18 @@ export function createCbpRulingsService(options?: { database?: Database }) {
     },
 
     async getById(id: string) {
+      if (isPostgresProvider()) {
+        const ruling = await getCbpRulingPostgres(id);
+        if (!ruling) throw new HttpError(404, "CBP ruling not found");
+        const relationships = await listCbpRulingRelationshipsPostgres(id);
+        return {
+          data: {
+            ...mapRulingFromPostgres(ruling),
+            relationships,
+          },
+        };
+      }
+
       const rows = await database
         .select()
         .from(cbpRulings)
@@ -144,66 +212,60 @@ export function createCbpRulingsService(options?: { database?: Database }) {
         );
       }
 
-      const existing = await database
-        .select()
-        .from(cbpRulings)
-        .where(eq(cbpRulings.normalizedRulingNumber, normalized))
-        .limit(1);
-
       const now = new Date();
-      let rulingId = existing[0]?.id;
+      const rulingPayload = {
+        rulingNumber: normalized,
+        rulingDate: input.rulingDate?.trim() || null,
+        officialUrl,
+        productDescription: input.productDescription.trim(),
+        productType: input.productType?.trim() || null,
+        materials: input.materials?.trim() || null,
+        intendedUse: input.intendedUse?.trim() || null,
+        technicalCharacteristics: input.technicalCharacteristics?.trim() || null,
+        htsCode: input.htsCode?.trim() || null,
+        reasoning: input.reasoning?.trim() || null,
+        legalReferences: input.legalReferences?.trim() || null,
+        status: input.status,
+        statusNotes: input.statusNotes?.trim() || null,
+        lastVerifiedAt: now,
+        sourceMode: "manual" as const,
+        updatedAt: now,
+      };
 
-      if (existing[0]) {
-        await database
-          .update(cbpRulings)
-          .set({
-            rulingNumber: normalized,
-            rulingDate: input.rulingDate?.trim() || null,
-            officialUrl,
-            productDescription: input.productDescription.trim(),
-            productType: input.productType?.trim() || null,
-            materials: input.materials?.trim() || null,
-            intendedUse: input.intendedUse?.trim() || null,
-            technicalCharacteristics:
-              input.technicalCharacteristics?.trim() || null,
-            htsCode: input.htsCode?.trim() || null,
-            reasoning: input.reasoning?.trim() || null,
-            legalReferences: input.legalReferences?.trim() || null,
-            status: input.status,
-            statusNotes: input.statusNotes?.trim() || null,
-            lastVerifiedAt: now,
-            sourceMode: "manual",
-            updatedAt: now,
-          })
-          .where(eq(cbpRulings.id, existing[0].id));
-      } else {
-        rulingId = createId();
-        await database.insert(cbpRulings).values({
+      let rulingId: string;
+
+      if (isPostgresProvider()) {
+        const existing = await getCbpRulingByNormalizedPostgres(normalized);
+        rulingId = existing?.id ?? createId();
+        await upsertCbpRulingPostgres({
           id: rulingId,
-          rulingNumber: normalized,
           normalizedRulingNumber: normalized,
-          rulingDate: input.rulingDate?.trim() || null,
-          officialUrl,
-          productDescription: input.productDescription.trim(),
-          productType: input.productType?.trim() || null,
-          materials: input.materials?.trim() || null,
-          intendedUse: input.intendedUse?.trim() || null,
-          technicalCharacteristics:
-            input.technicalCharacteristics?.trim() || null,
-          htsCode: input.htsCode?.trim() || null,
-          reasoning: input.reasoning?.trim() || null,
-          legalReferences: input.legalReferences?.trim() || null,
-          status: input.status,
-          statusNotes: input.statusNotes?.trim() || null,
-          lastVerifiedAt: now,
-          sourceMode: "manual",
-          createdAt: now,
-          updatedAt: now,
+          ...rulingPayload,
+          createdAt: existing?.createdAt ?? now,
+          isUpdate: Boolean(existing),
         });
-      }
+      } else {
+        const existing = await database
+          .select()
+          .from(cbpRulings)
+          .where(eq(cbpRulings.normalizedRulingNumber, normalized))
+          .limit(1);
 
-      if (!rulingId) {
-        throw new HttpError(500, "Ruling import did not persist");
+        rulingId = existing[0]?.id ?? createId();
+
+        if (existing[0]) {
+          await database
+            .update(cbpRulings)
+            .set(rulingPayload)
+            .where(eq(cbpRulings.id, existing[0].id));
+        } else {
+          await database.insert(cbpRulings).values({
+            id: rulingId,
+            normalizedRulingNumber: normalized,
+            ...rulingPayload,
+            createdAt: now,
+          });
+        }
       }
 
       if (input.relatedRulings?.length) {
@@ -211,6 +273,23 @@ export function createCbpRulingsService(options?: { database?: Database }) {
           const relatedNormalized = normalizeRulingNumber(
             related.relatedRulingNumber,
           );
+          const trimmedRelatedNumber = related.relatedRulingNumber.trim();
+
+          if (isPostgresProvider()) {
+            const relatedRuling =
+              await getCbpRulingByNormalizedPostgres(relatedNormalized);
+            await insertCbpRulingRelationshipPostgres({
+              id: createId(),
+              rulingId,
+              relatedRulingId: relatedRuling?.id ?? null,
+              relatedRulingNumber: trimmedRelatedNumber,
+              relationshipType: related.relationshipType,
+              sourceReference: related.sourceReference?.trim() || null,
+              createdAt: now,
+            });
+            continue;
+          }
+
           const relatedRow = await database
             .select({ id: cbpRulings.id })
             .from(cbpRulings)
@@ -225,7 +304,7 @@ export function createCbpRulingsService(options?: { database?: Database }) {
                 eq(cbpRulingRelationships.rulingId, rulingId),
                 eq(
                   cbpRulingRelationships.relatedRulingNumber,
-                  related.relatedRulingNumber.trim(),
+                  trimmedRelatedNumber,
                 ),
                 eq(
                   cbpRulingRelationships.relationshipType,
@@ -240,7 +319,7 @@ export function createCbpRulingsService(options?: { database?: Database }) {
             id: createId(),
             rulingId,
             relatedRulingId: relatedRow[0]?.id ?? null,
-            relatedRulingNumber: related.relatedRulingNumber.trim(),
+            relatedRulingNumber: trimmedRelatedNumber,
             relationshipType: related.relationshipType,
             sourceReference: related.sourceReference?.trim() || null,
             createdAt: now,
@@ -252,6 +331,10 @@ export function createCbpRulingsService(options?: { database?: Database }) {
     },
 
     async listAllForMatching(limit = 200) {
+      if (isPostgresProvider()) {
+        const rows = await listCbpRulingsForMatchingPostgres(limit);
+        return rows.map(mapRulingFromPostgres);
+      }
       const rows = await database
         .select()
         .from(cbpRulings)
@@ -261,6 +344,9 @@ export function createCbpRulingsService(options?: { database?: Database }) {
     },
 
     async count() {
+      if (isPostgresProvider()) {
+        return countCbpRulingsPostgres();
+      }
       const rows = await database
         .select({ count: sql<number>`count(*)` })
         .from(cbpRulings);

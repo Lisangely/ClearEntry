@@ -27,6 +27,7 @@ import { env } from "../../config";
 import type { Database } from "../../database/client";
 import { db as defaultDb } from "../../database/client";
 import { createId } from "../../database/ids";
+import { isPostgresProvider } from "../../database/postgres/pool";
 import {
   productClassificationAttributes,
   productEnrichedProfiles,
@@ -53,6 +54,28 @@ import {
   localResearchIsInsufficient,
   shouldScheduleAutomaticResearch,
 } from "./product-web-research.auto";
+import {
+  assertResearchCacheOwnedByProductPostgres,
+  autoRunRowToSelect,
+  enrichedProfileRowToSelect,
+  getAutoRunRowByIdPostgres,
+  getEnrichedProfileRowByIdPostgres,
+  getFreshCompletedResearchCachePostgres,
+  getLatestAutoRunRowPostgres,
+  getLatestConfirmedEnrichedProfileRowPostgres,
+  getLatestDraftEnrichedProfileRowPostgres,
+  getWebResearchUsageCountPostgres,
+  incrementWebResearchUsagePostgres,
+  insertAutoRunPostgres,
+  insertEnrichedProfilePostgres,
+  insertResearchCachePostgres,
+  listActiveAutoRunsForProductPostgres,
+  loadClassificationAttributesPostgres,
+  loadProductByIdPostgres,
+  researchCacheRowToSelect,
+  saveClassificationAttributesPostgres,
+  updateAutoRunPostgres,
+} from "./product-web-research.postgres";
 
 function toIso(value: Date | number | string | null | undefined) {
   if (value == null) return null;
@@ -214,6 +237,9 @@ export function createProductWebResearchService(options?: {
     (isBraveSearchConfigured() && env.productWebResearchEnabled);
 
   async function loadProduct(productId: string) {
+    if (isPostgresProvider()) {
+      return loadProductByIdPostgres(productId);
+    }
     const rows = await database
       .select()
       .from(products)
@@ -225,6 +251,9 @@ export function createProductWebResearchService(options?: {
 
   async function getUsageCount() {
     const key = dayKey();
+    if (isPostgresProvider()) {
+      return getWebResearchUsageCountPostgres(key);
+    }
     const rows = await database
       .select()
       .from(productWebResearchUsage)
@@ -235,6 +264,9 @@ export function createProductWebResearchService(options?: {
 
   async function incrementUsage() {
     const key = dayKey();
+    if (isPostgresProvider()) {
+      return incrementWebResearchUsagePostgres(key);
+    }
     const now = new Date();
     const existing = await database
       .select()
@@ -328,6 +360,11 @@ export function createProductWebResearchService(options?: {
   }
 
   async function getLatestConfirmedProfile(productId: string) {
+    if (isPostgresProvider()) {
+      const row =
+        await getLatestConfirmedEnrichedProfileRowPostgres(productId);
+      return row ? mapProfile(enrichedProfileRowToSelect(row)) : null;
+    }
     const rows = await database
       .select()
       .from(productEnrichedProfiles)
@@ -343,6 +380,10 @@ export function createProductWebResearchService(options?: {
   }
 
   async function getLatestProvisionalProfile(productId: string) {
+    if (isPostgresProvider()) {
+      const row = await getLatestDraftEnrichedProfileRowPostgres(productId);
+      return row ? mapProfile(enrichedProfileRowToSelect(row)) : null;
+    }
     const rows = await database
       .select()
       .from(productEnrichedProfiles)
@@ -358,6 +399,10 @@ export function createProductWebResearchService(options?: {
   }
 
   async function getLatestAutoRun(productId: string) {
+    if (isPostgresProvider()) {
+      const row = await getLatestAutoRunRowPostgres(productId);
+      return row ? mapAutoRun(autoRunRowToSelect(row)) : null;
+    }
     const rows = await database
       .select()
       .from(productWebResearchAutoRuns)
@@ -365,6 +410,115 @@ export function createProductWebResearchService(options?: {
       .orderBy(desc(productWebResearchAutoRuns.createdAt))
       .limit(1);
     return rows[0] ? mapAutoRun(rows[0]) : null;
+  }
+
+  async function readAutoRunRowById(runId: string) {
+    if (isPostgresProvider()) {
+      const row = await getAutoRunRowByIdPostgres(runId);
+      return row ? autoRunRowToSelect(row) : null;
+    }
+    const rows = await database
+      .select()
+      .from(productWebResearchAutoRuns)
+      .where(eq(productWebResearchAutoRuns.id, runId))
+      .limit(1);
+    return rows[0] ?? null;
+  }
+
+  async function insertAutoRunRecord(input: {
+    id: string;
+    productId: string;
+    status: ProductWebResearchAutoStatus;
+    trigger: ProductWebResearchTrigger;
+    queryFingerprint?: string | null;
+    researchCacheId?: string | null;
+    enrichedProfileId?: string | null;
+    message?: string | null;
+    startedAt?: Date | null;
+    completedAt?: Date | null;
+    createdAt: Date;
+    updatedAt: Date;
+  }) {
+    if (isPostgresProvider()) {
+      await insertAutoRunPostgres(input);
+      return;
+    }
+    await database.insert(productWebResearchAutoRuns).values({
+      id: input.id,
+      productId: input.productId,
+      status: input.status,
+      trigger: input.trigger,
+      queryFingerprint: input.queryFingerprint ?? null,
+      researchCacheId: input.researchCacheId ?? null,
+      enrichedProfileId: input.enrichedProfileId ?? null,
+      message: input.message ?? null,
+      startedAt: input.startedAt ?? null,
+      completedAt: input.completedAt ?? null,
+      createdAt: input.createdAt,
+      updatedAt: input.updatedAt,
+    });
+  }
+
+  async function readFreshCompletedCache(
+    fingerprint: string,
+    now: Date,
+  ): Promise<typeof productWebResearchCache.$inferSelect | null> {
+    if (isPostgresProvider()) {
+      const row = await getFreshCompletedResearchCachePostgres(
+        fingerprint,
+        now.getTime(),
+      );
+      return row ? researchCacheRowToSelect(row) : null;
+    }
+    const rows = await database
+      .select()
+      .from(productWebResearchCache)
+      .where(
+        and(
+          eq(productWebResearchCache.queryFingerprint, fingerprint),
+          gt(productWebResearchCache.expiresAt, now),
+          eq(productWebResearchCache.status, "completed"),
+        ),
+      )
+      .orderBy(desc(productWebResearchCache.createdAt))
+      .limit(1);
+    return rows[0] ?? null;
+  }
+
+  async function readEnrichedProfileRowById(profileId: string) {
+    if (isPostgresProvider()) {
+      const row = await getEnrichedProfileRowByIdPostgres(profileId);
+      return row ? enrichedProfileRowToSelect(row) : null;
+    }
+    const rows = await database
+      .select()
+      .from(productEnrichedProfiles)
+      .where(eq(productEnrichedProfiles.id, profileId))
+      .limit(1);
+    return rows[0] ?? null;
+  }
+
+  async function readActiveAutoRun(
+    productId: string,
+  ): Promise<typeof productWebResearchAutoRuns.$inferSelect | null> {
+    if (isPostgresProvider()) {
+      const rows = await listActiveAutoRunsForProductPostgres(productId);
+      return rows[0] ? autoRunRowToSelect(rows[0]) : null;
+    }
+    const rows = await database
+      .select()
+      .from(productWebResearchAutoRuns)
+      .where(
+        and(
+          eq(productWebResearchAutoRuns.productId, productId),
+          inArray(productWebResearchAutoRuns.status, [
+            "pending",
+            "researching",
+          ]),
+        ),
+      )
+      .limit(1);
+    return rows[0] ?? null;
   }
 
   async function updateAutoRun(
@@ -379,6 +533,10 @@ export function createProductWebResearchService(options?: {
       completedAt: Date | null;
     }>,
   ) {
+    if (isPostgresProvider()) {
+      await updateAutoRunPostgres(runId, patch);
+      return;
+    }
     await database
       .update(productWebResearchAutoRuns)
       .set({
@@ -407,12 +565,7 @@ export function createProductWebResearchService(options?: {
     if (inFlightAuto.has(runId)) return;
     inFlightAuto.add(runId);
     try {
-      const rows = await database
-        .select()
-        .from(productWebResearchAutoRuns)
-        .where(eq(productWebResearchAutoRuns.id, runId))
-        .limit(1);
-      const run = rows[0];
+      const run = await readAutoRunRowById(runId);
       if (!run) return;
       if (run.status !== "pending" && run.status !== "researching") return;
 
@@ -508,15 +661,18 @@ export function createProductWebResearchService(options?: {
     const { product, identity, fingerprint } =
       await buildIdentityForProduct(productId);
 
-    const attrsRows = await database
-      .select()
-      .from(productClassificationAttributes)
-      .where(eq(productClassificationAttributes.productId, productId))
-      .limit(1);
-    const attributes = parseJson<ProductClassificationAttributes>(
-      attrsRows[0]?.attributesJson,
-      {},
-    );
+    const attributes = isPostgresProvider()
+      ? await loadClassificationAttributesPostgres(productId)
+      : parseJson<ProductClassificationAttributes>(
+          (
+            await database
+              .select()
+              .from(productClassificationAttributes)
+              .where(eq(productClassificationAttributes.productId, productId))
+              .limit(1)
+          )[0]?.attributesJson,
+          {},
+        );
 
     const local = localResearchIsInsufficient({
       productName: product.productName,
@@ -538,33 +694,10 @@ export function createProductWebResearchService(options?: {
             .includes(product.productName.trim().toLowerCase())),
     );
 
-    const active = await database
-      .select()
-      .from(productWebResearchAutoRuns)
-      .where(
-        and(
-          eq(productWebResearchAutoRuns.productId, productId),
-          inArray(productWebResearchAutoRuns.status, [
-            "pending",
-            "researching",
-          ]),
-        ),
-      )
-      .limit(1);
+    const active = await readActiveAutoRun(productId);
 
     const now = new Date();
-    const freshCache = await database
-      .select()
-      .from(productWebResearchCache)
-      .where(
-        and(
-          eq(productWebResearchCache.queryFingerprint, fingerprint),
-          gt(productWebResearchCache.expiresAt, now),
-          eq(productWebResearchCache.status, "completed"),
-        ),
-      )
-      .orderBy(desc(productWebResearchCache.createdAt))
-      .limit(1);
+    const freshCacheEntry = await readFreshCompletedCache(fingerprint, now);
 
     const decision = shouldScheduleAutomaticResearch({
       automaticEnabled: env.productWebResearchAutoEnabled,
@@ -572,15 +705,15 @@ export function createProductWebResearchService(options?: {
       trigger,
       hasConfirmedProfile: Boolean(confirmed),
       confirmedSnapshotMatches,
-      hasActiveRun: Boolean(active[0]),
-      hasFreshCompletedForFingerprint: Boolean(freshCache[0]),
+      hasActiveRun: Boolean(active),
+      hasFreshCompletedForFingerprint: Boolean(freshCacheEntry),
       localInsufficient: local.insufficient,
       force: options?.force,
     });
 
     if (decision.notConfigured) {
       const runId = createId();
-      await database.insert(productWebResearchAutoRuns).values({
+      await insertAutoRunRecord({
         id: runId,
         productId,
         status: "not_configured",
@@ -592,15 +725,7 @@ export function createProductWebResearchService(options?: {
         updatedAt: now,
       });
       return {
-        data: mapAutoRun(
-          (
-            await database
-              .select()
-              .from(productWebResearchAutoRuns)
-              .where(eq(productWebResearchAutoRuns.id, runId))
-              .limit(1)
-          )[0]!,
-        ),
+        data: mapAutoRun((await readAutoRunRowById(runId))!),
         meta: {
           scheduled: false,
           reasons: local.reasons,
@@ -615,9 +740,9 @@ export function createProductWebResearchService(options?: {
 
     if (!decision.schedule) {
       // Reuse cache: if fresh completed exists, surface completed/needs_review auto run.
-      if (freshCache[0] && !active[0]) {
+      if (freshCacheEntry && !active) {
         const cachedResult = mapResearchResult({
-          cache: freshCache[0],
+          cache: freshCacheEntry,
           cached: true,
         });
         const hasExactOrLikely = cachedResult.sources.some(
@@ -633,13 +758,13 @@ export function createProductWebResearchService(options?: {
         });
         const runId = createId();
         const provisional = await getLatestProvisionalProfile(productId);
-        await database.insert(productWebResearchAutoRuns).values({
+        await insertAutoRunRecord({
           id: runId,
           productId,
           status: outcome,
           trigger,
           queryFingerprint: fingerprint,
-          researchCacheId: freshCache[0].id,
+          researchCacheId: freshCacheEntry.id,
           enrichedProfileId: provisional?.id ?? null,
           message:
             decision.skipReason ??
@@ -649,15 +774,7 @@ export function createProductWebResearchService(options?: {
           updatedAt: now,
         });
         return {
-          data: mapAutoRun(
-            (
-              await database
-                .select()
-                .from(productWebResearchAutoRuns)
-                .where(eq(productWebResearchAutoRuns.id, runId))
-                .limit(1)
-            )[0]!,
-          ),
+          data: mapAutoRun((await readAutoRunRowById(runId))!),
           meta: {
             scheduled: false,
             cached: true,
@@ -667,7 +784,7 @@ export function createProductWebResearchService(options?: {
       }
 
       const runId = createId();
-      await database.insert(productWebResearchAutoRuns).values({
+      await insertAutoRunRecord({
         id: runId,
         productId,
         status: "skipped",
@@ -679,15 +796,7 @@ export function createProductWebResearchService(options?: {
         updatedAt: now,
       });
       return {
-        data: mapAutoRun(
-          (
-            await database
-              .select()
-              .from(productWebResearchAutoRuns)
-              .where(eq(productWebResearchAutoRuns.id, runId))
-              .limit(1)
-          )[0]!,
-        ),
+        data: mapAutoRun((await readAutoRunRowById(runId))!),
         meta: {
           scheduled: false,
           reasons: local.reasons,
@@ -696,7 +805,7 @@ export function createProductWebResearchService(options?: {
     }
 
     const runId = createId();
-    await database.insert(productWebResearchAutoRuns).values({
+    await insertAutoRunRecord({
       id: runId,
       productId,
       status: "pending",
@@ -709,15 +818,7 @@ export function createProductWebResearchService(options?: {
     await enqueueAutoRun(runId);
 
     return {
-      data: mapAutoRun(
-        (
-          await database
-            .select()
-            .from(productWebResearchAutoRuns)
-            .where(eq(productWebResearchAutoRuns.id, runId))
-            .limit(1)
-        )[0]!,
-      ),
+      data: mapAutoRun((await readAutoRunRowById(runId))!),
       meta: {
         scheduled: true,
         reasons: local.reasons,
@@ -775,23 +876,12 @@ export function createProductWebResearchService(options?: {
     const now = new Date();
 
     if (!input.forceRefresh) {
-      const cached = await database
-        .select()
-        .from(productWebResearchCache)
-        .where(
-          and(
-            eq(productWebResearchCache.queryFingerprint, fingerprint),
-            gt(productWebResearchCache.expiresAt, now),
-            eq(productWebResearchCache.status, "completed"),
-          ),
-        )
-        .orderBy(desc(productWebResearchCache.createdAt))
-        .limit(1);
-      if (cached[0]) {
+      const cached = await readFreshCompletedCache(fingerprint, now);
+      if (cached) {
         const profile = await getLatestConfirmedProfile(productId);
         return {
           data: mapResearchResult({
-            cache: cached[0],
+            cache: cached,
             cached: true,
             message: "Returned cached research result.",
             enrichedProfile: profile,
@@ -820,7 +910,7 @@ export function createProductWebResearchService(options?: {
             "Online research is unavailable. Continue with local HTS matching.",
         ],
       };
-      await database.insert(productWebResearchCache).values({
+      const unavailableCache = {
         id: unavailableId,
         productId,
         queryFingerprint: fingerprint,
@@ -829,10 +919,15 @@ export function createProductWebResearchService(options?: {
         requestJson: JSON.stringify({ identity }),
         responseJson: JSON.stringify({ sources: [], rawResults: [] }),
         interpretationJson: JSON.stringify(emptyInterpretation),
-        status: "unavailable",
+        status: "unavailable" as const,
         createdAt: now,
         expiresAt,
-      });
+      };
+      if (isPostgresProvider()) {
+        await insertResearchCachePostgres(unavailableCache);
+      } else {
+        await database.insert(productWebResearchCache).values(unavailableCache);
+      }
       return {
         data: mapResearchResult({
           cache: {
@@ -889,38 +984,43 @@ export function createProductWebResearchService(options?: {
     );
     const statusValue = failureMessage ? "failed" : "completed";
 
-    await database.insert(productWebResearchCache).values({
+    const requestJson = JSON.stringify({
+      identity,
+      outboundFields: [
+        "productName",
+        "description",
+        "sku",
+        "manufacturer",
+        "brand",
+        "modelNumber",
+      ],
+    });
+    const completedCache = {
       id: researchId,
       productId,
       queryFingerprint: fingerprint,
       provider: "brave_search",
       queryText,
-      requestJson: JSON.stringify({
-        identity,
-        // Explicitly omit shipment/customer fields from outbound search payload.
-        outboundFields: [
-          "productName",
-          "description",
-          "sku",
-          "manufacturer",
-          "brand",
-          "modelNumber",
-        ],
-      }),
+      requestJson,
       responseJson: JSON.stringify({ sources, rawResults }),
       interpretationJson: JSON.stringify(interpretation),
       status: statusValue,
       createdAt: now,
       expiresAt,
-    });
+    };
+    if (isPostgresProvider()) {
+      await insertResearchCachePostgres(completedCache);
+    } else {
+      await database.insert(productWebResearchCache).values(completedCache);
+    }
 
     // Draft enriched profile for UI review — not confirmed.
     const draftId = createId();
-    await database.insert(productEnrichedProfiles).values({
+    const draftProfileInput = {
       id: draftId,
       productId,
       researchCacheId: researchId,
-      status: "draft",
+      status: "draft" as const,
       productType: interpretation.productType,
       primaryFunction: interpretation.primaryFunction,
       intendedUse: interpretation.intendedUse,
@@ -943,13 +1043,14 @@ export function createProductWebResearchService(options?: {
       originalDescriptionSnapshot: product.description,
       createdAt: now,
       updatedAt: now,
-    });
+    };
+    if (isPostgresProvider()) {
+      await insertEnrichedProfilePostgres(draftProfileInput);
+    } else {
+      await database.insert(productEnrichedProfiles).values(draftProfileInput);
+    }
 
-    const draft = await database
-      .select()
-      .from(productEnrichedProfiles)
-      .where(eq(productEnrichedProfiles.id, draftId))
-      .limit(1);
+    const draft = await readEnrichedProfileRowById(draftId);
 
     return {
       data: mapResearchResult({
@@ -970,7 +1071,7 @@ export function createProductWebResearchService(options?: {
         message: failureMessage
           ? `Search provider error: ${failureMessage}`
           : "Review sources and confirm characteristics before re-running HTS matching.",
-        enrichedProfile: draft[0] ? mapProfile(draft[0]) : null,
+        enrichedProfile: draft ? mapProfile(draft) : null,
       }),
       meta: {
         availability: await availability(),
@@ -987,17 +1088,27 @@ export function createProductWebResearchService(options?: {
     );
     await loadProduct(productId);
 
-    const cacheRows = await database
-      .select()
-      .from(productWebResearchCache)
-      .where(eq(productWebResearchCache.id, input.researchId))
-      .limit(1);
-    if (!cacheRows[0] || cacheRows[0].productId !== productId) {
-      throw new HttpError(404, "Research result not found for this product");
+    let cacheInterpretationJson: string;
+    if (isPostgresProvider()) {
+      const cacheRow = await assertResearchCacheOwnedByProductPostgres(
+        input.researchId,
+        productId,
+      );
+      cacheInterpretationJson = cacheRow.interpretation_json;
+    } else {
+      const cacheRows = await database
+        .select()
+        .from(productWebResearchCache)
+        .where(eq(productWebResearchCache.id, input.researchId))
+        .limit(1);
+      if (!cacheRows[0] || cacheRows[0].productId !== productId) {
+        throw new HttpError(404, "Research result not found for this product");
+      }
+      cacheInterpretationJson = cacheRows[0].interpretationJson;
     }
 
     const interpretation = productWebResearchInterpretationSchema.parse(
-      parseJson(cacheRows[0].interpretationJson, {
+      parseJson(cacheInterpretationJson, {
         productType: null,
         primaryFunction: null,
         intendedUse: null,
@@ -1032,13 +1143,12 @@ export function createProductWebResearchService(options?: {
 
     const now = new Date();
     const profileId = createId();
-    await database.insert(productEnrichedProfiles).values({
+    const confirmedProfileInput = {
       id: profileId,
       productId,
       researchCacheId: input.researchId,
-      status: "confirmed",
-      productType:
-        factValue("productType") || interpretation.productType,
+      status: "confirmed" as const,
+      productType: factValue("productType") || interpretation.productType,
       primaryFunction:
         factValue("primaryFunction") || interpretation.primaryFunction,
       intendedUse: factValue("intendedUse") || interpretation.intendedUse,
@@ -1052,51 +1162,62 @@ export function createProductWebResearchService(options?: {
       confirmedFactsJson: JSON.stringify(confirmedFacts),
       acceptedSourceUrlsJson: JSON.stringify(input.acceptedSourceUrls),
       caveatsJson: JSON.stringify(interpretation.caveats),
-      originalDescriptionSnapshot: (
-        await loadProduct(productId)
-      ).description,
+      originalDescriptionSnapshot: (await loadProduct(productId)).description,
       confirmedAt: now,
       createdAt: now,
       updatedAt: now,
-    });
+    };
+    if (isPostgresProvider()) {
+      await insertEnrichedProfilePostgres(confirmedProfileInput);
+    } else {
+      await database.insert(productEnrichedProfiles).values(
+        confirmedProfileInput,
+      );
+    }
 
-    const profile = mapProfile(
-      (
-        await database
-          .select()
-          .from(productEnrichedProfiles)
-          .where(eq(productEnrichedProfiles.id, profileId))
-          .limit(1)
-      )[0]!,
-    );
+    const profile = mapProfile((await readEnrichedProfileRowById(profileId))!);
 
     if (input.applyToClassificationProfile) {
-      const existingAttr = await database
-        .select()
-        .from(productClassificationAttributes)
-        .where(eq(productClassificationAttributes.productId, productId))
-        .limit(1);
-      const existing = parseJson<ProductClassificationAttributes>(
-        existingAttr[0]?.attributesJson,
-        {},
-      );
+      const existing = isPostgresProvider()
+        ? await loadClassificationAttributesPostgres(productId)
+        : parseJson<ProductClassificationAttributes>(
+            (
+              await database
+                .select()
+                .from(productClassificationAttributes)
+                .where(
+                  eq(productClassificationAttributes.productId, productId),
+                )
+                .limit(1)
+            )[0]?.attributesJson,
+            {},
+          );
       const merged = attributesFromEnrichedProfile(profile, existing);
-      if (existingAttr[0]) {
-        await database
-          .update(productClassificationAttributes)
-          .set({
+      if (isPostgresProvider()) {
+        await saveClassificationAttributesPostgres(productId, merged);
+      } else {
+        const existingAttr = await database
+          .select()
+          .from(productClassificationAttributes)
+          .where(eq(productClassificationAttributes.productId, productId))
+          .limit(1);
+        if (existingAttr[0]) {
+          await database
+            .update(productClassificationAttributes)
+            .set({
+              attributesJson: JSON.stringify(merged),
+              updatedAt: now,
+            })
+            .where(
+              eq(productClassificationAttributes.productId, productId),
+            );
+        } else {
+          await database.insert(productClassificationAttributes).values({
+            productId,
             attributesJson: JSON.stringify(merged),
             updatedAt: now,
-          })
-          .where(
-            eq(productClassificationAttributes.productId, productId),
-          );
-      } else {
-        await database.insert(productClassificationAttributes).values({
-          productId,
-          attributesJson: JSON.stringify(merged),
-          updatedAt: now,
-        });
+          });
+        }
       }
     }
 
@@ -1121,46 +1242,48 @@ export function createProductWebResearchService(options?: {
       rejectProductWebResearchSchema.safeParse(rawInput),
     );
     await loadProduct(productId);
-    const cacheRows = await database
-      .select()
-      .from(productWebResearchCache)
-      .where(eq(productWebResearchCache.id, input.researchId))
-      .limit(1);
-    if (!cacheRows[0] || cacheRows[0].productId !== productId) {
-      throw new HttpError(404, "Research result not found for this product");
+    if (isPostgresProvider()) {
+      await assertResearchCacheOwnedByProductPostgres(
+        input.researchId,
+        productId,
+      );
+    } else {
+      const cacheRows = await database
+        .select()
+        .from(productWebResearchCache)
+        .where(eq(productWebResearchCache.id, input.researchId))
+        .limit(1);
+      if (!cacheRows[0] || cacheRows[0].productId !== productId) {
+        throw new HttpError(404, "Research result not found for this product");
+      }
     }
 
     const now = new Date();
     const profileId = createId();
-    await database.insert(productEnrichedProfiles).values({
+    const rejectedProfileInput = {
       id: profileId,
       productId,
       researchCacheId: input.researchId,
-      status: "rejected",
+      status: "rejected" as const,
       confirmedFactsJson: "[]",
       acceptedSourceUrlsJson: "[]",
       caveatsJson: JSON.stringify([
         "User rejected web research findings for this product.",
       ]),
-      originalDescriptionSnapshot: (
-        await loadProduct(productId)
-      ).description,
+      originalDescriptionSnapshot: (await loadProduct(productId)).description,
       rejectedAt: now,
       rejectionReason: input.reason ?? null,
       createdAt: now,
       updatedAt: now,
-    });
+    };
+    if (isPostgresProvider()) {
+      await insertEnrichedProfilePostgres(rejectedProfileInput);
+    } else {
+      await database.insert(productEnrichedProfiles).values(rejectedProfileInput);
+    }
 
     return {
-      data: mapProfile(
-        (
-          await database
-            .select()
-            .from(productEnrichedProfiles)
-            .where(eq(productEnrichedProfiles.id, profileId))
-            .limit(1)
-        )[0]!,
-      ),
+      data: mapProfile((await readEnrichedProfileRowById(profileId))!),
     };
   }
 

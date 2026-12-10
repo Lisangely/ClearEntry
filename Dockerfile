@@ -89,5 +89,5 @@ USER clearentry
 EXPOSE 3001
 HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
   CMD node -e "fetch('http://127.0.0.1:'+(process.env.PORT||3001)+'/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
-# Migrate local SQLite on boot for Free smoke (ephemeral disk); no-op when already applied.
-CMD ["sh", "-c", "npm run db:migrate -w @clearentry/api && npm run start -w @clearentry/api"]
+# Boot migrate: SQLite for local/Free smoke; Postgres schema when DATABASE_PROVIDER=postgres (beta).
+CMD ["sh", "-c", "if [ \"$DATABASE_PROVIDER\" = \"postgres\" ]; then npm run db:migrate:postgres -w @clearentry/api; else npm run db:migrate -w @clearentry/api; fi && npm run start -w @clearentry/api"]

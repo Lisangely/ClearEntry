@@ -119,6 +119,13 @@ function isMainModule() {
 }
 
 if (isMainModule()) {
+  if (env.databaseProvider === "postgres") {
+    console.error(
+      "DATABASE_PROVIDER=postgres — refuse SQLite migrate. Use: npm run db:migrate:postgres",
+    );
+    process.exit(1);
+  }
+
   const databasePath = resolveDatabasePath(env.databasePath);
   console.log(`Initializing ClearEntry database at ${databasePath}`);
 

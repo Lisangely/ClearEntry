@@ -8,6 +8,17 @@ import type { Database } from "../../database/client";
 import { db as defaultDb } from "../../database/client";
 import { createId } from "../../database/ids";
 import {
+  buildHtsTsQuery,
+  HTS_PG_ILIKE_FALLBACK_SQL,
+  HTS_PG_SEARCH_SQL,
+  mapHtsPgSearchRow,
+  type HtsPgSearchRow,
+} from "../../database/postgres/hts-search";
+import {
+  getAppPostgresPool,
+  isPostgresProvider,
+} from "../../database/postgres/pool";
+import {
   htsCodes,
   htsCodesFts,
   semanticSearchIndexMetadata,
@@ -166,8 +177,13 @@ const LOCAL_SYNONYM_MAP: Record<string, string[]> = {
   stand: ["support", "base", "holder"],
 };
 
-const INDEX_VERSION = "fts5_synonym_lexical_v1";
+const INDEX_VERSION_SQLITE = "fts5_synonym_lexical_v1";
+const INDEX_VERSION_POSTGRES = "pg_tsvector_synonym_lexical_v1";
 const MODEL_VERSION = "local_synonym_map_v1";
+
+function activeIndexVersion() {
+  return isPostgresProvider() ? INDEX_VERSION_POSTGRES : INDEX_VERSION_SQLITE;
+}
 
 function expandQueryTokens(tokens: string[]): {
   expanded: string[];
@@ -265,6 +281,49 @@ export function createHybridSemanticSearchService(options?: {
     },
 
     async rebuildEditionIndex(editionId: string) {
+      // Postgres maintains hts_codes.search_vector via trigger on import.
+      // Never open SQLite FTS5 when DATABASE_PROVIDER=postgres.
+      if (isPostgresProvider()) {
+        const pool = getAppPostgresPool();
+        const countResult = await pool.query<{ count: string }>(
+          `SELECT count(*)::text AS count
+           FROM hts_codes
+           WHERE edition_id = $1
+             AND search_vector IS NOT NULL`,
+          [editionId],
+        );
+        const indexed = Number(countResult.rows[0]?.count ?? 0);
+        const now = Date.now();
+        await pool.query(
+          `INSERT INTO semantic_search_index_metadata (
+             id, source_type, source_record_id, model_version, index_version,
+             payload_json, indexed_at
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+          [
+            createId(),
+            "hts_code",
+            editionId,
+            MODEL_VERSION,
+            activeIndexVersion(),
+            JSON.stringify({
+              indexed,
+              editionId,
+              provider: "postgres",
+              note: "search_vector maintained by trigger; no FTS5 rebuild",
+            }),
+            now,
+          ],
+        );
+        return {
+          data: {
+            editionId,
+            indexed,
+            modelVersion: MODEL_VERSION,
+            indexVersion: activeIndexVersion(),
+          },
+        };
+      }
+
       try {
         await database.run(
           sql`DELETE FROM hts_codes_fts WHERE edition_id = ${editionId}`,
@@ -320,7 +379,7 @@ export function createHybridSemanticSearchService(options?: {
         sourceType: "hts_code",
         sourceRecordId: editionId,
         modelVersion: MODEL_VERSION,
-        indexVersion: INDEX_VERSION,
+        indexVersion: activeIndexVersion(),
         payloadJson: JSON.stringify({ indexed, editionId }),
         indexedAt: now,
       });
@@ -330,7 +389,7 @@ export function createHybridSemanticSearchService(options?: {
           editionId,
           indexed,
           modelVersion: MODEL_VERSION,
-          indexVersion: INDEX_VERSION,
+          indexVersion: activeIndexVersion(),
         },
       };
     },
@@ -340,7 +399,6 @@ export function createHybridSemanticSearchService(options?: {
         hybridSemanticSearchSchema.safeParse(rawInput),
       );
       const expansion = this.expandQuery(input.query);
-      const ftsQuery = ftsQueryFromTokens(expansion.expandedTokens);
       const limit = Math.min(Math.max(input.limit ?? 25, 1), 100);
 
       let ftsRows: Array<{
@@ -355,43 +413,37 @@ export function createHybridSemanticSearchService(options?: {
         rank: number;
       }> = [];
 
-      try {
-        ftsRows = await database
-          .select({
-            htsCodeId: htsCodes.id,
-            code: htsCodes.htsCode,
-            description: htsCodes.description,
-            chapter: sql<string | null>`substr(${htsCodes.normalizedCode}, 1, 2)`,
-            heading: sql<string | null>`substr(${htsCodes.normalizedCode}, 1, 4)`,
-            indent: sql<number>`coalesce(${htsCodes.indent}, 0)`,
-            statisticalSuffix: htsCodes.statisticalSuffix,
-            unit: htsCodes.unitOfQuantity,
-            rank: sql<number>`bm25(${htsCodesFts})`,
-          })
-          .from(htsCodesFts)
-          .innerJoin(htsCodes, eq(htsCodes.id, htsCodesFts.htsCodeId))
-          .where(
-            and(
-              eq(htsCodes.editionId, input.editionId),
-              sql`${htsCodesFts} MATCH ${ftsQuery}`,
-            ),
-          )
-          .orderBy(sql`bm25(${htsCodesFts})`)
-          .limit(limit * 3);
-      } catch {
-        ftsRows = [];
-      }
-
-      if (!ftsRows.length) {
-        const likePatterns = expansion.expandedTokens
-          .slice(0, 8)
-          .map((t) => `%${t}%`);
-        if (likePatterns.length) {
-          const orClauses = likePatterns.map(
-            (pattern) =>
-              sql`lower(${htsCodes.description}) like ${pattern.toLowerCase()}`,
-          );
-          const rows = await database
+      if (isPostgresProvider()) {
+        const pool = getAppPostgresPool();
+        const tsQuery = buildHtsTsQuery(expansion.expandedTokens, "or");
+        if (tsQuery) {
+          try {
+            const result = await pool.query<HtsPgSearchRow>(HTS_PG_SEARCH_SQL, [
+              tsQuery,
+              input.editionId,
+              limit * 3,
+            ]);
+            ftsRows = result.rows.map(mapHtsPgSearchRow);
+          } catch {
+            ftsRows = [];
+          }
+        }
+        if (!ftsRows.length) {
+          const likePatterns = expansion.expandedTokens
+            .slice(0, 8)
+            .map((token) => `%${token}%`);
+          if (likePatterns.length) {
+            const result = await pool.query<HtsPgSearchRow>(
+              HTS_PG_ILIKE_FALLBACK_SQL,
+              [input.editionId, likePatterns, limit * 3],
+            );
+            ftsRows = result.rows.map(mapHtsPgSearchRow);
+          }
+        }
+      } else {
+        const ftsQuery = ftsQueryFromTokens(expansion.expandedTokens);
+        try {
+          ftsRows = await database
             .select({
               htsCodeId: htsCodes.id,
               code: htsCodes.htsCode,
@@ -401,22 +453,59 @@ export function createHybridSemanticSearchService(options?: {
               indent: sql<number>`coalesce(${htsCodes.indent}, 0)`,
               statisticalSuffix: htsCodes.statisticalSuffix,
               unit: htsCodes.unitOfQuantity,
+              rank: sql<number>`bm25(${htsCodesFts})`,
             })
-            .from(htsCodes)
+            .from(htsCodesFts)
+            .innerJoin(htsCodes, eq(htsCodes.id, htsCodesFts.htsCodeId))
             .where(
               and(
                 eq(htsCodes.editionId, input.editionId),
-                sql`(${sql.join(orClauses, sql` or `)})`,
+                sql`${htsCodesFts} MATCH ${ftsQuery}`,
               ),
             )
+            .orderBy(sql`bm25(${htsCodesFts})`)
             .limit(limit * 3);
-          ftsRows = rows.map((row) => ({ ...row, rank: 0 }));
+        } catch {
+          ftsRows = [];
+        }
+
+        if (!ftsRows.length) {
+          const likePatterns = expansion.expandedTokens
+            .slice(0, 8)
+            .map((t) => `%${t}%`);
+          if (likePatterns.length) {
+            const orClauses = likePatterns.map(
+              (pattern) =>
+                sql`lower(${htsCodes.description}) like ${pattern.toLowerCase()}`,
+            );
+            const rows = await database
+              .select({
+                htsCodeId: htsCodes.id,
+                code: htsCodes.htsCode,
+                description: htsCodes.description,
+                chapter: sql<string | null>`substr(${htsCodes.normalizedCode}, 1, 2)`,
+                heading: sql<string | null>`substr(${htsCodes.normalizedCode}, 1, 4)`,
+                indent: sql<number>`coalesce(${htsCodes.indent}, 0)`,
+                statisticalSuffix: htsCodes.statisticalSuffix,
+                unit: htsCodes.unitOfQuantity,
+              })
+              .from(htsCodes)
+              .where(
+                and(
+                  eq(htsCodes.editionId, input.editionId),
+                  sql`(${sql.join(orClauses, sql` or `)})`,
+                ),
+              )
+              .limit(limit * 3);
+            ftsRows = rows.map((row) => ({ ...row, rank: 0 }));
+          }
         }
       }
 
       const synonymTokenSet = new Set(
         expansion.expansionsUsed.flatMap((e) => e.synonyms),
       );
+      const usePostgresRank = isPostgresProvider();
 
       const scored: HybridHit[] = ftsRows.map((row) => {
         const lexical = lexicalOverlapScore(
@@ -441,7 +530,9 @@ export function createHybridSemanticSearchService(options?: {
         const ftsContribution =
           row.rank === 0
             ? expandedLexical
-            : Math.max(0, Math.min(1, 1 / (1 + Math.abs(row.rank))));
+            : usePostgresRank
+              ? Math.max(0, Math.min(1, Number(row.rank)))
+              : Math.max(0, Math.min(1, 1 / (1 + Math.abs(row.rank))));
 
         const hybridScore =
           ftsContribution * 0.45 +
@@ -455,7 +546,11 @@ export function createHybridSemanticSearchService(options?: {
           );
         }
         if (row.rank !== 0) {
-          matchReasons.push(`FTS5 bm25 rank ${row.rank.toFixed(3)}`);
+          matchReasons.push(
+            usePostgresRank
+              ? `Postgres ts_rank ${row.rank.toFixed(3)}`
+              : `FTS5 bm25 rank ${row.rank.toFixed(3)}`,
+          );
         }
 
         return {
@@ -484,10 +579,11 @@ export function createHybridSemanticSearchService(options?: {
           editionId: input.editionId,
           query: input.query,
           expansion,
-          method: INDEX_VERSION,
+          method: activeIndexVersion(),
           count: data.length,
-          note:
-            "Local hybrid search only (FTS5 + closed synonym map + lexical overlap). No paid AI embeddings.",
+          note: usePostgresRank
+            ? "Local hybrid search only (Postgres tsvector + closed synonym map + lexical overlap). No paid AI embeddings; ranks use stored official HTS text only."
+            : "Local hybrid search only (FTS5 + closed synonym map + lexical overlap). No paid AI embeddings.",
         },
       };
     },

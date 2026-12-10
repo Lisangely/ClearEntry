@@ -202,7 +202,7 @@ describe("Phase 2.13 Stage 3 — hybrid semantic expansion", () => {
       limit: 5,
     });
     expect(Array.isArray(result.data)).toBe(true);
-    expect(result.meta.method).toContain("fts5");
+    expect(result.meta.method).toMatch(/fts5|pg_tsvector/);
   });
 });
 

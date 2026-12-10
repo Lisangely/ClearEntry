@@ -12,6 +12,7 @@ import { and, desc, eq, like, sql } from "drizzle-orm";
 import { createHash } from "node:crypto";
 import type { Database } from "../../database/client";
 import { db as defaultDb } from "../../database/client";
+import { isPostgresProvider } from "../../database/postgres/pool";
 import { env } from "../../config";
 import { createId } from "../../database/ids";
 import {
@@ -24,6 +25,19 @@ import {
 } from "../../database/schema";
 import { HttpError } from "../../lib/http-error";
 import { parseOrThrow } from "../../lib/parse";
+import { getHtsEditionPostgres } from "./hts.postgres";
+import { loadProductWithShipmentPostgres } from "./hts-recommendation.postgres";
+import {
+  getVerifiedClassificationPostgres,
+  htsCodePresentInEditionPostgres,
+  insertVerifiedClassificationPostgres,
+  insertVerifiedClassificationVersionPostgres,
+  listAllVerifiedClassificationsPostgres,
+  listVerifiedClassificationVersionsPostgres,
+  listVerifiedClassificationsForCompanyPostgres,
+  searchVerifiedClassificationsPostgres,
+  updateVerifiedClassificationStatusPostgres,
+} from "./hts-satellites.postgres";
 
 function fingerprint(input: {
   normalizedDescription: string;
@@ -51,7 +65,40 @@ function toIso(value: Date | number | string | null | undefined) {
   return new Date(value).toISOString();
 }
 
+type VerifiedRowMapped = NonNullable<
+  Awaited<ReturnType<typeof getVerifiedClassificationPostgres>>
+>;
+
 function mapRow(row: typeof verifiedClassifications.$inferSelect) {
+  return mapRowFromPostgres({
+    id: row.id,
+    companyId: row.companyId,
+    productId: row.productId,
+    originalDescription: row.originalDescription,
+    normalizedDescription: row.normalizedDescription,
+    productFingerprint: row.productFingerprint,
+    manufacturer: row.manufacturer,
+    manufacturerPartNumber: row.manufacturerPartNumber,
+    sku: row.sku,
+    material: row.material,
+    primaryFunction: row.primaryFunction,
+    intendedUse: row.intendedUse,
+    technicalCharacteristics: row.technicalCharacteristics,
+    confirmedHtsCode: row.confirmedHtsCode,
+    htsEditionId: row.htsEditionId,
+    classificationExplanation: row.classificationExplanation,
+    supportingEvidenceJson: row.supportingEvidenceJson,
+    cbpRulingReferencesJson: row.cbpRulingReferencesJson,
+    reviewerIdentifier: row.reviewerIdentifier,
+    verificationStatus: row.verificationStatus,
+    verifiedAt: row.verifiedAt,
+    version: row.version,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  });
+}
+
+function mapRowFromPostgres(row: VerifiedRowMapped) {
   return {
     id: row.id,
     companyId: row.companyId,
@@ -222,6 +269,19 @@ export function createVerifiedClassificationsService(options?: {
       const input = parseOrThrow(
         searchVerifiedClassificationsSchema.safeParse(rawInput),
       );
+
+      if (isPostgresProvider()) {
+        const rows = await searchVerifiedClassificationsPostgres({
+          companyId: input.companyId,
+          htsCode: input.htsCode,
+          status: input.status,
+          q: input.q,
+          limit: input.limit ?? 25,
+        });
+        const data = rows.map(mapRowFromPostgres);
+        return { data, meta: { count: data.length } };
+      }
+
       const filters = [];
       if (input.companyId) {
         filters.push(eq(verifiedClassifications.companyId, input.companyId));
@@ -260,6 +320,25 @@ export function createVerifiedClassificationsService(options?: {
     },
 
     async getById(id: string) {
+      if (isPostgresProvider()) {
+        const record = await getVerifiedClassificationPostgres(id);
+        if (!record) {
+          throw new HttpError(404, "Verified classification not found");
+        }
+        const versions = await listVerifiedClassificationVersionsPostgres(id);
+        return {
+          data: {
+            ...mapRowFromPostgres(record),
+            versions: versions.map((v) => ({
+              id: v.id,
+              version: v.version,
+              snapshotJson: v.snapshotJson,
+              createdAt: toIso(v.createdAt),
+            })),
+          },
+        };
+      }
+
       const rows = await database
         .select()
         .from(verifiedClassifications)
@@ -309,7 +388,7 @@ export function createVerifiedClassificationsService(options?: {
 
       const now = new Date();
       const id = createId();
-      const row = {
+      const insertInput = {
         id,
         companyId: input.companyId,
         productId: input.productId ?? null,
@@ -337,12 +416,31 @@ export function createVerifiedClassificationsService(options?: {
         createdAt: now,
         updatedAt: now,
       };
-      await database.insert(verifiedClassifications).values(row);
+
+      if (isPostgresProvider()) {
+        await insertVerifiedClassificationPostgres(insertInput);
+        const snapshot = mapRowFromPostgres({
+          ...insertInput,
+          verificationStatus: insertInput.verificationStatus,
+        });
+        await insertVerifiedClassificationVersionPostgres({
+          id: createId(),
+          verifiedClassificationId: id,
+          version: 1,
+          snapshotJson: JSON.stringify(snapshot),
+          createdAt: now,
+        });
+        return this.getById(id);
+      }
+
+      await database.insert(verifiedClassifications).values(insertInput);
       await database.insert(verifiedClassificationVersions).values({
         id: createId(),
         verifiedClassificationId: id,
         version: 1,
-        snapshotJson: JSON.stringify(mapRow(row as typeof verifiedClassifications.$inferSelect)),
+        snapshotJson: JSON.stringify(
+          mapRow(insertInput as typeof verifiedClassifications.$inferSelect),
+        ),
         createdAt: now,
       });
       return this.getById(id);
@@ -358,16 +456,23 @@ export function createVerifiedClassificationsService(options?: {
       primaryFunction?: string | null;
       limit?: number;
     }) {
-      const rows = await database
-        .select()
-        .from(verifiedClassifications)
-        .where(eq(verifiedClassifications.companyId, input.companyId))
-        .orderBy(desc(verifiedClassifications.verifiedAt))
-        .limit(200);
+      const rows = isPostgresProvider()
+        ? await listVerifiedClassificationsForCompanyPostgres(
+            input.companyId,
+            200,
+          )
+        : await database
+            .select()
+            .from(verifiedClassifications)
+            .where(eq(verifiedClassifications.companyId, input.companyId))
+            .orderBy(desc(verifiedClassifications.verifiedAt))
+            .limit(200);
 
       const matches = rows
         .map((row) => {
-          const mapped = mapRow(row);
+          const mapped = isPostgresProvider()
+            ? mapRowFromPostgres(row)
+            : mapRow(row);
           const comparison = compareToVerifiedRecord({
             description: input.description,
             manufacturer: input.manufacturer,
@@ -388,6 +493,33 @@ export function createVerifiedClassificationsService(options?: {
     },
 
     async markEditionReviewRequired(editionId: string) {
+      if (isPostgresProvider()) {
+        const edition = await getHtsEditionPostgres(editionId);
+        if (!edition) throw new HttpError(404, "HTS edition not found");
+
+        const rows = await listAllVerifiedClassificationsPostgres();
+        let marked = 0;
+        const updatedAt = new Date();
+        for (const row of rows) {
+          if (row.htsEditionId === editionId) continue;
+          const codeDigits = row.confirmedHtsCode.replace(/\D/g, "");
+          const stillPresent = await htsCodePresentInEditionPostgres(
+            editionId,
+            codeDigits,
+          );
+          const status = stillPresent
+            ? "new_edition_review_required"
+            : "code_no_longer_present";
+          await updateVerifiedClassificationStatusPostgres(
+            row.id,
+            status,
+            updatedAt,
+          );
+          marked += 1;
+        }
+        return { data: { editionId, marked } };
+      }
+
       const edition = await database
         .select()
         .from(htsEditions)
@@ -440,23 +572,40 @@ export function createVerifiedClassificationsService(options?: {
           "Saving verified classifications requires the local import token.",
         );
       }
-      const productRows = await database
-        .select({
-          product: products,
-          shipment: shipments,
-        })
-        .from(products)
-        .innerJoin(shipments, eq(shipments.id, products.shipmentId))
-        .where(eq(products.id, input.productId))
-        .limit(1);
-      const row = productRows[0];
-      if (!row) throw new HttpError(404, "Product not found");
+      let companyId: string;
+      let productId: string;
+      let description: string;
+      let sku: string | null;
+
+      if (isPostgresProvider()) {
+        const loaded = await loadProductWithShipmentPostgres(input.productId);
+        companyId = loaded.shipment.companyId;
+        productId = loaded.product.id;
+        description = loaded.product.description;
+        sku = loaded.product.sku;
+      } else {
+        const productRows = await database
+          .select({
+            product: products,
+            shipment: shipments,
+          })
+          .from(products)
+          .innerJoin(shipments, eq(shipments.id, products.shipmentId))
+          .where(eq(products.id, input.productId))
+          .limit(1);
+        const row = productRows[0];
+        if (!row) throw new HttpError(404, "Product not found");
+        companyId = row.shipment.companyId;
+        productId = row.product.id;
+        description = row.product.description;
+        sku = row.product.sku;
+      }
 
       return this.createFromApproved({
-        companyId: row.shipment.companyId,
-        productId: row.product.id,
-        originalDescription: row.product.description,
-        sku: row.product.sku,
+        companyId,
+        productId,
+        originalDescription: description,
+        sku,
         confirmedHtsCode: input.selectedHtsCode,
         classificationExplanation:
           input.explanation ??

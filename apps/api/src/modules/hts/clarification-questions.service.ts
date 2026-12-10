@@ -8,6 +8,7 @@ import { and, desc, eq } from "drizzle-orm";
 import type { Database } from "../../database/client";
 import { db as defaultDb } from "../../database/client";
 import { createId } from "../../database/ids";
+import { isPostgresProvider } from "../../database/postgres/pool";
 import {
   classificationAnswers,
   classificationQuestions,
@@ -18,6 +19,16 @@ import { HttpError } from "../../lib/http-error";
 import { parseOrThrow } from "../../lib/parse";
 import type { ProductUnderstanding } from "./product-understanding";
 import type { ScoredHtsCandidate } from "./hts-matching";
+import {
+  getClarificationQuestionPostgres,
+  insertClarificationAnswerPostgres,
+  insertClarificationQuestionsPostgres,
+  listClarificationQuestionsForProductPostgres,
+  loadProductPostgres,
+  markClarificationQuestionAnsweredPostgres,
+  markPendingClarificationQuestionsOutdatedPostgres,
+} from "./hts-satellites.postgres";
+import { saveClassificationAttributesPostgres } from "./hts-recommendation.postgres";
 
 function parseJsonArray(raw: string | null | undefined): string[] {
   if (!raw) return [];
@@ -373,20 +384,15 @@ export function createClarificationQuestionsService(options?: {
       drafts: Omit<ClarificationQuestion, "id" | "status">[],
     ) {
       const now = new Date();
-      await database
-        .update(classificationQuestions)
-        .set({ status: "outdated" })
-        .where(
-          and(
-            eq(classificationQuestions.productId, productId),
-            eq(classificationQuestions.status, "pending"),
-          ),
-        );
-
       const created: ClarificationQuestion[] = [];
-      for (const draft of drafts) {
+      const payloads = drafts.map((draft) => {
         const id = createId();
-        await database.insert(classificationQuestions).values({
+        created.push({
+          id,
+          ...draft,
+          status: "pending",
+        });
+        return {
           id,
           productId,
           recommendationRunId,
@@ -398,13 +404,30 @@ export function createClarificationQuestionsService(options?: {
           ),
           answerOptionsJson: JSON.stringify(draft.answerOptions),
           allowFreeText: draft.allowFreeText,
-          status: "pending",
           priority: draft.priority,
           createdAt: now,
-        });
-        created.push({
-          id,
-          ...draft,
+        };
+      });
+
+      if (isPostgresProvider()) {
+        await markPendingClarificationQuestionsOutdatedPostgres(productId);
+        await insertClarificationQuestionsPostgres(payloads);
+        return created;
+      }
+
+      await database
+        .update(classificationQuestions)
+        .set({ status: "outdated" })
+        .where(
+          and(
+            eq(classificationQuestions.productId, productId),
+            eq(classificationQuestions.status, "pending"),
+          ),
+        );
+
+      for (const payload of payloads) {
+        await database.insert(classificationQuestions).values({
+          ...payload,
           status: "pending",
         });
       }
@@ -412,6 +435,11 @@ export function createClarificationQuestionsService(options?: {
     },
 
     async listForProduct(productId: string) {
+      if (isPostgresProvider()) {
+        return {
+          data: await listClarificationQuestionsForProductPostgres(productId),
+        };
+      }
       const rows = await database
         .select()
         .from(classificationQuestions)
@@ -438,12 +466,16 @@ export function createClarificationQuestionsService(options?: {
       productId: string,
       rawInput: SubmitClarificationAnswersInput,
     ) {
-      const productRows = await database
-        .select()
-        .from(products)
-        .where(eq(products.id, productId))
-        .limit(1);
-      if (!productRows[0]) throw new HttpError(404, "Product not found");
+      if (isPostgresProvider()) {
+        await loadProductPostgres(productId);
+      } else {
+        const productRows = await database
+          .select()
+          .from(products)
+          .where(eq(products.id, productId))
+          .limit(1);
+        if (!productRows[0]) throw new HttpError(404, "Product not found");
+      }
 
       const input = parseOrThrow(
         submitClarificationAnswersSchema.safeParse(rawInput),
@@ -452,6 +484,32 @@ export function createClarificationQuestionsService(options?: {
       let attributePatch: ProductClassificationAttributes = {};
 
       for (const answer of input.answers) {
+        if (isPostgresProvider()) {
+          const question = await getClarificationQuestionPostgres(
+            answer.questionId,
+          );
+          if (!question || question.productId !== productId) {
+            throw new HttpError(404, `Question ${answer.questionId} not found`);
+          }
+          await insertClarificationAnswerPostgres({
+            id: createId(),
+            questionId: answer.questionId,
+            productId,
+            answerValue: answer.answerValue.trim(),
+            answerSource: answer.answerSource ?? "user",
+            answeredAt: now,
+          });
+          await markClarificationQuestionAnsweredPostgres(answer.questionId);
+          attributePatch = {
+            ...attributePatch,
+            ...mapAnswerToAttributePatch(
+              question.attributeKey,
+              answer.answerValue,
+            ),
+          };
+          continue;
+        }
+
         const questionRows = await database
           .select()
           .from(classificationQuestions)
@@ -481,6 +539,21 @@ export function createClarificationQuestionsService(options?: {
             question.attributeKey,
             answer.answerValue,
           ),
+        };
+      }
+
+      if (isPostgresProvider()) {
+        const merged = await saveClassificationAttributesPostgres(
+          productId,
+          attributePatch,
+        );
+        return {
+          data: {
+            productId,
+            updatedAttributes: merged,
+            answeredCount: input.answers.length,
+            rerunRecommendations: input.rerunRecommendations !== false,
+          },
         };
       }
 
