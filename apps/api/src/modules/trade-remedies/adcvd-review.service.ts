@@ -19,7 +19,15 @@ import {
   products,
   shipments,
 } from "../../database/schema";
+import { isPostgresProvider } from "../../database/postgres/pool";
 import { HttpError } from "../../lib/http-error";
+import {
+  countPotentialAdcvdForShipmentPostgres,
+  evaluateProductAdcvdPostgres,
+  importAdcvdCasesPostgres,
+  listAdcvdCasesPostgres,
+  reviewProductAdcvdPostgres,
+} from "./adcvd-review.postgres";
 import {
   countryMatchesScope,
   descriptionsOverlap,
@@ -116,7 +124,7 @@ export function createAdCvdReviewService(options?: { database?: Database }) {
     return rows[0] ?? null;
   }
 
-  async function evaluateProduct(productId: string): Promise<{
+  async function evaluateProductSqlite(productId: string): Promise<{
     data: ProductAdcvdPayload;
   }> {
     const productRows = await database
@@ -239,6 +247,9 @@ export function createAdCvdReviewService(options?: { database?: Database }) {
 
   return {
     async listCases(filters?: { country?: string; q?: string }) {
+      if (isPostgresProvider()) {
+        return listAdcvdCasesPostgres(filters);
+      }
       const rows = await database
         .select()
         .from(adcvdCases)
@@ -263,6 +274,9 @@ export function createAdCvdReviewService(options?: { database?: Database }) {
     },
 
     async importCases(input: ImportAdcvdCasesBatchInput) {
+      if (isPostgresProvider()) {
+        return importAdcvdCasesPostgres(input);
+      }
       const parsed = importAdcvdCasesBatchSchema.parse(input);
       if (parsed.importToken !== env.htsImportToken) {
         throw new HttpError(
@@ -352,9 +366,17 @@ export function createAdCvdReviewService(options?: { database?: Database }) {
       };
     },
 
-    evaluateProduct,
+    async evaluateProduct(productId: string) {
+      if (isPostgresProvider()) {
+        return evaluateProductAdcvdPostgres(productId);
+      }
+      return evaluateProductSqlite(productId);
+    },
 
     async reviewProduct(productId: string, input: ReviewProductAdcvdInput) {
+      if (isPostgresProvider()) {
+        return reviewProductAdcvdPostgres(productId, input);
+      }
       const parsed = reviewProductAdcvdSchema.parse(input);
       const confirmed =
         parsed.scopeReviewStatus === "in_scope_confirmed" ||
@@ -447,13 +469,16 @@ export function createAdCvdReviewService(options?: { database?: Database }) {
     },
 
     async countPotentialForShipment(shipmentId: string) {
+      if (isPostgresProvider()) {
+        return countPotentialAdcvdForShipmentPostgres(shipmentId);
+      }
       const productRows = await database
         .select()
         .from(products)
         .where(eq(products.shipmentId, shipmentId));
       let potential = 0;
       for (const product of productRows) {
-        const result = await evaluateProduct(product.id);
+        const result = await evaluateProductSqlite(product.id);
         potential += result.data.potentialCases.length;
       }
       return potential;

@@ -13,6 +13,7 @@ import {
 import { and, desc, eq, isNull } from "drizzle-orm";
 import { type Database, db as defaultDb } from "../../database/client";
 import { createId } from "../../database/ids";
+import { isPostgresProvider } from "../../database/postgres/pool";
 import {
   companies,
   complianceReports,
@@ -31,6 +32,7 @@ import {
 } from "../../database/schema";
 import { HttpError } from "../../lib/http-error";
 import { recordAuditEvent } from "../audit/audit.service";
+import * as complianceReportPg from "./compliance-report.postgres";
 
 function toIso(value: Date | number | string | null | undefined) {
   if (value == null) return null;
@@ -102,6 +104,10 @@ export function createComplianceReportService(options?: {
     readinessStatus: ReportReadinessStatus;
     contentChecksum: string;
   }> {
+    if (isPostgresProvider()) {
+      return complianceReportPg.buildComplianceSnapshotPostgres(input);
+    }
+
     const shipmentRows = await database
       .select({
         shipment: shipments,
@@ -622,6 +628,29 @@ export function createComplianceReportService(options?: {
   }
 
   async function listReports(shipmentId: string) {
+    if (isPostgresProvider()) {
+      if (!(await complianceReportPg.shipmentExistsPostgres(shipmentId))) {
+        throw new HttpError(404, "Shipment not found");
+      }
+      const rows = await complianceReportPg.listComplianceReportsPostgres(
+        shipmentId,
+      );
+      const latestId = rows[0]?.id ?? null;
+      return {
+        data: rows.map((row) => ({
+          id: row.id,
+          shipmentId: row.shipment_id,
+          reportVersion: Number(row.report_version),
+          readinessStatus: row.readiness_status as ReportReadinessStatus,
+          generatedAt: toIso(row.generated_at) ?? new Date(0).toISOString(),
+          contentChecksum: row.content_checksum,
+          isHistorical: row.id !== latestId,
+          notes: row.notes,
+        })),
+        meta: { latestReportId: latestId },
+      };
+    }
+
     const shipmentExists = await database
       .select({ id: shipments.id })
       .from(shipments)
@@ -652,6 +681,19 @@ export function createComplianceReportService(options?: {
   }
 
   async function getReport(reportId: string) {
+    if (isPostgresProvider()) {
+      const row = await complianceReportPg.getComplianceReportPostgres(reportId);
+      if (!row) throw new HttpError(404, "Compliance report not found");
+      const latestRows = await complianceReportPg.listComplianceReportsPostgres(
+        row.shipment_id,
+      );
+      return {
+        data: complianceReportPg.mapComplianceReportRecord(row, {
+          isHistorical: latestRows[0]?.id !== row.id,
+        }),
+      };
+    }
+
     const rows = await database
       .select()
       .from(complianceReports)
@@ -710,6 +752,78 @@ export function createComplianceReportService(options?: {
       input?: CreateComplianceReportInput,
     ) {
       const parsed = createComplianceReportSchema.parse(input ?? {});
+      if (isPostgresProvider()) {
+        if (!(await complianceReportPg.shipmentExistsPostgres(shipmentId))) {
+          throw new HttpError(404, "Shipment not found");
+        }
+        const existingRows =
+          await complianceReportPg.listComplianceReportsPostgres(shipmentId);
+        const existing = existingRows[0] ?? null;
+        const nextVersion = (existing ? Number(existing.report_version) : 0) + 1;
+        const reportId = createId();
+        const built = await buildSnapshot({
+          shipmentId,
+          reportId,
+          reportVersion: nextVersion,
+          notes: parsed.notes,
+        });
+
+        if (
+          !parsed.forceNewVersion &&
+          existing &&
+          existing.content_checksum === built.contentChecksum
+        ) {
+          return {
+            data: complianceReportPg.mapComplianceReportRecord(existing, {
+              isHistorical: false,
+            }),
+            meta: { deduplicated: true },
+          };
+        }
+
+        const now = new Date();
+        built.snapshot.reportInformation.reportId = reportId;
+        built.snapshot.reportInformation.reportVersion = nextVersion;
+        built.snapshot.reportInformation.generatedAt = now.toISOString();
+
+        await complianceReportPg.insertComplianceReportPostgres({
+          id: reportId,
+          shipmentId,
+          reportVersion: nextVersion,
+          readinessStatus: built.readinessStatus,
+          contentChecksum: built.contentChecksum,
+          snapshotJson: JSON.stringify(built.snapshot),
+          notes: parsed.notes ?? null,
+          generatedAt: now,
+          createdAt: now,
+        });
+
+        await recordAuditEvent({
+          entityType: "compliance_report",
+          entityId: reportId,
+          shipmentId,
+          action: "generated",
+          summary: `Compliance report v${nextVersion} generated`,
+          newValues: {
+            reportVersion: nextVersion,
+            readinessStatus: built.readinessStatus,
+            contentChecksum: built.contentChecksum,
+          },
+          metadata: {
+            findingsCount: built.snapshot.outstandingFindings.length,
+          },
+        });
+
+        const created =
+          await complianceReportPg.getComplianceReportPostgres(reportId);
+        return {
+          data: complianceReportPg.mapComplianceReportRecord(created!, {
+            isHistorical: false,
+          }),
+          meta: { deduplicated: false },
+        };
+      }
+
       const shipmentExists = await database
         .select({ id: shipments.id })
         .from(shipments)

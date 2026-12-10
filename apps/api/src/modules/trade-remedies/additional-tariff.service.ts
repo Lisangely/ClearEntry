@@ -24,7 +24,16 @@ import {
   shipments,
   tariffMeasures,
 } from "../../database/schema";
+import { isPostgresProvider } from "../../database/postgres/pool";
 import { HttpError } from "../../lib/http-error";
+import {
+  evaluateProductAdditionalTariffsPostgres,
+  getShipmentTradeRemediesSummaryPostgres,
+  getTariffMeasurePostgres,
+  importTariffMeasuresPostgres,
+  listTariffMeasuresPostgres,
+  reviewProductTariffPostgres,
+} from "./additional-tariff.postgres";
 import { evaluateMeasureApplicability } from "./measure-evaluation";
 
 function toIso(value: Date | number | string | null | undefined) {
@@ -171,7 +180,7 @@ export function createAdditionalTariffService(options?: {
     return rows[0] ?? null;
   }
 
-  async function evaluateProduct(
+  async function evaluateProductSqlite(
     productId: string,
     options?: { entryDate?: string | null },
   ): Promise<{ data: ProductAdditionalTariffsPayload }> {
@@ -315,6 +324,9 @@ export function createAdditionalTariffService(options?: {
       measureType?: string;
       q?: string;
     }) {
+      if (isPostgresProvider()) {
+        return listTariffMeasuresPostgres(filters);
+      }
       const rows = await database
         .select()
         .from(tariffMeasures)
@@ -338,6 +350,9 @@ export function createAdditionalTariffService(options?: {
     },
 
     async getMeasure(id: string) {
+      if (isPostgresProvider()) {
+        return getTariffMeasurePostgres(id);
+      }
       const rows = await database
         .select()
         .from(tariffMeasures)
@@ -348,6 +363,9 @@ export function createAdditionalTariffService(options?: {
     },
 
     async importMeasures(input: ImportTariffMeasuresBatchInput) {
+      if (isPostgresProvider()) {
+        return importTariffMeasuresPostgres(input);
+      }
       const parsed = importTariffMeasuresBatchSchema.parse(input);
       if (parsed.importToken !== env.htsImportToken) {
         throw new HttpError(
@@ -461,9 +479,20 @@ export function createAdditionalTariffService(options?: {
       };
     },
 
-    evaluateProduct,
+    async evaluateProduct(
+      productId: string,
+      options?: { entryDate?: string | null },
+    ) {
+      if (isPostgresProvider()) {
+        return evaluateProductAdditionalTariffsPostgres(productId, options);
+      }
+      return evaluateProductSqlite(productId, options);
+    },
 
     async reviewProduct(productId: string, input: ReviewProductTariffInput) {
+      if (isPostgresProvider()) {
+        return reviewProductTariffPostgres(productId, input);
+      }
       const parsed = reviewProductTariffSchema.parse(input);
       const verifiedDecision =
         parsed.applicabilityStatus === "applicable_verified" ||
@@ -549,6 +578,9 @@ export function createAdditionalTariffService(options?: {
     async getShipmentSummary(shipmentId: string): Promise<{
       data: TradeRemediesShipmentSummary;
     }> {
+      if (isPostgresProvider()) {
+        return getShipmentTradeRemediesSummaryPostgres(shipmentId);
+      }
       const shipmentRows = await database
         .select()
         .from(shipments)
@@ -569,7 +601,7 @@ export function createAdditionalTariffService(options?: {
       const summaryProducts = [];
 
       for (const product of productRows) {
-        const evaluation = await evaluateProduct(product.id);
+        const evaluation = await evaluateProductSqlite(product.id);
         const duty = await latestDutyBase(product.id);
         const findings = evaluation.data.findings;
         const hasUnresolved = findings.some(

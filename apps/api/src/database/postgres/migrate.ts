@@ -40,6 +40,13 @@ async function appliedMigrationHashes(client: pg.PoolClient) {
   return new Set(result.rows.map((row) => row.hash));
 }
 
+function isDuplicateSchemaError(error: unknown) {
+  if (!error || typeof error !== "object") return false;
+  const code = "code" in error ? String((error as { code?: string }).code) : "";
+  // 42P07 duplicate_table, 42710 duplicate_object, 42701 duplicate_column
+  return code === "42P07" || code === "42710" || code === "42701";
+}
+
 export async function migratePostgres(pool: pg.Pool) {
   const client = await pool.connect();
   try {
@@ -58,13 +65,39 @@ export async function migratePostgres(pool: pg.Pool) {
       }
 
       const sqlContent = fs.readFileSync(sqlPath, "utf8");
-      // Bootstrap files may include their own BEGIN/COMMIT; run as a single script.
-      await client.query(sqlContent);
-      await client.query(
-        `INSERT INTO "__drizzle_migrations" (hash, created_at) VALUES ($1, $2)`,
-        [entry.tag, entry.when],
-      );
-      console.log(`Applied postgres migration ${entry.tag}`);
+      try {
+        // Bootstrap files may include their own BEGIN/COMMIT; run as a single script.
+        await client.query(sqlContent);
+        await client.query(
+          `INSERT INTO "__drizzle_migrations" (hash, created_at) VALUES ($1, $2)`,
+          [entry.tag, entry.when],
+        );
+        console.log(`Applied postgres migration ${entry.tag}`);
+      } catch (error) {
+        // Beta DBs may already have 0001_init applied outside this journal.
+        // Treat duplicate schema objects as "already applied" and record the tag
+        // so incremental migrations (0002+) can proceed on boot.
+        if (isDuplicateSchemaError(error)) {
+          const code =
+            error && typeof error === "object" && "code" in error
+              ? String((error as { code?: string }).code)
+              : "duplicate";
+          console.warn(
+            `Postgres migration ${entry.tag} already present (${code}); recording and continuing.`,
+          );
+          await client.query(
+            `INSERT INTO "__drizzle_migrations" (hash, created_at)
+             SELECT $1, $2
+             WHERE NOT EXISTS (
+               SELECT 1 FROM "__drizzle_migrations" WHERE hash = $1
+             )`,
+            [entry.tag, entry.when],
+          );
+          applied.add(entry.tag);
+          continue;
+        }
+        throw error;
+      }
     }
   } finally {
     client.release();
