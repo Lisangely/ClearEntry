@@ -66,9 +66,15 @@ describe("browser OCR embedded PDF fallback", () => {
   });
 
   it("recovers TD Synnex packing lines from embedded PDF text when present", async () => {
-    const path = "/tmp/tdsynnex.pdf";
-    if (!fs.existsSync(path)) return;
-    const buffer = fs.readFileSync(path);
+    const path =
+      "/cursor/stores/self/uploads/1stBatch_TDSynnex_Oct26_ExportCopy_111826_3.pdf";
+    if (!fs.existsSync(path)) {
+      const legacy = "/tmp/tdsynnex.pdf";
+      if (!fs.existsSync(legacy)) return;
+    }
+    const buffer = fs.readFileSync(
+      fs.existsSync(path) ? path : "/tmp/tdsynnex.pdf",
+    );
     const recovered = await structureFromEmbeddedPdfBuffer({
       buffer,
       documentType: "packing_list",
@@ -83,5 +89,17 @@ describe("browser OCR embedded PDF fallback", () => {
         /embedded PDF fallback/i.test(warning.message),
       ),
     ).toBe(true);
+  });
+
+  it("flags empty commercial_invoice PDF results for fallback", () => {
+    const result: ExtractionProviderResult = {
+      ...emptyBrowserPackingResult(),
+      extractionKind: "commercial_invoice",
+      packingList: null,
+      missingFields: ["lines"],
+    };
+    expect(shouldFallbackToEmbeddedPdfText(result, "application/pdf")).toBe(
+      true,
+    );
   });
 });

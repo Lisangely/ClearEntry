@@ -318,13 +318,19 @@ export function createLocalOcrProvider(options?: {
         };
       }
 
-      if (kind === "packing_list" || kind === "customs_product_list") {
-        const useCustoms = shouldUseCustomsProductListExtraction({
-          documentType: input.documentType,
-          text: combinedText,
-          filename: input.originalFilename,
-        });
+      const useCustoms = shouldUseCustomsProductListExtraction({
+        documentType: input.documentType,
+        text: combinedText,
+        filename: input.originalFilename,
+      });
 
+      // Packing/customs schedules (and mislabeled commercial_invoice uploads)
+      // share RCVD/Ext.Bid/Tariff columns — route through customs or packing.
+      if (
+        kind === "packing_list" ||
+        kind === "customs_product_list" ||
+        (kind === "commercial_invoice" && useCustoms)
+      ) {
         if (useCustoms) {
           const customs = await extractCustomsProductListFromDocument({
             buffer: input.buffer,
@@ -354,7 +360,9 @@ export function createLocalOcrProvider(options?: {
               {
                 code: "detected_customs_product_list",
                 message:
-                  "Document treated as Customs Product List / Product Schedule (not a Packing List).",
+                  kind === "commercial_invoice"
+                    ? "Liquidation / product schedule detected from commercial_invoice upload — using customs product list extraction."
+                    : "Document treated as Customs Product List / Product Schedule (not a Packing List).",
                 severity: "warning" as const,
               },
               ...customs.warnings,

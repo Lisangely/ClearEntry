@@ -3,6 +3,7 @@ import type {
   ExtractionIssue,
   SourceLocation,
 } from "@clearentry/shared";
+import { looksLikeCustomsProductScheduleText } from "../ocr/spatial-grid-table";
 import { almostEqual, parseMajorAmount } from "./money-parse";
 import {
   expandCompoundHeaderCell,
@@ -12,6 +13,19 @@ import {
 } from "./field-labels";
 import { locateTextInSegments } from "./field-recognize";
 import type { OcrTextSegment } from "../ocr/types";
+
+/**
+ * Packing/customs bid exports (TD Synnex, Liquidation) are often uploaded as
+ * commercial_invoice. Reuse dedicated packing row parsers whenever those
+ * columns are present, even on the invoice path.
+ */
+export function shouldUsePackingBidExportParsers(
+  mode: "invoice" | "packing_list" | undefined,
+  text: string,
+) {
+  if (mode === "packing_list") return true;
+  return looksLikeCustomsProductScheduleText(text);
+}
 
 function isSectionHeaderRow(raw: string) {
   const trimmed = raw.trim().replace(/^[\[\]|>~\s]+|[\[\]|>~\s|]+$/g, "");
@@ -1578,6 +1592,10 @@ export function recognizeProductTable(input: {
   const warnings: ExtractionIssue[] = [];
   const errors: ExtractionIssue[] = [];
   const lines: ExtractedLine[] = [];
+  const usePackingBidParsers = shouldUsePackingBidExportParsers(
+    input.mode,
+    input.text,
+  );
   const splitRaw = input.text
     .replace(/\r/g, "")
     .split("\n")
@@ -1763,15 +1781,14 @@ export function recognizeProductTable(input: {
         lineIndex: lines.length,
         sectionLabel: currentSectionLabel,
       };
-      const looseLine =
-        input.mode === "packing_list"
-          ? parseTdSynnexExportRow(raw, looseMeta) ??
-            parseLiquidationExportRow(raw, looseMeta) ??
-            parseLoosePackingRow(raw, looseMeta) ??
-            parseLooseProductRow(raw, looseMeta)
-          : parseLooseProductRow(raw, looseMeta) ??
-            parseLiquidationExportRow(raw, looseMeta) ??
-            parseLoosePackingRow(raw, looseMeta);
+      const looseLine = usePackingBidParsers
+        ? parseTdSynnexExportRow(raw, looseMeta) ??
+          parseLiquidationExportRow(raw, looseMeta) ??
+          parseLoosePackingRow(raw, looseMeta) ??
+          parseLooseProductRow(raw, looseMeta)
+        : parseLooseProductRow(raw, looseMeta) ??
+          parseLiquidationExportRow(raw, looseMeta) ??
+          parseLoosePackingRow(raw, looseMeta);
       if (looseLine) {
         if (
           looseLine.quantity != null &&
@@ -1804,7 +1821,9 @@ export function recognizeProductTable(input: {
       };
       // TD Synnex / Liquidation bid export rows are denser than generic
       // whitespace tables — prefer dedicated parsers after headers too.
-      if (input.mode === "packing_list") {
+      // Also run on invoice mode when packing columns (RCVD/Ext.Bid/Tariff)
+      // were detected so mis-uploaded packing PDFs still yield product lines.
+      if (usePackingBidParsers) {
         const tdSynnex = parseTdSynnexExportRow(raw, looseMeta);
         if (tdSynnex) {
           lines.push(tdSynnex);
@@ -1837,7 +1856,7 @@ export function recognizeProductTable(input: {
         const recovered = recoverSpacedCells(normalizedMoneyRow, columnMap);
         if (recovered) {
           cells = recovered;
-        } else if (input.mode === "packing_list") {
+        } else if (usePackingBidParsers) {
           const loosePacking = parseLoosePackingRow(raw, looseMeta);
           if (loosePacking) {
             lines.push(loosePacking);
@@ -1895,13 +1914,14 @@ export function recognizeProductTable(input: {
     const unitPriceCell = parseMajorAmount(get("unitPrice") ?? null);
     const lineTotalCell = parseMajorAmount(get("lineTotal") ?? null);
     const hasProductSignal =
-      input.mode === "invoice"
+      input.mode === "invoice" && !usePackingBidParsers
         ? Boolean(description || sku || productName) &&
           (unitPriceCell != null || lineTotalCell != null)
         : Boolean(description) ||
           Boolean(sku) ||
           quantity != null ||
-          get("unitPrice") != null;
+          get("unitPrice") != null ||
+          lineTotalCell != null;
 
     if (!hasProductSignal) {
       continue;
@@ -2053,9 +2073,11 @@ export function recognizeProductTable(input: {
 
   // Missing column notes
   if (headerRowFound) {
-    for (const required of input.mode === "packing_list"
-      ? ["description", "quantity"]
-      : ["description", "quantity", "unitPrice"]) {
+    const requiredColumns =
+      input.mode === "packing_list" || usePackingBidParsers
+        ? ["description", "quantity"]
+        : ["description", "quantity", "unitPrice"];
+    for (const required of requiredColumns) {
       if (columnMap[required] == null && !rawLines.some((line) => /^LINE\|/i.test(line))) {
         warnings.push({
           code: "missing_table_column",
