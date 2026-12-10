@@ -457,10 +457,30 @@ export function createHtsAssignedValidationService(options?: {
       intendedUse: attributes.intendedUse ?? enriched.intendedUse ?? null,
     };
 
-    const documentHint = extractDocumentHtsHint(mergedAttributes);
-    const documentHtsCode = documentHint
-      ? formatHtsCodeDisplay(documentHint)
-      : null;
+    const documentHint =
+      extractDocumentHtsHint(
+        mergedAttributes,
+        row.product.sku,
+        row.product.notes,
+      ) ??
+      (() => {
+        const source =
+          row.product.documentHtsCode ??
+          ("sourceTariffCode" in row.product
+            ? (row.product.sourceTariffCode as string | null)
+            : null);
+        const digits = String(source ?? "").replace(/\D/g, "");
+        return digits.length >= 4 ? digits : null;
+      })();
+    const preservedDocumentHts =
+      row.product.documentHtsCode?.trim() ||
+      ("sourceTariffCode" in row.product
+        ? String(row.product.sourceTariffCode ?? "").trim()
+        : "") ||
+      null;
+    const documentHtsCode =
+      preservedDocumentHts ||
+      (documentHint ? formatHtsCodeDisplay(documentHint) : null);
     // Prefer the current product HTS; otherwise validate the preserved document HTS
     // without applying it to the product.
     const submitted =
@@ -637,6 +657,9 @@ export function createHtsAssignedValidationService(options?: {
 
       const withCodes = productRows.filter((product) => {
         if (product.htsCode?.trim()) return true;
+        if (product.documentHtsCode?.trim() || product.sourceTariffCode?.trim()) {
+          return true;
+        }
         const attrs = attrsByProduct.get(product.id);
         if (!attrs) return false;
         try {

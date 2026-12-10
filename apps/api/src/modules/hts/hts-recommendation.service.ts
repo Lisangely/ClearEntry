@@ -515,11 +515,15 @@ export function createHtsRecommendationService(options?: {
       throw new HttpError(400, "Product description is required for matching");
     }
 
-    const documentHtsHint = extractDocumentHtsHint(
-      attributes,
-      product.sku,
-      product.notes,
-    );
+    const documentHtsHint =
+      extractDocumentHtsHint(attributes, product.sku, product.notes) ??
+      (() => {
+        const source =
+          ("documentHtsCode" in product ? product.documentHtsCode : null) ??
+          ("sourceTariffCode" in product ? product.sourceTariffCode : null);
+        const digits = String(source ?? "").replace(/\D/g, "");
+        return digits.length >= 4 ? digits : null;
+      })();
     const ranked = rankHtsCandidates({
       rows: index.rows,
       byNormalized: index.byNormalized,

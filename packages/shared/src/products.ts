@@ -106,6 +106,10 @@ export interface Product {
   updatedAt: string;
   /** Original document HTS. Distinct from the user-approved htsCode. */
   documentHtsCode?: string | null;
+  /** Punctuation-free lookup copy. Does not replace documentHtsCode. */
+  documentHtsLookup?: string | null;
+  /** Exact tariff string captured from the source document. */
+  sourceTariffCode?: string | null;
   sourceDocumentId?: string | null;
   sourceWorksheetName?: string | null;
   sourceWorksheetIndex?: number | null;

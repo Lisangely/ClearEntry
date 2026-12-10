@@ -1089,9 +1089,12 @@ export function PackingListReviewPage() {
                 {lines.filter((line) => line.rowRole === "summary").length}.
                 Consolidated products:{" "}
                 {lines.filter((line) => line.rowRole === "consolidated").length}.
+                Detail rows stay in the preview and are not imported when a
+                consolidated product replaces them. Separate detail rows remain
+                proposed for import. Subtotals are excluded from import.
               </p>
               <div className="overflow-x-auto">
-                <table className="min-w-[1100px] w-full text-left text-sm">
+                <table className="min-w-[1500px] w-full text-left text-sm">
                   <thead className="bg-muted/60">
                     <tr>
                       {isCustomsProductList ? (
@@ -1103,7 +1106,7 @@ export function PackingListReviewPage() {
                           <th className="px-2 py-2">Product Name</th>
                           <th className="px-2 py-2">Extended Value</th>
                           <th className="px-2 py-2">COO</th>
-                          <th className="px-2 py-2">HTS Code</th>
+                          <th className="px-2 py-2">Original HTS Code</th>
                           <th className="px-2 py-2">Row Role</th>
                           <th className="px-2 py-2">FDA Reference</th>
                           <th className="px-2 py-2">Source OCR</th>
@@ -1120,6 +1123,9 @@ export function PackingListReviewPage() {
                           <th className="px-2 py-2">Gross</th>
                           <th className="px-2 py-2">Net</th>
                           <th className="px-2 py-2">Origin</th>
+                          <th className="px-2 py-2">Excel Row</th>
+                          <th className="px-2 py-2">Original HTS Code</th>
+                          <th className="px-2 py-2">Row Role</th>
                           <th className="px-2 py-2" />
                         </>
                       )}
@@ -1254,15 +1260,34 @@ export function PackingListReviewPage() {
                             </td>
                             <td className="px-2 py-2">
                               <Input
+                                aria-label="Original HTS Code"
                                 value={line.documentHtsCode ?? ""}
                                 disabled={!canEdit}
                                 onChange={(event) =>
                                   updateLine(line.lineKey, {
                                     documentHtsCode: event.target.value || null,
+                                    documentHtsLookup:
+                                      event.target.value.replace(/[^0-9A-Za-z]/g, "") ||
+                                      null,
                                   })
                                 }
-                                className="min-w-32"
+                                className="min-w-32 font-mono"
                               />
+                              {line.sourceTariffCode &&
+                              line.sourceTariffCode !== line.documentHtsCode ? (
+                                <p className="mt-1 font-mono text-[11px] text-muted-foreground">
+                                  Source: {line.sourceTariffCode}
+                                </p>
+                              ) : null}
+                              {line.documentHtsKind ? (
+                                <p className="text-[11px] text-muted-foreground">
+                                  {line.documentHtsKind === "hs"
+                                    ? "HS code"
+                                    : line.documentHtsKind === "hts"
+                                      ? "US HTS"
+                                      : "Document code"}
+                                </p>
+                              ) : null}
                               {!line.documentHtsCode ? (
                                 <div className="space-y-1">
                                   <p className="text-[11px] text-amber-700">
@@ -1468,6 +1493,88 @@ export function PackingListReviewPage() {
                             }
                             className="min-w-24"
                           />
+                        </td>
+                        <td className="px-2 py-2 whitespace-nowrap">
+                          {line.sourceRowNumber ?? "—"}
+                          {line.sourceWorksheetName ? (
+                            <p className="text-[11px] text-muted-foreground">
+                              {line.sourceWorksheetName}
+                            </p>
+                          ) : null}
+                        </td>
+                        <td className="px-2 py-2">
+                          <Input
+                            aria-label="Original HTS Code"
+                            value={line.documentHtsCode ?? ""}
+                            disabled={!canEdit}
+                            onChange={(event) =>
+                              updateLine(line.lineKey, {
+                                documentHtsCode: event.target.value || null,
+                                documentHtsLookup:
+                                  event.target.value.replace(/[^0-9A-Za-z]/g, "") ||
+                                  null,
+                              })
+                            }
+                            className="min-w-32 font-mono"
+                          />
+                          {line.sourceTariffCode &&
+                          line.sourceTariffCode !== line.documentHtsCode ? (
+                            <p className="mt-1 font-mono text-[11px] text-muted-foreground">
+                              Source: {line.sourceTariffCode}
+                            </p>
+                          ) : null}
+                          {line.documentHtsKind ? (
+                            <p className="text-[11px] text-muted-foreground">
+                              {line.documentHtsKind === "hs"
+                                ? "HS code"
+                                : line.documentHtsKind === "hts"
+                                  ? "US HTS"
+                                  : "Document code"}
+                            </p>
+                          ) : null}
+                          {!line.documentHtsCode ? (
+                            <p className="text-[11px] text-amber-700">Missing</p>
+                          ) : null}
+                        </td>
+                        <td className="px-2 py-2 text-xs">
+                          {line.rowRole ?? "product"}
+                          {line.consolidationNote ? (
+                            <p className="mt-1 text-[11px] text-muted-foreground">
+                              {line.consolidationNote}
+                            </p>
+                          ) : null}
+                          {line.rowRole === "consolidated" &&
+                          line.sourceRowNumbers?.length ? (
+                            <details className="mt-1">
+                              <summary>Original Excel rows</summary>
+                              <ul className="list-disc pl-4">
+                                {(line.sourceHtsCodes?.length
+                                  ? line.sourceHtsCodes
+                                  : line.sourceRowNumbers.map((rowNumber) => ({
+                                      row: rowNumber,
+                                      hts:
+                                        lines.find(
+                                          (candidate) =>
+                                            candidate.sourceRowNumber === rowNumber &&
+                                            candidate.rowRole === "detail",
+                                        )?.documentHtsCode ?? null,
+                                    }))
+                                ).map((entry) => (
+                                  <li key={entry.row}>
+                                    Row {entry.row}: HTS {entry.hts ?? "—"}
+                                  </li>
+                                ))}
+                                {line.summaryRowNumber ? (
+                                  <li>
+                                    Summary row {line.summaryRowNumber}
+                                    {line.summaryHtsCode
+                                      ? `, HTS ${line.summaryHtsCode}`
+                                      : ""}
+                                  </li>
+                                ) : null}
+                              </ul>
+                            </details>
+                          ) : null}
                         </td>
                           </>
                         )}

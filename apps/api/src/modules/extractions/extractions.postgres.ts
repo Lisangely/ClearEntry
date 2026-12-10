@@ -495,6 +495,7 @@ export type ProductInsertRow = {
   sourceCountryOfOrigin?: string | null;
   sourceTariffCode?: string | null;
   documentHtsCode?: string | null;
+  documentHtsLookup?: string | null;
   importOperationId?: string | null;
   unitPriceDerived?: number | null;
   skuGenerated?: number | null;
@@ -503,7 +504,7 @@ export type ProductInsertRow = {
   updatedAt: Date;
 };
 
-const PRODUCT_INSERT_COLUMNS = 33;
+const PRODUCT_INSERT_COLUMNS = 34;
 /** Keep Free approve/import under proxy/health timeouts (~5s). */
 export const PRODUCT_INSERT_BATCH_SIZE = 25;
 
@@ -544,6 +545,7 @@ export async function insertProductsBatchPostgres(inputs: ProductInsertRow[]) {
       input.sourceCountryOfOrigin ?? null,
       input.sourceTariffCode ?? null,
       input.documentHtsCode ?? null,
+      input.documentHtsLookup ?? null,
       input.importOperationId ?? null,
       input.unitPriceDerived ?? null,
       input.skuGenerated ?? null,
@@ -566,7 +568,7 @@ export async function insertProductsBatchPostgres(inputs: ProductInsertRow[]) {
       source_worksheet_name, source_worksheet_index, source_row_number,
       source_original_name, source_original_description, source_original_quantity,
       source_extended_value, source_country_of_origin, source_tariff_code,
-      document_hts_code, import_operation_id, unit_price_derived, sku_generated,
+      document_hts_code, document_hts_lookup, import_operation_id, unit_price_derived, sku_generated,
       imported_snapshot_json, created_at, updated_at
     ) VALUES ${placeholders.join(",")}
     ON CONFLICT (shipment_id, source_document_id, source_worksheet_index, source_row_number)

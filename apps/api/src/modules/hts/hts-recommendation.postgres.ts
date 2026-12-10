@@ -22,6 +22,9 @@ type ProductRow = {
   gross_weight: number | string | null;
   net_weight: number | string | null;
   notes: string | null;
+  document_hts_code?: string | null;
+  source_tariff_code?: string | null;
+  document_hts_lookup?: string | null;
   source_document_id: string | null;
   source_extraction_id: string | null;
   source_line_key: string | null;
@@ -51,6 +54,9 @@ function toProductShape(row: ProductRow) {
     grossWeight: row.gross_weight == null ? null : Number(row.gross_weight),
     netWeight: row.net_weight == null ? null : Number(row.net_weight),
     notes: row.notes,
+    documentHtsCode: row.document_hts_code ?? null,
+    sourceTariffCode: row.source_tariff_code ?? null,
+    documentHtsLookup: row.document_hts_lookup ?? null,
     sourceDocumentId: row.source_document_id,
     sourceExtractionId: row.source_extraction_id,
     sourceLineKey: row.source_line_key,

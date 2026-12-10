@@ -36,6 +36,8 @@ type ProductRow = {
   source_row_number?: number | null;
   source_extended_value?: number | string | null;
   document_hts_code?: string | null;
+  document_hts_lookup?: string | null;
+  source_tariff_code?: string | null;
   import_operation_id?: string | null;
   unit_price_derived?: number | null;
   sku_generated?: number | null;
@@ -75,6 +77,8 @@ function toProductShape(row: ProductRow) {
     sourceExtendedValue:
       row.source_extended_value == null ? null : Number(row.source_extended_value),
     documentHtsCode: row.document_hts_code ?? null,
+    documentHtsLookup: row.document_hts_lookup ?? null,
+    sourceTariffCode: row.source_tariff_code ?? null,
     importOperationId: row.import_operation_id ?? null,
     unitPriceDerived: Boolean(row.unit_price_derived),
     skuGenerated: Boolean(row.sku_generated),
@@ -82,7 +86,6 @@ function toProductShape(row: ProductRow) {
     sourceOriginalDescription: null,
     sourceOriginalQuantity: null,
     sourceCountryOfOrigin: null,
-    sourceTariffCode: null,
     importedSnapshotJson: null,
     createdAt: new Date(requireEpochMs(row.created_at)),
     updatedAt: new Date(requireEpochMs(row.updated_at)),

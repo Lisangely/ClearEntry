@@ -128,10 +128,19 @@ export function createHtsAutoApprovalService(options?: { database?: Database }) 
   }
 
   function resolveOriginalHts(
-    product: { htsCode: string | null; sku: string; notes: string | null },
+    product: {
+      htsCode: string | null;
+      sku: string;
+      notes: string | null;
+      documentHtsCode?: string | null;
+      sourceTariffCode?: string | null;
+    },
     attributes: ProductClassificationAttributes,
   ): string | null {
     if (product.htsCode?.trim()) return product.htsCode.trim();
+    // Imported document HTS is source evidence, not an approved classification.
+    if (product.documentHtsCode?.trim()) return product.documentHtsCode.trim();
+    if (product.sourceTariffCode?.trim()) return product.sourceTariffCode.trim();
     const hint = extractDocumentHtsHint(attributes, product.sku, product.notes);
     return hint;
   }

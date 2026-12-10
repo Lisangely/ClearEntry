@@ -17,6 +17,7 @@ export interface ExistingSourceProduct {
   unitPrice: number;
   htsCode: string | null;
   documentHtsCode: string | null;
+  sourceTariffCode: string | null;
   importedSnapshotJson: string | null;
 }
 
@@ -55,11 +56,12 @@ export async function listSourceProductsForDocument(
       unit_price: number | string;
       hts_code: string | null;
       document_hts_code: string | null;
+      source_tariff_code: string | null;
       imported_snapshot_json: string | null;
     }>(
       `SELECT id, source_document_id, source_extraction_id, source_worksheet_index,
               source_row_number, product_name, description, quantity, country_of_origin,
-              unit_price, hts_code, document_hts_code, imported_snapshot_json
+              unit_price,       hts_code, document_hts_code, source_tariff_code, imported_snapshot_json
        FROM products
        WHERE shipment_id = $1 AND source_document_id = $2`,
       [shipmentId, documentId],
@@ -81,6 +83,7 @@ export async function listSourceProductsForDocument(
       unitPrice: Number(row.unit_price),
       htsCode: row.hts_code,
       documentHtsCode: row.document_hts_code,
+      sourceTariffCode: row.source_tariff_code,
       importedSnapshotJson: row.imported_snapshot_json,
     }));
   }
@@ -109,6 +112,7 @@ export async function listSourceProductsForDocument(
     unitPrice: Number(row.unitPrice),
     htsCode: row.htsCode,
     documentHtsCode: row.documentHtsCode ?? null,
+    sourceTariffCode: row.sourceTariffCode ?? null,
     importedSnapshotJson: row.importedSnapshotJson ?? null,
   }));
 }
@@ -152,6 +156,7 @@ export async function updateSourceProductFromImport(
     unitPrice: number;
     documentHtsCode: string | null;
     sourceTariffCode: string | null;
+    documentHtsLookup?: string | null;
     importedSnapshotJson: string;
     updatedAt: Date;
   },
@@ -167,8 +172,9 @@ export async function updateSourceProductFromImport(
            unit_price = $6,
            document_hts_code = $7,
            source_tariff_code = $8,
-           imported_snapshot_json = $9,
-           updated_at = $10
+           document_hts_lookup = $9,
+           imported_snapshot_json = $10,
+           updated_at = $11
        WHERE id = $1`,
       [
         productId,
@@ -179,6 +185,7 @@ export async function updateSourceProductFromImport(
         patch.unitPrice,
         patch.documentHtsCode,
         patch.sourceTariffCode,
+        patch.documentHtsLookup ?? null,
         patch.importedSnapshotJson,
         patch.updatedAt.getTime(),
       ],
@@ -196,6 +203,7 @@ export async function updateSourceProductFromImport(
       unitPrice: patch.unitPrice,
       documentHtsCode: patch.documentHtsCode,
       sourceTariffCode: patch.sourceTariffCode,
+      documentHtsLookup: patch.documentHtsLookup ?? null,
       importedSnapshotJson: patch.importedSnapshotJson,
       updatedAt: patch.updatedAt,
     })

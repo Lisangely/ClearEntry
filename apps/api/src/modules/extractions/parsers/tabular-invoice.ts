@@ -4,7 +4,12 @@ import type {
   ExtractionIssue,
 } from "@clearentry/shared";
 import { almostEqual, parseMajorAmount } from "./money-parse";
-import { divideDecimal, preserveHtsCode } from "./decimal-divide";
+import {
+  divideDecimal,
+  documentHtsKind,
+  lookupHtsCode,
+  preserveHtsCode,
+} from "./decimal-divide";
 import { consolidateExtractedLines } from "./consolidate-source-rows";
 
 export interface TabularParseContext {
@@ -80,13 +85,18 @@ const HEADER_ALIASES: Record<string, string[]> = {
     "net weight each",
   ],
   documentHtsCode: [
+    "harmonized tariff code",
     "hs tariff classification",
-    "hs tariff",
+    "hs tariff code",
     "tariff classification",
+    "commodity code",
     "tariff code",
+    "hts number",
     "hts code",
-    "hts",
+    "htsus",
     "hs code",
+    "hs tariff",
+    "hts",
   ],
   quantity: [
     "rcvd qty",
@@ -531,6 +541,8 @@ export function parseTabularInvoice(
       commoditySpecification,
       unitWeight,
       documentHtsCode,
+      documentHtsLookup: lookupHtsCode(documentHtsCode),
+      documentHtsKind: documentHtsKind(documentHtsCode),
       quantity: quantity != null && Number.isFinite(quantity) ? quantity : null,
       unitOfMeasure,
       unitPrice,

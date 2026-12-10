@@ -231,6 +231,19 @@ export const extractedLineSchema = z.object({
   unitWeight: z.string().nullable().optional(),
   /** HS/HTS printed on the document line; not auto-applied as confirmed HTS. */
   documentHtsCode: z.string().nullable().optional(),
+  /** Punctuation-free lookup copy of the document HTS. Original string stays separate. */
+  documentHtsLookup: z.string().nullable().optional(),
+  /** hs for 6 digits, hts for 8 or 10 digits, otherwise other. */
+  documentHtsKind: z.enum(["hs", "hts", "other"]).nullable().optional(),
+  /** Per-row document HTS values kept when detail rows are consolidated. */
+  sourceHtsCodes: z
+    .array(
+      z.object({
+        row: z.number().int().positive(),
+        hts: z.string().nullable(),
+      }),
+    )
+    .optional(),
   /**
    * FDA# / FDA reference as printed on the source document.
    * Preserved verbatim — does not assert a legal FDA role.

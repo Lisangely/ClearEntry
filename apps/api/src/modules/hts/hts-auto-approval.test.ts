@@ -509,4 +509,69 @@ describe("HTS auto-approval persistence", () => {
     const rows = await db.select().from(htsAutoApprovals);
     expect(rows.length).toBeGreaterThanOrEqual(3);
   });
+
+  it("uses preserved document HTS and approves only when existing checks pass", async () => {
+    await db.update(htsEditions).set({ isActive: false });
+    const matching = await seedProduct(null);
+    await db
+      .update(products)
+      .set({
+        documentHtsCode: "8517.18.0020",
+        sourceTariffCode: "8517.18.0020",
+        htsCode: null,
+      })
+      .where(eq(products.id, matching.productId));
+    const edition = await seedEdition("HTS Revision 24 document", true, [
+      "8517.18.0020",
+      "8473.30.2000",
+    ]);
+    const service = createHtsAutoApprovalService({ database: db });
+    const beforeRecommendation =
+      await service.evaluateIfCompletedRecommendationExists(matching.productId);
+    expect(beforeRecommendation).toBeNull();
+    const [untouched] = await db
+      .select()
+      .from(products)
+      .where(eq(products.id, matching.productId));
+    expect(untouched?.htsCode).toBeNull();
+    expect(untouched?.documentHtsCode).toBe("8517.18.0020");
+
+    await seedRun(matching.productId, matching.shipmentId, edition.editionId, [
+      { entryId: edition.ids["8517.18.0020"]!, score: 48 },
+    ]);
+    const approved = await service.evaluateProduct(matching.productId);
+    expect(approved?.validationStatus).toBe("auto_approved");
+    expect(approved?.originalHtsCode).toBe("8517.18.0020");
+    expect(approved?.recommendedHtsCode).toBe("8517.18.0020");
+    const [afterMatch] = await db
+      .select()
+      .from(products)
+      .where(eq(products.id, matching.productId));
+    expect(afterMatch?.htsCode).toBeNull();
+    expect(afterMatch?.documentHtsCode).toBe("8517.18.0020");
+    expect(afterMatch?.sourceTariffCode).toBe("8517.18.0020");
+
+    const differing = await seedProduct(null);
+    await db
+      .update(products)
+      .set({
+        documentHtsCode: "8473.30.2000",
+        sourceTariffCode: "8473.30.2000",
+        htsCode: null,
+      })
+      .where(eq(products.id, differing.productId));
+    await seedRun(differing.productId, differing.shipmentId, edition.editionId, [
+      { entryId: edition.ids["8517.18.0020"]!, score: 80 },
+    ]);
+    const review = await service.evaluateProduct(differing.productId);
+    expect(review?.validationStatus).toBe("needs_review");
+    expect(review?.originalHtsCode).toBe("8473.30.2000");
+    const [afterReview] = await db
+      .select()
+      .from(products)
+      .where(eq(products.id, differing.productId));
+    expect(afterReview?.htsCode).toBeNull();
+    expect(afterReview?.documentHtsCode).toBe("8473.30.2000");
+    expect(afterReview?.sourceTariffCode).toBe("8473.30.2000");
+  });
 });

@@ -427,14 +427,21 @@ export function ShipmentProductsPanel({
       },
       {
         id: "hts",
-        header: "HTS Code",
+        header: "Approved HTS",
         cell: (row) => row.htsCode || "—",
       },
       {
         id: "documentHts",
-        header: "Document HTS",
+        header: "Original Document HTS",
         cell: (row) => (
           <span className="font-mono text-xs">{row.documentHtsCode || "—"}</span>
+        ),
+      },
+      {
+        id: "sourceTariff",
+        header: "Source Tariff",
+        cell: (row) => (
+          <span className="font-mono text-xs">{row.sourceTariffCode || "—"}</span>
         ),
       },
       {

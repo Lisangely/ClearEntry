@@ -57,10 +57,28 @@ function normalizeDecimal(value: number): string {
   return fixed === "-0" ? "0" : fixed;
 }
 
-/** Keep tariff codes as strings, including periods and trailing zeros. */
+/** Keep tariff codes as strings, including periods, leading zeros, and trailing zeros. */
 export function preserveHtsCode(value: string | null | undefined): string | null {
   if (value == null) return null;
   const trimmed = String(value).trim();
   if (!trimmed) return null;
-  return trimmed.replace(/\s+/g, "");
+  return trimmed;
+}
+
+/** Punctuation-free lookup form. Does not replace the original document string. */
+export function lookupHtsCode(value: string | null | undefined): string | null {
+  if (value == null) return null;
+  const lookup = String(value).replace(/[^0-9A-Za-z]/g, "");
+  return lookup || null;
+}
+
+/** Six digits are HS. Eight or ten digits are a full US HTS code. */
+export function documentHtsKind(
+  value: string | null | undefined,
+): "hs" | "hts" | "other" | null {
+  if (value == null || !String(value).trim()) return null;
+  const digits = String(value).replace(/\D/g, "");
+  if (digits.length === 6) return "hs";
+  if (digits.length === 8 || digits.length === 10) return "hts";
+  return "other";
 }
