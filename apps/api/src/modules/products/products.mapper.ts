@@ -45,6 +45,10 @@ export function mapProduct(
     createdAt: toIso(row.createdAt),
     updatedAt: toIso(row.updatedAt),
     documentHtsCode: row.documentHtsCode ?? null,
+    documentHtsLookup:
+      "documentHtsLookup" in row ? ((row.documentHtsLookup as string | null) ?? null) : null,
+    sourceTariffCode:
+      "sourceTariffCode" in row ? ((row.sourceTariffCode as string | null) ?? null) : null,
     sourceDocumentId: row.sourceDocumentId ?? null,
     sourceWorksheetName: row.sourceWorksheetName ?? null,
     sourceWorksheetIndex: row.sourceWorksheetIndex ?? null,

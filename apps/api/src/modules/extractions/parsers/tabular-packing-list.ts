@@ -5,7 +5,12 @@ import type {
 } from "@clearentry/shared";
 import { emptyPackingList, packingRequiredMissing } from "@clearentry/shared";
 import { parseMajorAmount } from "./money-parse";
-import { divideDecimal, preserveHtsCode } from "./decimal-divide";
+import {
+  divideDecimal,
+  documentHtsKind,
+  lookupHtsCode,
+  preserveHtsCode,
+} from "./decimal-divide";
 import type { TabularParseContext } from "./tabular-invoice";
 import { REPEATED_PRODUCT_NAME_NOTE } from "./tabular-invoice";
 import { consolidateExtractedLines } from "./consolidate-source-rows";
@@ -67,13 +72,18 @@ const HEADER_ALIASES: Record<string, string[]> = {
   ],
   // Document HTS/HS stays advisory — never treat tariff columns as SKU.
   documentHtsCode: [
+    "harmonized tariff code",
+    "hs tariff classification",
+    "hs tariff code",
+    "tariff classification",
+    "commodity code",
     "tariff code",
+    "hts number",
     "hts code",
-    "hts",
+    "htsus",
     "hs code",
     "hs tariff",
-    "hs tariff classification",
-    "tariff classification",
+    "hts",
   ],
   description: [
     "item description",
@@ -482,6 +492,8 @@ export function parseTabularPackingList(
       lineTotal,
       countryOfOrigin: lineCountry,
       documentHtsCode,
+      documentHtsLookup: lookupHtsCode(documentHtsCode),
+      documentHtsKind: documentHtsKind(documentHtsCode),
       packages,
       grossWeight,
       netWeight,

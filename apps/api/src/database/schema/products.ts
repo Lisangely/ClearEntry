@@ -61,6 +61,7 @@ export const products = sqliteTable(
     sourceCountryOfOrigin: text("source_country_of_origin"),
     sourceTariffCode: text("source_tariff_code"),
     documentHtsCode: text("document_hts_code"),
+    documentHtsLookup: text("document_hts_lookup"),
     importOperationId: text("import_operation_id"),
     unitPriceDerived: integer("unit_price_derived"),
     skuGenerated: integer("sku_generated"),

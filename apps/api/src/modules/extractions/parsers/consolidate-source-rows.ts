@@ -55,6 +55,8 @@ function compatible(details: ExtractedLine[]) {
     return (
       normalizeName(line) === name &&
       (line.documentHtsCode ?? "").trim() === hts &&
+      (line.sourceTariffCode ?? line.documentHtsCode ?? "").trim() ===
+        (first.sourceTariffCode ?? first.documentHtsCode ?? "").trim() &&
       (line.countryOfOrigin ?? "").trim().toUpperCase() === origin &&
       (line.unitOfMeasure ?? "").trim().toUpperCase() === unit
     );
@@ -225,7 +227,13 @@ export function consolidateExtractedLines<T extends ExtractedLine>(
       summaryRowNumber: rowNumber,
       summaryHtsCode: summaryHts,
       documentHtsCode: detailHts,
-      sourceTariffCode: detailHts,
+      documentHtsLookup: first.documentHtsLookup ?? null,
+      documentHtsKind: first.documentHtsKind ?? null,
+      sourceTariffCode: first.sourceTariffCode ?? detailHts,
+      sourceHtsCodes: details.map((line) => ({
+        row: line.sourceRowNumber!,
+        hts: line.sourceTariffCode ?? line.documentHtsCode ?? null,
+      })),
       sourceQuantity: quantity,
       sourceExtendedValue: lineTotal,
       consolidationNote: warningsForGroup.join(" "),

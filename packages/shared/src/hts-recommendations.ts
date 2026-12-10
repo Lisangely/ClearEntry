@@ -137,6 +137,8 @@ export function classificationAttributesFromExtractedLine(
   const noteParts: string[] = [];
   if (documentHts) {
     noteParts.push(`Document HS Tariff: ${documentHts.slice(0, 40)}`);
+    const lookup = documentHts.replace(/[^0-9A-Za-z]/g, "");
+    if (lookup) noteParts.push(`Document HTS lookup: ${lookup.slice(0, 40)}`);
   }
   const fda = line.fdaReference?.trim();
   if (fda) {

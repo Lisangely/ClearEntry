@@ -1025,8 +1025,25 @@ export function InvoiceExtractionReviewPage() {
                           <td className="px-2 py-2 whitespace-nowrap">
                             {line.sourceWorksheetName ?? "—"}
                           </td>
-                          <td className="px-2 py-2 whitespace-nowrap font-mono text-xs">
-                            {line.documentHtsCode || line.sourceTariffCode || "—"}
+                          <td className="px-2 py-2 whitespace-nowrap">
+                            <Input
+                              aria-label="Original HTS Code"
+                              value={line.documentHtsCode ?? ""}
+                              disabled={!canEdit}
+                              onChange={(event) =>
+                                updateLine(line.lineKey, {
+                                  documentHtsCode: event.target.value || null,
+                                  manuallyEdited: true,
+                                })
+                              }
+                              className="min-w-32 font-mono text-xs"
+                            />
+                            {line.sourceTariffCode &&
+                            line.sourceTariffCode !== line.documentHtsCode ? (
+                              <p className="mt-1 font-mono text-[11px] text-muted-foreground">
+                                Source: {line.sourceTariffCode}
+                              </p>
+                            ) : null}
                           </td>
                           <td className="px-2 py-2">
                             <SourceCell

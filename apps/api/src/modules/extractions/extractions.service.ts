@@ -41,6 +41,7 @@ import {
   shipments,
 } from "../../database/schema";
 import { HttpError } from "../../lib/http-error";
+import { lookupHtsCode } from "./parsers/decimal-divide";
 import { runSqliteTransactionAsync } from "../../lib/sqlite-transaction";
 import {
   createDocumentStorage,
@@ -158,11 +159,11 @@ async function insertProductsInBatches(
             source_worksheet_name, source_worksheet_index, source_row_number,
             source_original_name, source_original_description, source_original_quantity,
             source_extended_value, source_country_of_origin, source_tariff_code,
-            document_hts_code, import_operation_id, unit_price_derived, sku_generated,
+            document_hts_code, document_hts_lookup, import_operation_id, unit_price_derived, sku_generated,
             imported_snapshot_json, created_at, updated_at
           ) VALUES (
             $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,
-            $21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32
+            $21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33
           )
           ON CONFLICT (shipment_id, source_document_id, source_worksheet_index, source_row_number)
           WHERE source_document_id IS NOT NULL
@@ -196,6 +197,7 @@ async function insertProductsInBatches(
             row.sourceCountryOfOrigin ?? null,
             row.sourceTariffCode ?? null,
             row.documentHtsCode ?? null,
+            row.documentHtsLookup ?? null,
             row.importOperationId ?? null,
             row.unitPriceDerived ?? null,
             row.skuGenerated ?? null,
@@ -756,7 +758,23 @@ export function createExtractionsService(options?: {
             packingInput.weightUnit !== undefined
               ? normalizeOptional(packingInput.weightUnit)
               : existing.extraction.weightUnit,
-          lines: withPackingLines(packingInput.lines ?? currentLines),
+          lines: withPackingLines(packingInput.lines ?? currentLines).map(
+            (line) => {
+              const previous = currentLines.find(
+                (item) => item.lineKey === line.lineKey,
+              );
+              return {
+                ...line,
+                sourceTariffCode:
+                  line.sourceTariffCode ?? previous?.sourceTariffCode ?? null,
+                documentHtsLookup:
+                  line.documentHtsLookup ?? previous?.documentHtsLookup ?? null,
+                documentHtsKind:
+                  line.documentHtsKind ?? previous?.documentHtsKind ?? null,
+                sourceHtsCodes: line.sourceHtsCodes ?? previous?.sourceHtsCodes,
+              };
+            },
+          ),
         };
 
         await writeExtraction(id, {
@@ -818,7 +836,23 @@ export function createExtractionsService(options?: {
               : existing.extraction.invoiceTotalMinor == null
                 ? null
                 : existing.extraction.invoiceTotalMinor / 100,
-          lines: withRecalculatedLines(invoiceInput.lines ?? currentLines),
+          lines: withRecalculatedLines(invoiceInput.lines ?? currentLines).map(
+            (line) => {
+              const previous = currentLines.find(
+                (item) => item.lineKey === line.lineKey,
+              );
+              return {
+                ...line,
+                sourceTariffCode:
+                  line.sourceTariffCode ?? previous?.sourceTariffCode ?? null,
+                documentHtsLookup:
+                  line.documentHtsLookup ?? previous?.documentHtsLookup ?? null,
+                documentHtsKind:
+                  line.documentHtsKind ?? previous?.documentHtsKind ?? null,
+                sourceHtsCodes: line.sourceHtsCodes ?? previous?.sourceHtsCodes,
+              };
+            },
+          ),
         };
 
         await writeExtraction(id, {
@@ -1063,8 +1097,24 @@ export function createExtractionsService(options?: {
                 quantity: line.quantity,
                 countryOfOrigin: line.countryOfOrigin.trim(),
                 unitPrice: toMinorUnits(line.unitPrice),
-                documentHtsCode: line.documentHtsCode ?? line.sourceTariffCode ?? null,
-                sourceTariffCode: line.sourceTariffCode ?? line.documentHtsCode ?? null,
+                documentHtsCode:
+                  prior.documentHtsCode &&
+                  prior.sourceTariffCode &&
+                  prior.documentHtsCode !== prior.sourceTariffCode
+                    ? prior.documentHtsCode
+                    : (line.documentHtsCode ?? line.sourceTariffCode ?? null),
+                sourceTariffCode:
+                  prior.sourceTariffCode ??
+                  line.sourceTariffCode ??
+                  line.documentHtsCode ??
+                  null,
+                documentHtsLookup: lookupHtsCode(
+                  prior.documentHtsCode &&
+                    prior.sourceTariffCode &&
+                    prior.documentHtsCode !== prior.sourceTariffCode
+                    ? prior.documentHtsCode
+                    : (line.documentHtsCode ?? line.sourceTariffCode ?? null),
+                ),
                 importedSnapshotJson: nextSnapshot,
                 updatedAt: new Date(),
               });
@@ -1127,6 +1177,9 @@ export function createExtractionsService(options?: {
           sourceCountryOfOrigin: line.sourceCountryOfOrigin ?? line.countryOfOrigin,
           sourceTariffCode: line.sourceTariffCode ?? line.documentHtsCode ?? null,
           documentHtsCode: line.documentHtsCode ?? line.sourceTariffCode ?? null,
+          documentHtsLookup: lookupHtsCode(
+            line.documentHtsCode ?? line.sourceTariffCode ?? null,
+          ),
           importOperationId,
           unitPriceDerived: line.unitPriceDerived ? 1 : 0,
           skuGenerated: line.sku?.trim() ? 0 : 1,
@@ -1385,8 +1438,24 @@ export function createExtractionsService(options?: {
               quantity: line.quantity ?? prior.quantity,
               countryOfOrigin: countryForUpdate,
               unitPrice: prior.unitPrice,
-              documentHtsCode: line.documentHtsCode ?? line.sourceTariffCode ?? null,
-              sourceTariffCode: line.sourceTariffCode ?? line.documentHtsCode ?? null,
+              documentHtsCode:
+                prior.documentHtsCode &&
+                prior.sourceTariffCode &&
+                prior.documentHtsCode !== prior.sourceTariffCode
+                  ? prior.documentHtsCode
+                  : (line.documentHtsCode ?? line.sourceTariffCode ?? null),
+              sourceTariffCode:
+                prior.sourceTariffCode ??
+                line.sourceTariffCode ??
+                line.documentHtsCode ??
+                null,
+              documentHtsLookup: lookupHtsCode(
+                prior.documentHtsCode &&
+                  prior.sourceTariffCode &&
+                  prior.documentHtsCode !== prior.sourceTariffCode
+                  ? prior.documentHtsCode
+                  : (line.documentHtsCode ?? line.sourceTariffCode ?? null),
+              ),
               importedSnapshotJson: nextSnapshot,
               updatedAt: new Date(),
             });
@@ -1501,6 +1570,9 @@ export function createExtractionsService(options?: {
           sourceCountryOfOrigin: line.sourceCountryOfOrigin ?? countryOfOrigin,
           sourceTariffCode: line.sourceTariffCode ?? line.documentHtsCode ?? null,
           documentHtsCode: line.documentHtsCode ?? line.sourceTariffCode ?? null,
+          documentHtsLookup: lookupHtsCode(
+            line.documentHtsCode ?? line.sourceTariffCode ?? null,
+          ),
           importOperationId,
           unitPriceDerived: line.unitPriceDerived || derivedUnitFromExtBid ? 1 : 0,
           skuGenerated: line.sku?.trim() ? 0 : 1,
