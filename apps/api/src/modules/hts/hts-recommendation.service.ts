@@ -46,6 +46,13 @@ import {
   saveClassificationAttributesPostgres,
   updateProductHtsCodePostgres,
 } from "./hts-recommendation.postgres";
+import {
+  getActiveHtsEditionPostgres,
+  getHtsCodeByIdPostgres,
+  getHtsEditionPostgres,
+  listHtsCodeIndexRowsPostgres,
+  listHtsCodesByIdsPostgres,
+} from "./hts.postgres";
 import { createProductComplianceScreeningService } from "../product-compliance/product-compliance.service";
 import { validateHtsCodeAgainstReference } from "./hts-validation";
 import { createCbpRulingsService } from "./cbp-rulings.service";
@@ -119,6 +126,19 @@ export function createHtsRecommendationService(options?: {
   const webResearchService = createProductWebResearchService({ database });
 
   async function activeOrSelectedEdition(editionId?: string) {
+    if (isPostgresProvider()) {
+      if (editionId) {
+        const edition = await getHtsEditionPostgres(editionId);
+        if (!edition) throw new HttpError(404, "HTS edition not found");
+        return edition;
+      }
+      const active = await getActiveHtsEditionPostgres();
+      if (active) return active;
+      throw new HttpError(
+        409,
+        "No active HTS reference edition is available. Import an official USITC dataset first.",
+      );
+    }
     if (editionId) {
       const rows = await database
         .select()
@@ -146,10 +166,12 @@ export function createHtsRecommendationService(options?: {
     if (cached && Date.now() - cached.builtAt < 10 * 60_000) {
       return cached;
     }
-    const codeRows = await database
-      .select()
-      .from(htsCodes)
-      .where(eq(htsCodes.editionId, editionId));
+    const codeRows = isPostgresProvider()
+      ? await listHtsCodeIndexRowsPostgres(editionId)
+      : await database
+          .select()
+          .from(htsCodes)
+          .where(eq(htsCodes.editionId, editionId));
     if (codeRows.length === 0) {
       throw new HttpError(
         409,
@@ -249,39 +271,83 @@ export function createHtsRecommendationService(options?: {
   async function mapRun(
     runId: string,
   ): Promise<HtsRecommendationRun> {
-    const runRows = await database
-      .select({
-        run: htsRecommendationRuns,
-        edition: htsEditions,
-      })
+    const runOnly = await database
+      .select()
       .from(htsRecommendationRuns)
-      .leftJoin(
-        htsEditions,
-        eq(htsEditions.id, htsRecommendationRuns.htsEditionId),
-      )
       .where(eq(htsRecommendationRuns.id, runId))
       .limit(1);
-    const runRow = runRows[0];
-    if (!runRow) throw new HttpError(404, "Recommendation run not found");
+    const runRecord = runOnly[0];
+    if (!runRecord) throw new HttpError(404, "Recommendation run not found");
 
-    const candidateRows = await database
-      .select({
-        candidate: htsRecommendationCandidates,
-        code: htsCodes,
-      })
-      .from(htsRecommendationCandidates)
-      .innerJoin(
-        htsCodes,
-        eq(htsCodes.id, htsRecommendationCandidates.htsEntryId),
-      )
-      .where(eq(htsRecommendationCandidates.recommendationRunId, runId))
-      .orderBy(desc(htsRecommendationCandidates.searchRelevanceScore));
+    let editionLabel = "Unknown HTS edition";
+    let sourceUrl = "https://hts.usitc.gov/";
+    if (isPostgresProvider()) {
+      const edition = runRecord.htsEditionId
+        ? await getHtsEditionPostgres(runRecord.htsEditionId)
+        : null;
+      if (edition) {
+        editionLabel = edition.editionLabel;
+        sourceUrl = edition.sourceUrl ?? sourceUrl;
+      }
+    } else {
+      const editionRows = runRecord.htsEditionId
+        ? await database
+            .select()
+            .from(htsEditions)
+            .where(eq(htsEditions.id, runRecord.htsEditionId))
+            .limit(1)
+        : [];
+      if (editionRows[0]) {
+        editionLabel = editionRows[0].editionLabel;
+        sourceUrl = editionRows[0].sourceUrl ?? sourceUrl;
+      }
+    }
 
-    const editionLabel =
-      runRow.edition?.editionLabel ?? "Unknown HTS edition";
-    const sourceUrl = runRow.edition?.sourceUrl ?? "https://hts.usitc.gov/";
+    type CandidateCode = {
+      id: string;
+      htsCode: string;
+      description: string;
+      classificationLevel: string;
+      generalRate: string | null;
+      specialRate: string | null;
+    };
+    type CandidatePair = {
+      candidate: (typeof htsRecommendationCandidates)["$inferSelect"];
+      code: CandidateCode;
+    };
 
-    const mappedCandidates: HtsRecommendationCandidate[] = candidateRows.map(
+    let pairs: CandidatePair[] = [];
+    if (isPostgresProvider()) {
+      const candidateRows = await database
+        .select()
+        .from(htsRecommendationCandidates)
+        .where(eq(htsRecommendationCandidates.recommendationRunId, runId))
+        .orderBy(desc(htsRecommendationCandidates.searchRelevanceScore));
+      const codes = await listHtsCodesByIdsPostgres(
+        candidateRows.map((row) => row.htsEntryId),
+      );
+      const codeById = new Map(codes.map((code) => [code.id, code]));
+      pairs = candidateRows.flatMap((candidate) => {
+        const code = codeById.get(candidate.htsEntryId);
+        return code ? [{ candidate, code }] : [];
+      });
+    } else {
+      const joined = await database
+        .select({
+          candidate: htsRecommendationCandidates,
+          code: htsCodes,
+        })
+        .from(htsRecommendationCandidates)
+        .innerJoin(
+          htsCodes,
+          eq(htsCodes.id, htsRecommendationCandidates.htsEntryId),
+        )
+        .where(eq(htsRecommendationCandidates.recommendationRunId, runId))
+        .orderBy(desc(htsRecommendationCandidates.searchRelevanceScore));
+      pairs = joined;
+    }
+
+    const mappedCandidates: HtsRecommendationCandidate[] = pairs.map(
       (row) => ({
         id: row.candidate.id,
         recommendationRunId: runId,
@@ -315,7 +381,7 @@ export function createHtsRecommendationService(options?: {
       (item) => item.candidateLabel !== "weak_unrelated",
     );
     const persistedOther = parseJsonArray<HtsRecommendationCandidate>(
-      runRow.run.otherResultsJson,
+      runRecord.otherResultsJson,
     );
     const otherSearchResults =
       persistedOther.length > 0
@@ -325,7 +391,7 @@ export function createHtsRecommendationService(options?: {
           );
 
     const understandingRaw = parseJsonObject<Record<string, unknown>>(
-      runRow.run.productUnderstandingJson,
+      runRecord.productUnderstandingJson,
       {},
     );
     const productUnderstanding =
@@ -334,19 +400,19 @@ export function createHtsRecommendationService(options?: {
         : null;
 
     return {
-      id: runRow.run.id,
-      productId: runRow.run.productId,
-      shipmentId: runRow.run.shipmentId,
-      htsEditionId: runRow.run.htsEditionId ?? "",
+      id: runRecord.id,
+      productId: runRecord.productId,
+      shipmentId: runRecord.shipmentId,
+      htsEditionId: runRecord.htsEditionId ?? "",
       htsEditionLabel: editionLabel,
-      searchQuery: runRow.run.searchQuery,
+      searchQuery: runRecord.searchQuery,
       inputAttributes: productClassificationAttributesSchema.parse(
-        parseJsonObject(runRow.run.inputAttributesJson, {}),
+        parseJsonObject(runRecord.inputAttributesJson, {}),
       ),
-      algorithmVersion: runRow.run.algorithmVersion,
-      status: runRow.run.status as HtsRecommendationRun["status"],
-      createdAt: toIso(runRow.run.createdAt),
-      questions: parseJsonArray(runRow.run.questionsJson),
+      algorithmVersion: runRecord.algorithmVersion,
+      status: runRecord.status as HtsRecommendationRun["status"],
+      createdAt: toIso(runRecord.createdAt),
+      questions: parseJsonArray(runRecord.questionsJson),
       candidates,
       otherSearchResults,
       productUnderstanding,
@@ -916,53 +982,91 @@ export function createHtsRecommendationService(options?: {
           ),
         );
 
-      const editionRows = await database
-        .select()
-        .from(htsEditions)
-        .where(eq(htsEditions.id, run.htsEditionId))
-        .limit(1);
-      const edition = editionRows[0] ?? null;
-      const codeRows = await database
-        .select()
-        .from(htsCodes)
-        .where(eq(htsCodes.id, candidate.htsEntryId))
-        .limit(1);
-      const code = codeRows[0] ?? null;
+      let exactMatch: Parameters<
+        typeof validateHtsCodeAgainstReference
+      >[0]["exactMatch"] = null;
+      if (isPostgresProvider()) {
+        const edition = await getHtsEditionPostgres(run.htsEditionId);
+        const code = await getHtsCodeByIdPostgres(candidate.htsEntryId);
+        if (edition && code) {
+          exactMatch = {
+            id: code.id,
+            editionId: run.htsEditionId,
+            htsCode: code.htsCode,
+            normalizedCode: code.normalizedCode,
+            parentCode: code.parentCode ?? null,
+            statisticalSuffix: null,
+            description: code.description,
+            indent: null,
+            classificationLevel: code.classificationLevel as
+              | "chapter"
+              | "heading"
+              | "subheading"
+              | "tariff_line"
+              | "statistical"
+              | "other",
+            unitOfQuantity: null,
+            generalRate: code.generalRate,
+            specialRate: code.specialRate,
+            column2Rate: null,
+            quotaQuantity: null,
+            additionalDuties: null,
+            editionLabel: edition.editionLabel,
+            source: edition.source,
+            publicationDate: edition.publicationDate ?? null,
+            effectiveFrom: edition.effectiveFrom,
+            effectiveTo: edition.effectiveTo,
+          };
+        }
+      } else {
+        const editionRows = await database
+          .select()
+          .from(htsEditions)
+          .where(eq(htsEditions.id, run.htsEditionId))
+          .limit(1);
+        const edition = editionRows[0] ?? null;
+        const codeRows = await database
+          .select()
+          .from(htsCodes)
+          .where(eq(htsCodes.id, candidate.htsEntryId))
+          .limit(1);
+        const code = codeRows[0] ?? null;
+        if (edition && code) {
+          exactMatch = {
+            id: code.id,
+            editionId: code.editionId,
+            htsCode: code.htsCode,
+            normalizedCode: code.normalizedCode,
+            parentCode: code.parentCode ?? null,
+            statisticalSuffix: code.statisticalSuffix ?? null,
+            description: code.description,
+            indent: code.indent,
+            classificationLevel: code.classificationLevel as
+              | "chapter"
+              | "heading"
+              | "subheading"
+              | "tariff_line"
+              | "statistical"
+              | "other",
+            unitOfQuantity: code.unitOfQuantity,
+            generalRate: code.generalRate,
+            specialRate: code.specialRate,
+            column2Rate: code.column2Rate,
+            quotaQuantity: code.quotaQuantity,
+            additionalDuties: code.additionalDuties,
+            editionLabel: edition.editionLabel,
+            source: edition.source,
+            publicationDate: edition.publicationDate ?? null,
+            effectiveFrom: edition.effectiveFrom,
+            effectiveTo: edition.effectiveTo,
+          };
+        }
+      }
       const validation = validateHtsCodeAgainstReference({
         htsCode: input.selectedHtsCode,
         productDescription: product.description,
-        referenceDataAvailable: Boolean(edition && code),
-        exactMatch:
-          edition && code
-            ? {
-                id: code.id,
-                editionId: code.editionId,
-                htsCode: code.htsCode,
-                normalizedCode: code.normalizedCode,
-                parentCode: code.parentCode ?? null,
-                statisticalSuffix: code.statisticalSuffix ?? null,
-                description: code.description,
-                indent: code.indent,
-                classificationLevel: code.classificationLevel as
-                  | "chapter"
-                  | "heading"
-                  | "subheading"
-                  | "tariff_line"
-                  | "statistical"
-                  | "other",
-                unitOfQuantity: code.unitOfQuantity,
-                generalRate: code.generalRate,
-                specialRate: code.specialRate,
-                column2Rate: code.column2Rate,
-                quotaQuantity: code.quotaQuantity,
-                additionalDuties: code.additionalDuties,
-                editionLabel: edition.editionLabel,
-                source: edition.source,
-                publicationDate: edition.publicationDate ?? null,
-                effectiveFrom: edition.effectiveFrom,
-                effectiveTo: edition.effectiveTo,
-              }
-            : null,
+        referenceDataAvailable: Boolean(exactMatch),
+        exactMatch,
       });
 
       const notesParts = [

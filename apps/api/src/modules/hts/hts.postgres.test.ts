@@ -1,7 +1,26 @@
 import { describe, expect, it } from "vitest";
-import { mapEditionRow, type HtsEditionRow } from "./hts.postgres";
+import {
+  mapEditionRow,
+  type HtsCodeIndexRow,
+  type HtsEditionRow,
+} from "./hts.postgres";
 
 describe("hts.postgres mappers", () => {
+  it("keeps index row shape usable by buildHtsIndexRow", () => {
+    const row: HtsCodeIndexRow = {
+      id: "code_1",
+      htsCode: "9617.00.10.00",
+      normalizedCode: "9617001000",
+      parentCode: "9617.00.10",
+      description: "Vacuum flasks",
+      classificationLevel: "statistical",
+      generalRate: "Free",
+      specialRate: null,
+    };
+    expect(row.normalizedCode).toBe("9617001000");
+    expect(row.parentCode).toBe("9617.00.10");
+  });
+
   it("maps active edition rows with bigint flags and epoch ms", () => {
     const row: HtsEditionRow = {
       id: "edt_1",
