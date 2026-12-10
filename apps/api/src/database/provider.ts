@@ -115,6 +115,33 @@ export async function assertProductionDatabaseReady() {
   }
 }
 
+/**
+ * Stage 5: on beta/production channels with Postgres, refuse local disk
+ * document storage (Render Free filesystem is ephemeral).
+ */
+export function assertProductionStorageReady() {
+  if (!isPostgresProvider()) {
+    return;
+  }
+
+  const channel = env.appChannel;
+  if (channel !== "beta" && channel !== "production") {
+    return;
+  }
+
+  if (env.storageProvider !== "supabase") {
+    throw new DatabaseConfigurationError(
+      `STORAGE_PROVIDER=supabase is required when DATABASE_PROVIDER=postgres on ${channel} (local disk is ephemeral on Render Free).`,
+    );
+  }
+
+  if (!env.supabaseUrl || !env.supabaseServiceRoleKey) {
+    throw new DatabaseConfigurationError(
+      "SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required when STORAGE_PROVIDER=supabase on beta/production.",
+    );
+  }
+}
+
 /** @deprecated Prefer createDatabaseHandle + shared pool; kept for older call sites. */
 export function createPostgresHandleFromUrl(databaseUrl: string) {
   const connection = createPostgresDatabase(databaseUrl);

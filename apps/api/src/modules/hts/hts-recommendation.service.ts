@@ -60,6 +60,7 @@ import {
   listHtsCodeIndexRowsPostgres,
   listHtsCodesByIdsPostgres,
 } from "./hts.postgres";
+import { markDutyEstimatesStaleForProductPostgres } from "../duties/duties.postgres";
 import { createProductComplianceScreeningService } from "../product-compliance/product-compliance.service";
 import { validateHtsCodeAgainstReference } from "./hts-validation";
 import { createCbpRulingsService } from "./cbp-rulings.service";
@@ -1220,19 +1221,26 @@ export function createHtsRecommendationService(options?: {
           previousHts &&
           previousHts !== input.selectedHtsCode.trim()
         ) {
-          await database
-            .update(dutyEstimates)
-            .set({
-              isStale: true,
-              calculationStatus: "stale",
-              updatedAt: now,
-            })
-            .where(
-              and(
-                eq(dutyEstimates.productId, product.id),
-                eq(dutyEstimates.isStale, false),
-              ),
+          if (isPostgresProvider()) {
+            await markDutyEstimatesStaleForProductPostgres(
+              product.id,
+              now.getTime(),
             );
+          } else {
+            await database
+              .update(dutyEstimates)
+              .set({
+                isStale: true,
+                calculationStatus: "stale",
+                updatedAt: now,
+              })
+              .where(
+                and(
+                  eq(dutyEstimates.productId, product.id),
+                  eq(dutyEstimates.isStale, false),
+                ),
+              );
+          }
         }
         try {
           await createProductComplianceScreeningService({

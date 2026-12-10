@@ -179,11 +179,30 @@ mustContain(
   "extraction jobs must dual-path Postgres (no durable job state on SQLite in beta)",
 );
 
-// Known leftover — warn until diagnostics dual-path lands.
-warnIfContains(
+mustContain(
   "apps/api/src/modules/extractions/diagnostics/diagnostics.service.ts",
-  /db as defaultDb/,
-  "diagnostics still SQLite-default (Stage leftover; not dual-path yet)",
+  /isPostgresProvider/,
+  "diagnostics must dual-path Postgres (no silent SQLite reads on beta)",
+);
+mustContain(
+  "apps/api/src/database/provider.ts",
+  /assertProductionStorageReady/,
+  "missing assertProductionStorageReady (Stage 5 supabase fail-closed)",
+);
+mustContain(
+  "apps/api/src/index.ts",
+  /assertProductionStorageReady/,
+  "API boot must call assertProductionStorageReady on beta/production",
+);
+mustContain(
+  "apps/api/src/database/migrate-sqlite-to-postgres.ts",
+  /allow-overwrite|dryRun|dry-run/,
+  "SQLite→Postgres migrate tool must default dry-run / require allow-overwrite",
+);
+mustNotContain(
+  "Dockerfile",
+  /db:migrate:sqlite-to-pg|migrate-sqlite-to-postgres/,
+  "Docker boot must never auto-run SQLite→Postgres data copy against Supabase",
 );
 
 // --- CCP-65 business modules must dual-path Postgres ---

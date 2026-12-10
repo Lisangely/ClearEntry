@@ -2,12 +2,16 @@ import { serve } from "@hono/node-server";
 import type { Server } from "node:http";
 import { createApp } from "./app";
 import { env } from "./config";
-import { assertProductionDatabaseReady } from "./database/provider";
+import {
+  assertProductionDatabaseReady,
+  assertProductionStorageReady,
+} from "./database/provider";
 import { extractionJobsService } from "./modules/extractions/extraction-jobs.service";
 
 async function start() {
   try {
     await assertProductionDatabaseReady();
+    assertProductionStorageReady();
   } catch (error) {
     const message =
       error instanceof Error
