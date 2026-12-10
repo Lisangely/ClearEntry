@@ -47,6 +47,8 @@ const HEADER_ALIASES: Record<string, string[]> = {
     "item description",
     "goods description",
     "description",
+    // TD Synnex / bid-export packing sheets use a short "Product" column.
+    "product",
     "goods",
   ],
   productName: [
@@ -69,11 +71,21 @@ const HEADER_ALIASES: Record<string, string[]> = {
     "hs tariff classification",
     "hs tariff",
     "tariff classification",
+    "tariff code",
     "hts code",
     "hts",
     "hs code",
   ],
-  quantity: ["quantity", "qty", "qty.", "qnty"],
+  quantity: [
+    "rcvd qty",
+    "received qty",
+    "received quantity",
+    "qty received",
+    "quantity",
+    "qty",
+    "qty.",
+    "qnty",
+  ],
   unitOfMeasure: ["unit of measure", "uom", "u/m"],
   unitPrice: ["unit price", "price", "unit cost", "rate"],
   lineTotal: [
@@ -81,6 +93,8 @@ const HEADER_ALIASES: Record<string, string[]> = {
     "amount",
     "extended",
     "ext price",
+    "ext bid",
+    "extended bid",
     "line amount",
     "net cost",
   ],
@@ -185,7 +199,24 @@ export function findTabularHeaderRow(rows: unknown[][], maxScan = 60) {
 }
 
 function normalizeHeader(value: string) {
-  return value.trim().toLowerCase().replace(/[_:]+/g, " ").replace(/\s+/g, " ");
+  // Match packing-list normalization so "RCVD. QTY." / "Ext.Bid US$$" align.
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/[_:.$]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** TD Synnex packing/bid-export columns on a commercial-invoice upload. */
+function isPackingBidExportLayout(
+  indexes: ReturnType<typeof mapHeaderIndexes>,
+): boolean {
+  return (
+    indexes.description != null &&
+    indexes.quantity != null &&
+    (indexes.lineTotal != null || indexes.documentHtsCode != null)
+  );
 }
 
 function cell(
@@ -248,6 +279,16 @@ export function parseTabularInvoice(rows: unknown[][]): {
     });
   }
 
+  const packingBidLayout = isPackingBidExportLayout(indexes);
+  if (packingBidLayout) {
+    warnings.push({
+      code: "packing_columns_on_invoice",
+      message:
+        "Packing / bid-export columns detected on commercial invoice upload — product rows recovered from RCVD/Ext.Bid/Tariff table.",
+      severity: "warning",
+    });
+  }
+
   const preamble = extractPartiesFromPreamble(rows.slice(0, foundHeader.index));
   const dataRows = rows.slice(foundHeader.index + 1).filter((row) =>
     row.some((value) => String(value ?? "").trim() !== ""),
@@ -298,9 +339,23 @@ export function parseTabularInvoice(rows: unknown[][]): {
     const quantityText = cell(row, indexes.quantity);
     let quantity =
       quantityText == null ? null : Number(quantityText.replace(/,/g, ""));
+    if (quantity != null && !Number.isFinite(quantity)) {
+      quantity = null;
+    }
     const unitOfMeasure = cell(row, indexes.unitOfMeasure) ?? "EA";
     let unitPrice = parseMajorAmount(cell(row, indexes.unitPrice));
     let lineTotal = parseMajorAmount(cell(row, indexes.lineTotal));
+    // Bid-export sheets expose Ext.Bid as line total — derive unit price for
+    // invoice review when qty × value is available (never invent amounts).
+    if (
+      packingBidLayout &&
+      unitPrice == null &&
+      lineTotal != null &&
+      quantity != null &&
+      quantity !== 0
+    ) {
+      unitPrice = lineTotal / quantity;
+    }
     const lineOrigin = cell(row, indexes.countryOfOrigin);
     const rowJoined = (row as unknown[])
       .map((value) => String(value ?? "").trim())
@@ -352,6 +407,15 @@ export function parseTabularInvoice(rows: unknown[][]): {
       /^\d{4}(\.\d{2}){0,3}$/.test(sku)
     ) {
       documentHtsCode = sku;
+    }
+    // Packing/bid exports: Tariff Code is advisory HTS — never product SKU.
+    if (
+      packingBidLayout &&
+      documentHtsCode &&
+      sku &&
+      sku.replace(/\s/g, "") === documentHtsCode
+    ) {
+      sku = null;
     }
 
     if (
