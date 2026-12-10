@@ -220,9 +220,16 @@ export function normalizeHtsHintDigits(value: string): string {
 export function extractDocumentHtsHint(
   attributes: ProductClassificationAttributes = {},
   skuOrCode?: string | null,
+  extraNotes?: string | null,
 ): string | null {
-  const notes = attributes.notes?.trim() || "";
-  const fromNotes = notes.match(/Document HS Tariff:\s*([0-9][0-9.]{3,})/i);
+  const notes = [attributes.notes, extraNotes]
+    .map((part) => part?.trim() || "")
+    .filter(Boolean)
+    .join(" | ");
+  // Attributes use "Document HS Tariff:"; packing import product.notes use "Document HTS …".
+  const fromNotes = notes.match(
+    /Document\s+(?:HS\s+Tariff|HTS)\s*:?\s*([0-9][0-9.]{3,})/i,
+  );
   if (fromNotes?.[1]) {
     const digits = normalizeHtsHintDigits(fromNotes[1]);
     if (digits.length >= 4) return digits;
@@ -412,7 +419,37 @@ function hierarchyIdentityScore(
     );
   }
   if (understanding.categories.includes("furniture_and_supports")) {
-    identityPhrases.push("base metal mountings", "office furniture");
+    identityPhrases.push(
+      "base metal mountings",
+      "office furniture",
+      "brackets and similar",
+      "hat-racks",
+      "hat pegs",
+      "hat-pegs",
+      "similar fixtures",
+    );
+  }
+  if (understanding.categories.includes("household_products")) {
+    if (
+      /kitchen|utensil|tableware|household article/i.test(
+        understanding.mainProductType,
+      )
+    ) {
+      identityPhrases.push(
+        "table, kitchen or other household articles",
+        "kitchen or other household",
+        "tableware and kitchenware",
+      );
+    }
+    if (/light|lamp|lighting|luminaire/i.test(understanding.mainProductType)) {
+      identityPhrases.push(
+        "luminaires and lighting fittings",
+        "lighting fittings",
+        "electric filament",
+        "light-emitting diode",
+        "discharge lamps",
+      );
+    }
   }
 
   let phraseHits = 0;
@@ -476,7 +513,15 @@ function hierarchyIdentityScore(
         ? ["motor", "pump", "starter"]
         : []),
       ...(understanding.categories.includes("furniture_and_supports")
-        ? ["mount", "stand", "bracket"]
+        ? ["mount", "stand", "bracket", "fixture", "arm"]
+        : []),
+      ...(/kitchen|utensil|tableware|household article of metal/i.test(
+        understanding.mainProductType,
+      )
+        ? ["kitchen", "household", "tableware", "utensil"]
+        : []),
+      ...(/light|lamp|lighting|luminaire/i.test(understanding.mainProductType)
+        ? ["luminaire", "lighting", "lamp", "fitting"]
         : []),
     ].join(" "),
   ).filter(
@@ -846,6 +891,45 @@ function scoreCandidateV3(input: {
         row.normalizedCode.startsWith("420292")
       ) {
         headingPreference += 6;
+      }
+      // Monitor/desk arms: prefer bracket/fixture leaf text (not parent heading
+      // text that mentions "brackets" for the whole 8302 family).
+      if (
+        understanding.categories.includes("furniture_and_supports") &&
+        /arm|mount|bracket|holder|stand|support/i.test(
+          understanding.mainProductType,
+        )
+      ) {
+        const leaf = row.descriptionLower;
+        if (
+          row.normalizedCode.startsWith("830250") ||
+          /bracket|fixture|hat-rack|hat peg|hat-peg/i.test(leaf)
+        ) {
+          headingPreference += 24;
+          matchingAttributes.push("support_fixture_identity");
+        } else if (
+          /hinge|door closer|castor|castors|automatic door/i.test(leaf)
+        ) {
+          headingPreference = Math.max(0, headingPreference - 18);
+          conflictFlags.push("support_fixture_mismatch");
+        }
+      }
+      if (
+        /kitchen utensil|household article of metal/i.test(
+          understanding.mainProductType,
+        ) &&
+        row.normalizedCode.startsWith("7323")
+      ) {
+        headingPreference += 12;
+      }
+      if (
+        /lighting|lamp|decorative light|luminaire/i.test(
+          understanding.mainProductType,
+        ) &&
+        (row.normalizedCode.startsWith("9405") ||
+          row.normalizedCode.startsWith("8539"))
+      ) {
+        headingPreference += 12;
       }
       matchingAttributes.push("product_family_hint");
     }

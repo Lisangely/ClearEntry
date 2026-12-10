@@ -259,24 +259,36 @@ export function createHybridSemanticSearchService(options?: {
         !/\b(motor|engine|ignition|electric|electrical|automotive)\b/.test(
           normalized,
         );
+      // Protective cover/case: do not expand "tablet"→pad/slate or "cover"→lid/cap (FTS noise).
+      const protectiveCover =
+        /\b(cover|case|sleeve|protector)\b/.test(normalized) &&
+        /\b(tablet|phone|laptop|ipad|smartphone)\b/.test(normalized);
       const filteredTokens = commercialStarterKit
         ? tokens.filter((token) => token !== "starter")
         : tokens;
       const { expanded, expansionsUsed } = expandQueryTokens(filteredTokens);
-      // Avoid expanding bare "kit" into unrelated medical/retail kit senses via synonyms.
-      const expandedTokens = commercialStarterKit
+      let expandedTokens = commercialStarterKit
         ? expanded.filter((token) => token !== "starter")
         : expanded;
+      const wordSenseNotes: string[] = [];
+      if (commercialStarterKit) {
+        wordSenseNotes.push(
+          '"starter" treated as commercial beginner-kit modifier; excluded from synonym/FTS expansion toward starter motors.',
+        );
+      }
+      if (protectiveCover) {
+        const block = new Set(["pad", "slate", "lid", "top", "cap"]);
+        expandedTokens = expandedTokens.filter((token) => !block.has(token));
+        wordSenseNotes.push(
+          "Protective cover/case sense: blocked tablet/cover synonym expansions (pad/slate/lid/top/cap) that inflate unrelated FTS hits.",
+        );
+      }
       return {
         originalTokens: tokens,
         expandedTokens,
         expansionsUsed,
         method: MODEL_VERSION,
-        wordSenseNotes: commercialStarterKit
-          ? [
-              '"starter" treated as commercial beginner-kit modifier; excluded from synonym/FTS expansion toward starter motors.',
-            ]
-          : [],
+        wordSenseNotes,
       };
     },
 
@@ -401,6 +413,21 @@ export function createHybridSemanticSearchService(options?: {
       const expansion = this.expandQuery(input.query);
       const limit = Math.min(Math.max(input.limit ?? 25, 1), 100);
 
+      // Fail closed: empty/misconfigured query or edition → no invented hits.
+      if (!input.editionId?.trim() || !expansion.expandedTokens.length) {
+        return {
+          data: [] as HybridHit[],
+          meta: {
+            editionId: input.editionId,
+            query: input.query,
+            expansion,
+            method: activeIndexVersion(),
+            count: 0,
+            note: "Search refused: missing editionId or empty query tokens (fail closed).",
+          },
+        };
+      }
+
       let ftsRows: Array<{
         htsCodeId: string;
         code: string;
@@ -412,33 +439,64 @@ export function createHybridSemanticSearchService(options?: {
         unit: string | null;
         rank: number;
       }> = [];
+      let searchMisconfigured = false;
 
       if (isPostgresProvider()) {
         const pool = getAppPostgresPool();
         const tsQuery = buildHtsTsQuery(expansion.expandedTokens, "or");
-        if (tsQuery) {
-          try {
-            const result = await pool.query<HtsPgSearchRow>(HTS_PG_SEARCH_SQL, [
-              tsQuery,
-              input.editionId,
-              limit * 3,
-            ]);
-            ftsRows = result.rows.map(mapHtsPgSearchRow);
-          } catch {
-            ftsRows = [];
-          }
+        if (!tsQuery) {
+          return {
+            data: [] as HybridHit[],
+            meta: {
+              editionId: input.editionId,
+              query: input.query,
+              expansion,
+              method: activeIndexVersion(),
+              count: 0,
+              note: "Search refused: empty tsquery after token cleanup (fail closed).",
+            },
+          };
         }
-        if (!ftsRows.length) {
+        try {
+          const result = await pool.query<HtsPgSearchRow>(HTS_PG_SEARCH_SQL, [
+            tsQuery,
+            input.editionId,
+            limit * 3,
+          ]);
+          ftsRows = result.rows.map(mapHtsPgSearchRow);
+        } catch {
+          // Do not fabricate ranks; attempt ILIKE only as last resort over stored text.
+          searchMisconfigured = true;
+          ftsRows = [];
+        }
+        if (!ftsRows.length && !searchMisconfigured) {
           const likePatterns = expansion.expandedTokens
             .slice(0, 8)
             .map((token) => `%${token}%`);
           if (likePatterns.length) {
-            const result = await pool.query<HtsPgSearchRow>(
-              HTS_PG_ILIKE_FALLBACK_SQL,
-              [input.editionId, likePatterns, limit * 3],
-            );
-            ftsRows = result.rows.map(mapHtsPgSearchRow);
+            try {
+              const result = await pool.query<HtsPgSearchRow>(
+                HTS_PG_ILIKE_FALLBACK_SQL,
+                [input.editionId, likePatterns, limit * 3],
+              );
+              ftsRows = result.rows.map(mapHtsPgSearchRow);
+            } catch {
+              ftsRows = [];
+            }
           }
+        }
+        if (searchMisconfigured && !ftsRows.length) {
+          return {
+            data: [] as HybridHit[],
+            meta: {
+              editionId: input.editionId,
+              query: input.query,
+              expansion,
+              method: activeIndexVersion(),
+              count: 0,
+              note: "Search refused: Postgres tsvector query failed (fail closed; no invented hits).",
+            },
+          };
         }
       } else {
         const ftsQuery = ftsQueryFromTokens(expansion.expandedTokens);

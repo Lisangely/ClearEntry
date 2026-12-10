@@ -265,6 +265,27 @@ describe("Phase 2.11 product understanding examples", () => {
         expect(u.categories).not.toContain("electronic_devices");
       },
     },
+    {
+      description: "stainless kitchen utensil",
+      assert: (u) => {
+        expect(u.mainProductType.toLowerCase()).toMatch(/kitchen|household|utensil/);
+        expect(u.preferHeadingPrefixes).toEqual(
+          expect.arrayContaining(["7323"]),
+        );
+        expect(u.categories).toEqual(
+          expect.arrayContaining(["household_products", "metal_articles"]),
+        );
+      },
+    },
+    {
+      description: "decorative light",
+      assert: (u) => {
+        expect(u.mainProductType.toLowerCase()).toMatch(/light|lamp|lighting/);
+        expect(u.preferHeadingPrefixes).toEqual(
+          expect.arrayContaining(["9405", "8539"]),
+        );
+      },
+    },
   ];
 
   for (const testCase of cases) {

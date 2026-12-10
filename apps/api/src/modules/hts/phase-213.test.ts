@@ -187,8 +187,13 @@ describe("Phase 2.13 Stage 3 — hybrid semantic expansion", () => {
     expect(expansion.originalTokens).toEqual(
       expect.arrayContaining(["plastic", "tablet", "cover"]),
     );
+    // Plastic→polymeric remains; cover→lid/top/cap and tablet→pad/slate are
+    // blocked for protective cover/case queries (CCP-71 FTS noise fix).
     expect(expansion.expandedTokens).toEqual(
-      expect.arrayContaining(["polymeric", "lid"]),
+      expect.arrayContaining(["polymeric"]),
+    );
+    expect(expansion.expandedTokens).not.toEqual(
+      expect.arrayContaining(["lid", "pad", "slate"]),
     );
     expect(expansion.method).toBe("local_synonym_map_v1");
   });

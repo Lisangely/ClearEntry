@@ -512,7 +512,11 @@ export function createHtsRecommendationService(options?: {
       throw new HttpError(400, "Product description is required for matching");
     }
 
-    const documentHtsHint = extractDocumentHtsHint(attributes, product.sku);
+    const documentHtsHint = extractDocumentHtsHint(
+      attributes,
+      product.sku,
+      product.notes,
+    );
     const ranked = rankHtsCandidates({
       rows: index.rows,
       byNormalized: index.byNormalized,
@@ -902,7 +906,9 @@ export function createHtsRecommendationService(options?: {
         clarificationQuestions,
         verifiedMatches: verifiedMatches.data,
         hybridSearch: {
-          method: "hybrid_fts5_synonym_lexical_v1",
+          method: isPostgresProvider()
+            ? "pg_tsvector_synonym_lexical_v1"
+            : "hybrid_fts5_synonym_lexical_v1",
           hitCount: hybridHits.length,
           topHits: hybridHits.slice(0, 5).map((hit) => ({
             code: hit.code,
