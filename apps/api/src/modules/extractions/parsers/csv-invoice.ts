@@ -34,13 +34,19 @@ function parseCsvLine(line: string): string[] {
 
 export function extractInvoiceFromCsv(buffer: Buffer) {
   const text = buffer.toString("utf8").replace(/^\uFEFF/, "");
-  const lines = text
-    .split(/\r?\n/)
-    .map((line) => line.trimEnd())
-    .filter((line) => line.trim() !== "");
-
-  const rows = lines.map(parseCsvLine);
-  const parsed = parseTabularInvoice(rows);
+  const rawLines = text.split(/\r?\n/).map((line) => line.trimEnd());
+  const rows: string[][] = [];
+  const rowNumbers: number[] = [];
+  rawLines.forEach((line, index) => {
+    if (line.trim() === "") return;
+    rows.push(parseCsvLine(line));
+    rowNumbers.push(index + 1);
+  });
+  const parsed = parseTabularInvoice(rows, {
+    rowNumbers,
+    worksheetName: "CSV",
+    worksheetIndex: 0,
+  });
 
   return {
     ...parsed,

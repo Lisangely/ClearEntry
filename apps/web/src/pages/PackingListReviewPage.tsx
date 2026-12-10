@@ -527,7 +527,9 @@ export function PackingListReviewPage() {
     }
   }
 
-  async function handleApprove() {
+  async function handleApprove(
+    reimportMode?: "view_existing" | "reprocess" | "update_from_source",
+  ) {
     const result = await approval.runApproval(async () => {
       try {
         if (dirty || canEdit) {
@@ -535,6 +537,7 @@ export function PackingListReviewPage() {
         }
         const response = await approveDocumentReview(documentId, {
           acknowledgeWarnings: true,
+          ...(reimportMode ? { reimportMode } : {}),
         });
         hydrate(response.data.extraction);
         pushToast({
@@ -1084,6 +1087,8 @@ export function PackingListReviewPage() {
                     <tr>
                       {isCustomsProductList ? (
                         <>
+                          <th className="px-2 py-2">Excel Row</th>
+                          <th className="px-2 py-2">Worksheet</th>
                           <th className="px-2 py-2">Section</th>
                           <th className="px-2 py-2">Qty</th>
                           <th className="px-2 py-2">Product Name</th>
@@ -1129,6 +1134,17 @@ export function PackingListReviewPage() {
                       >
                         {isCustomsProductList ? (
                           <>
+                            <td className="px-2 py-2 whitespace-nowrap">
+                              {line.sourceRowNumber ?? "—"}
+                              {line.repeatedNameNote ? (
+                                <p className="text-[11px] text-muted-foreground">
+                                  {line.repeatedNameNote}
+                                </p>
+                              ) : null}
+                            </td>
+                            <td className="px-2 py-2 whitespace-nowrap">
+                              {line.sourceWorksheetName ?? "—"}
+                            </td>
                             <td className="px-2 py-2">
                               <Input
                                 value={line.sectionLabel ?? ""}
@@ -1457,6 +1473,36 @@ export function PackingListReviewPage() {
                   }
                 >
                   Approve Packing List
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={approving}
+                  onClick={() => {
+                    void handleApprove("view_existing");
+                  }}
+                >
+                  View Existing Import
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={approving}
+                  onClick={() => {
+                    void handleApprove("reprocess");
+                  }}
+                >
+                  Reprocess Import
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={approving}
+                  onClick={() => {
+                    void handleApprove("update_from_source");
+                  }}
+                >
+                  Update From Source
                 </Button>
               </div>
             ) : null}

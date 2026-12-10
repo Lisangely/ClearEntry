@@ -425,7 +425,9 @@ export function InvoiceExtractionReviewPage() {
     }
   }
 
-  async function handleApprove() {
+  async function handleApprove(
+    reimportMode?: "view_existing" | "reprocess" | "update_from_source",
+  ) {
     const result = await approval.runApproval(async () => {
       try {
         if (dirty || canEdit) {
@@ -436,6 +438,7 @@ export function InvoiceExtractionReviewPage() {
             .filter((line) => line.selected !== false)
             .map((l) => l.lineKey),
           acknowledgeWarnings: true,
+          ...(reimportMode ? { reimportMode } : {}),
         });
         hydrate(response.data.extraction);
         const importedCount = response.data.importedProductIds.length;
@@ -959,6 +962,9 @@ export function InvoiceExtractionReviewPage() {
                   <thead className="bg-muted/60">
                     <tr>
                       <th className="px-2 py-2">Import</th>
+                      <th className="px-2 py-2">Excel Row</th>
+                      <th className="px-2 py-2">Worksheet</th>
+                      <th className="px-2 py-2">Document HTS</th>
                       <th className="px-2 py-2">SKU</th>
                       <th className="px-2 py-2">Product Name</th>
                       <th className="px-2 py-2">Description</th>
@@ -997,6 +1003,20 @@ export function InvoiceExtractionReviewPage() {
                                 })
                               }
                             />
+                          </td>
+                          <td className="px-2 py-2 whitespace-nowrap">
+                            {line.sourceRowNumber ?? "—"}
+                            {line.repeatedNameNote ? (
+                              <p className="text-[11px] text-muted-foreground">
+                                {line.repeatedNameNote}
+                              </p>
+                            ) : null}
+                          </td>
+                          <td className="px-2 py-2 whitespace-nowrap">
+                            {line.sourceWorksheetName ?? "—"}
+                          </td>
+                          <td className="px-2 py-2 whitespace-nowrap font-mono text-xs">
+                            {line.documentHtsCode || line.sourceTariffCode || "—"}
                           </td>
                           <td className="px-2 py-2">
                             <SourceCell
@@ -1292,6 +1312,36 @@ export function InvoiceExtractionReviewPage() {
                     }
                   >
                     Approve & Import Products
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={approving || selectedCount === 0}
+                    onClick={() => {
+                      void handleApprove("view_existing");
+                    }}
+                  >
+                    View Existing Import
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={approving || selectedCount === 0}
+                    onClick={() => {
+                      void handleApprove("reprocess");
+                    }}
+                  >
+                    Reprocess Import
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={approving || selectedCount === 0}
+                    onClick={() => {
+                      void handleApprove("update_from_source");
+                    }}
+                  >
+                    Update From Source
                   </Button>
                 </>
               ) : null}

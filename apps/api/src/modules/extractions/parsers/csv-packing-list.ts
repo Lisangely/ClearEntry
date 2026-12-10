@@ -58,7 +58,12 @@ function parseCsv(content: string): unknown[][] {
 
 export function extractPackingListFromCsv(buffer: Buffer) {
   const content = buffer.toString("utf8").replace(/^\uFEFF/, "");
-  const parsed = parseTabularPackingList(parseCsv(content));
+  const rows = parseCsv(content);
+  const parsed = parseTabularPackingList(rows, {
+    rowNumbers: rows.map((_, index) => index + 1),
+    worksheetName: "CSV",
+    worksheetIndex: 0,
+  });
   return {
     ...parsed,
     rawTextExcerpt: content.slice(0, 2000),

@@ -104,6 +104,16 @@ export interface Product {
   notes: string | null;
   createdAt: string;
   updatedAt: string;
+  /** Original document HTS. Distinct from the user-approved htsCode. */
+  documentHtsCode?: string | null;
+  sourceDocumentId?: string | null;
+  sourceWorksheetName?: string | null;
+  sourceWorksheetIndex?: number | null;
+  sourceRowNumber?: number | null;
+  sourceExtendedValue?: number | null;
+  unitPriceDerived?: boolean;
+  skuGenerated?: boolean;
+  importOperationId?: string | null;
 }
 
 export interface ProductTotals {

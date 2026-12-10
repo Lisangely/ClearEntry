@@ -5,6 +5,9 @@ import type {
 } from "@clearentry/shared";
 import { emptyPackingList, packingRequiredMissing } from "@clearentry/shared";
 import { parseMajorAmount } from "./money-parse";
+import { divideDecimal, preserveHtsCode } from "./decimal-divide";
+import type { TabularParseContext } from "./tabular-invoice";
+import { REPEATED_PRODUCT_NAME_NOTE } from "./tabular-invoice";
 
 const HEADER_ALIASES: Record<string, string[]> = {
   packingListNumber: [
@@ -207,8 +210,8 @@ function packingHeaderMatchScore(headers: string[]) {
   return score;
 }
 
-/** Find the strongest packing-list header row within the first N rows. */
-export function findPackingHeaderRow(rows: unknown[][], maxScan = 40) {
+/** Find the strongest packing-list header row. Title rows above the table are skipped. */
+export function findPackingHeaderRow(rows: unknown[][], maxScan = 200) {
   let best: {
     index: number;
     score: number;
@@ -251,7 +254,10 @@ function parseNumber(value: string | null): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-export function parseTabularPackingList(rows: unknown[][]): {
+export function parseTabularPackingList(
+  rows: unknown[][],
+  context: TabularParseContext = {},
+): {
   packingList: ExtractedPackingList;
   warnings: ExtractionIssue[];
   errors: ExtractionIssue[];
@@ -327,9 +333,35 @@ export function parseTabularPackingList(rows: unknown[][]): {
     .filter(Boolean)
     .join(" | ");
 
-  const dataRows = rows.slice(foundHeader.index + 1).filter((row) =>
-    row.some((value) => String(value ?? "").trim() !== ""),
+  const headerLabels = (rows[foundHeader.index] ?? []).map((value) =>
+    normalizeHeader(String(value ?? "")),
   );
+  const dataRows: Array<{ row: unknown[]; absoluteIndex: number }> = [];
+  for (
+    let absoluteIndex = foundHeader.index + 1;
+    absoluteIndex < rows.length;
+    absoluteIndex += 1
+  ) {
+    const row = rows[absoluteIndex] ?? [];
+    if (!row.some((value) => String(value ?? "").trim() !== "")) continue;
+    const labels = row.map((value) => normalizeHeader(String(value ?? "")));
+    const repeatedHeader =
+      labels.filter(Boolean).length > 0 &&
+      labels.every(
+        (label, cellIndex) => !label || label === headerLabels[cellIndex],
+      );
+    if (
+      repeatedHeader &&
+      packingHeaderMatchScore(row.map((value) => String(value ?? ""))) >= 4
+    ) {
+      warnings.push({
+        code: "repeated_header_skipped",
+        message: `Skipped repeated header on row ${context.rowNumbers?.[absoluteIndex] ?? absoluteIndex + 1}`,
+      });
+      continue;
+    }
+    dataRows.push({ row, absoluteIndex });
+  }
 
   const lines: PackingLine[] = [];
   let packingListNumber: string | null = null;
@@ -344,14 +376,18 @@ export function parseTabularPackingList(rows: unknown[][]): {
   let totalNetWeight: number | null = null;
   let weightUnit: string | null = null;
 
-  dataRows.forEach((row, index) => {
+  dataRows.forEach((entry, index) => {
+    const row = entry.row;
     const lineNumber = index + 1;
+    const sourceRowNumber =
+      context.rowNumbers?.[entry.absoluteIndex] ?? entry.absoluteIndex + 1;
     let sku = cell(row, indexes.sku);
     const description = cell(row, indexes.description);
     const quantity = parseNumber(cell(row, indexes.quantity));
     const unitOfMeasure = cell(row, indexes.unitOfMeasure) ?? "EA";
     let unitPrice = parseMajorAmount(cell(row, indexes.unitPrice));
     let lineTotal = parseMajorAmount(cell(row, indexes.lineTotal));
+    let unitPriceDerived = false;
     // Ext.Bid / extended value only — derive unit price when qty is known.
     // Never invent amounts when either side is missing.
     if (
@@ -360,7 +396,8 @@ export function parseTabularPackingList(rows: unknown[][]): {
       quantity != null &&
       quantity !== 0
     ) {
-      unitPrice = lineTotal / quantity;
+      unitPrice = divideDecimal(lineTotal, quantity);
+      unitPriceDerived = unitPrice != null;
     }
     const packages = parseNumber(cell(row, indexes.packages));
     const grossWeight = parseNumber(cell(row, indexes.grossWeight));
@@ -368,18 +405,18 @@ export function parseTabularPackingList(rows: unknown[][]): {
     const dimensions = cell(row, indexes.dimensions);
     const packageReferences = cell(row, indexes.packageReferences);
     const lineCountry = cell(row, indexes.countryOfOrigin);
-    let documentHtsCode = cell(row, indexes.documentHtsCode);
+    let documentHtsCode = preserveHtsCode(cell(row, indexes.documentHtsCode));
     if (
       documentHtsCode &&
       /^\d{4}(\.\d{2}){0,3}$/.test(documentHtsCode.replace(/\s/g, ""))
     ) {
-      documentHtsCode = documentHtsCode.replace(/\s/g, "");
+      documentHtsCode = preserveHtsCode(documentHtsCode);
     } else if (
       !documentHtsCode &&
       sku &&
       /^\d{4}(\.\d{2}){0,3}$/.test(sku.replace(/\s/g, ""))
     ) {
-      documentHtsCode = sku.replace(/\s/g, "");
+      documentHtsCode = preserveHtsCode(sku);
       sku = null;
     } else if (
       sku &&
@@ -450,8 +487,39 @@ export function parseTabularPackingList(rows: unknown[][]): {
       dimensions,
       packageReferences,
       selected: true,
+      sourceWorksheetName: context.worksheetName ?? null,
+      sourceWorksheetIndex: context.worksheetIndex ?? null,
+      sourceRowNumber,
+      sourceProductName: description,
+      sourceDescription: description,
+      sourceQuantity: quantity,
+      sourceExtendedValue: lineTotal,
+      sourceCountryOfOrigin: lineCountry,
+      sourceTariffCode: documentHtsCode,
+      unitPriceDerived,
+      importStatus: "ready",
+      importWarnings: unitPriceDerived
+        ? ["Unit price calculated from extended value ÷ quantity"]
+        : [],
     });
   });
+
+  const nameCounts = new Map<string, number>();
+  for (const line of lines) {
+    const key = (line.description ?? "").trim().toLowerCase();
+    if (!key) continue;
+    nameCounts.set(key, (nameCounts.get(key) ?? 0) + 1);
+  }
+  for (const line of lines) {
+    const key = (line.description ?? "").trim().toLowerCase();
+    if (key && (nameCounts.get(key) ?? 0) > 1) {
+      line.repeatedNameNote = REPEATED_PRODUCT_NAME_NOTE;
+      line.importWarnings = [
+        ...(line.importWarnings ?? []),
+        REPEATED_PRODUCT_NAME_NOTE,
+      ];
+    }
+  }
 
   const packingList: ExtractedPackingList = {
     packingListNumber,
