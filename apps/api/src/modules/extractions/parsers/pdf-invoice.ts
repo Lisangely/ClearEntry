@@ -2,6 +2,7 @@ import type {
   ExtractedInvoice,
   ExtractionIssue,
 } from "@clearentry/shared";
+import { resolveExtractedLineAmounts } from "@clearentry/shared";
 import { PDFParse } from "pdf-parse";
 import type { OcrTextSegment } from "../ocr/types";
 import { almostEqual, parseMajorAmount } from "./money-parse";
@@ -12,7 +13,10 @@ import {
 } from "./field-recognize";
 import { recoverMissingFields } from "./missing-field-recovery";
 import { requiredMissing } from "./tabular-invoice";
-import { recognizeProductTable } from "./table-recognize";
+import {
+  recognizeProductTable,
+  shouldUsePackingBidExportParsers,
+} from "./table-recognize";
 
 export function extractInvoiceFromPdfText(
   text: string,
@@ -127,6 +131,10 @@ export function extractInvoiceFromPdfText(
     }
   }
 
+  const packingBidColumns = shouldUsePackingBidExportParsers(
+    "invoice",
+    normalized,
+  );
   const table = recognizeProductTable({
     text: normalized,
     documentId: options?.documentId,
@@ -136,6 +144,27 @@ export function extractInvoiceFromPdfText(
   });
   warnings.push(...table.warnings);
   errors.push(...table.errors);
+  // Packing bid exports expose Ext.Bid as line total — derive unit price for
+  // invoice review when qty × value is available (never invent amounts).
+  const tableLines = packingBidColumns
+    ? table.lines.map((line) => {
+        const amounts = resolveExtractedLineAmounts(line);
+        return {
+          ...line,
+          quantity: amounts.quantity,
+          unitPrice: amounts.unitPrice,
+          lineTotal: amounts.lineTotal,
+        };
+      })
+    : table.lines;
+  if (packingBidColumns && tableLines.length > 0) {
+    warnings.push({
+      code: "packing_columns_on_invoice",
+      message:
+        "Packing / bid-export columns detected on commercial invoice upload — product rows recovered from RCVD/Ext.Bid/Tariff table.",
+      severity: "warning",
+    });
+  }
 
   let currency = currencyField.value
     ? currencyField.value.toUpperCase().replace(/[^A-Z]/g, "").slice(0, 3) ||
@@ -144,7 +173,13 @@ export function extractInvoiceFromPdfText(
   let currencyStatus = currencyField.status;
   let currencySource = currencyField.source;
   // US commercial invoices often show "$" without a Currency label.
-  if (!currency && /\$\s*\d/.test(normalized)) {
+  // TD Synnex / bid exports label Ext.Bid US$$ without "$12" inline.
+  if (
+    !currency &&
+    (/\$\s*\d/.test(normalized) ||
+      /ext\.?\s*bid\s*us\$\$/i.test(normalized) ||
+      /us\$\$/i.test(normalized))
+  ) {
     currency = "USD";
     currencyStatus = "needs_review";
     currencySource = null;
@@ -204,8 +239,8 @@ export function extractInvoiceFromPdfText(
   }
 
   let originValue = origin.value;
-  if (!originValue && table.lines.length > 0) {
-    const origins = table.lines
+  if (!originValue && tableLines.length > 0) {
+    const origins = tableLines
       .map((line) => line.countryOfOrigin?.trim())
       .filter((value): value is string => Boolean(value));
     const uniqueOrigins = [...new Set(origins)];
@@ -264,8 +299,8 @@ export function extractInvoiceFromPdfText(
     }
   }
 
-  if (invoiceTotal == null && table.lines.length > 0) {
-    const lineSum = table.lines.reduce(
+  if (invoiceTotal == null && tableLines.length > 0) {
+    const lineSum = tableLines.reduce(
       (sum, line) => sum + (line.lineTotal ?? 0),
       0,
     );
@@ -311,7 +346,7 @@ export function extractInvoiceFromPdfText(
     invoiceTotal,
     incoterms: incotermsValue,
     purchaseOrderReference: purchaseOrderReference.value,
-    lines: table.lines,
+    lines: tableLines,
     fieldSources,
     fieldStatuses,
   };
@@ -374,7 +409,7 @@ export function extractInvoiceFromPdfText(
 
   const invoice = draftInvoice;
 
-  const computed = table.lines.reduce((sum, line) => {
+  const computed = tableLines.reduce((sum, line) => {
     if (line.lineTotal != null) return sum + line.lineTotal;
     if (line.quantity != null && line.unitPrice != null) {
       return sum + line.quantity * line.unitPrice;
@@ -384,7 +419,7 @@ export function extractInvoiceFromPdfText(
 
   if (
     invoice.invoiceTotal != null &&
-    table.lines.length > 0 &&
+    tableLines.length > 0 &&
     !almostEqual(invoice.invoiceTotal, computed, 0.05)
   ) {
     warnings.push({
