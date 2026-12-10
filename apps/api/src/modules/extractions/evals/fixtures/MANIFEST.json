@@ -1,0 +1,123 @@
+{
+  "version": 1,
+  "notes": "Only fixtures with manually verified expected values. Do not invent products, qty, price, or HTS. Optional live uploads are not required for CI.",
+  "fixtures": [
+    {
+      "id": "liquidation-pdf-feb-mar",
+      "path": "liquidation/Liquidation_Feb25_Mar26_Export_Copy_Sent.pdf",
+      "golden": "liquidation/golden.json",
+      "documentType": "customs_product_list",
+      "format": "pdf",
+      "providerPath": "local_ocr|browser_ocr|customs_spatial",
+      "verified": {
+        "expectedRowCount": 27,
+        "expectedFeb": 13,
+        "expectedMar": 14,
+        "notes": "Manually verified against PDF page image. Subtotals must not appear as products."
+      },
+      "tests": [
+        "evals/liquidation-pdf.regression.test.ts"
+      ],
+      "ciRequired": true
+    },
+    {
+      "id": "tdsynnex-xlsx-sample",
+      "path": "../../fixtures/tdsynnex-3rd-batch-export-sample.xlsx",
+      "documentType": ["commercial_invoice", "packing_list"],
+      "format": "xlsx",
+      "providerPath": "local_deterministic",
+      "verified": {
+        "minLines": 5,
+        "sample": {
+          "description": "Conference Phone",
+          "quantity": 3,
+          "lineTotal": 60,
+          "unitPrice": 20,
+          "countryOfOrigin": "CN",
+          "documentHtsCodePrefix": "8517",
+          "sku": null
+        },
+        "notes": "Trimmed from 3rd-batch TD Synnex bid-export. Ext.Bid is line total; Tariff Code is advisory HTS, never SKU."
+      },
+      "tests": [
+        "parsers/xlsx-invoice-tdsynnex.test.ts",
+        "parsers/xlsx-packing-tdsynnex.test.ts"
+      ],
+      "ciRequired": true
+    },
+    {
+      "id": "sample-commercial-invoice-csv",
+      "path": "../../fixtures/sample-commercial-invoice.csv",
+      "documentType": "commercial_invoice",
+      "format": "csv",
+      "providerPath": "local_deterministic",
+      "verified": {
+        "lineCount": 2,
+        "skus": ["LCD-24", "KB-101"]
+      },
+      "tests": ["extractions.routes.test.ts"],
+      "ciRequired": true
+    },
+    {
+      "id": "sample-packing-list-csv",
+      "path": "../../fixtures/sample-packing-list.csv",
+      "documentType": "packing_list",
+      "format": "csv",
+      "providerPath": "local_deterministic",
+      "verified": {
+        "lineCount": 2,
+        "skus": ["LCD-24", "KB-101"]
+      },
+      "tests": ["extractions.routes.test.ts"],
+      "ciRequired": true
+    },
+    {
+      "id": "invoice-alt-labels-ocr",
+      "path": "invoice-alt-labels.ocr.txt",
+      "golden": "invoice-alt-labels.golden.json",
+      "documentType": "commercial_invoice",
+      "format": "ocr_text",
+      "providerPath": "structure_from_ocr_text",
+      "verified": {
+        "fieldRecallMin": 0.75,
+        "notes": "Measured field recall vs golden; threshold from phase-284 eval."
+      },
+      "tests": ["evals/phase-284-eval.test.ts"],
+      "ciRequired": true
+    },
+    {
+      "id": "awb-below-label-ocr",
+      "path": "awb-below-label.ocr.txt",
+      "golden": "awb-below-label.golden.json",
+      "documentType": "air_waybill",
+      "format": "ocr_text",
+      "providerPath": "structure_from_ocr_text",
+      "verified": {
+        "notes": "AWB number recovery below label."
+      },
+      "tests": ["evals/phase-284-eval.test.ts"],
+      "ciRequired": true
+    }
+  ],
+  "optionalLiveUploads": [
+    {
+      "id": "tdsynnex-xlsx-live-3rd-batch",
+      "pathHint": "/cursor/stores/self/uploads/Copy_of_3rd_Batch_TDSynnex_Oct26_EXPORT_COPY_SENT.xlsx",
+      "ciRequired": false,
+      "verified": {
+        "expectedLineCount": 61,
+        "notes": "Full workbook; gated tests skip when absent."
+      }
+    },
+    {
+      "id": "tdsynnex-pdf-1st-batch",
+      "pathHint": "/cursor/stores/self/uploads/1stBatch_TDSynnex_Oct26_ExportCopy_111826_3.pdf",
+      "ciRequired": false
+    }
+  ],
+  "unsupportedOrUploadOnly": [
+    "metal_content_worksheet",
+    "fda_supporting_documentation",
+    "tax_certificate"
+  ]
+}

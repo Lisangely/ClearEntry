@@ -123,6 +123,8 @@ describe("TD Synnex Excel uploaded as commercial_invoice", () => {
     expect(packing.packingList.lines).toHaveLength(2);
     expect(packing.packingList.lines[0]?.description).toBe("Conference Phone");
     expect(packing.packingList.lines[0]?.quantity).toBe(3);
+    expect(packing.packingList.lines[0]?.lineTotal).toBe(60);
+    expect(packing.packingList.lines[0]?.unitPrice).toBe(20);
     expect(packing.packingList.lines[0]?.documentHtsCode).toBe("8517.18.0020");
     expect(packing.packingList.lines[0]?.sku).toBeNull();
   });

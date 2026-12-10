@@ -29,6 +29,10 @@ jobs:
         run: npm test -w @clearentry/api -- src/auth/supabase-auth.test.ts src/storage/supabase-object-storage.test.ts src/database/migrate-sqlite-to-postgres.test.ts src/database/postgres/hts-search.test.ts src/config.phase3.test.ts src/database/provider-enforcement.test.ts src/modules/extractions/ocr/temp-workspace.test.ts src/lib/app-version.test.ts src/modules/bug-reports/bug-reports.service.test.ts src/modules/health/health.routes.test.ts
         env:
           NODE_ENV: test
+      - name: Document processing fixtures & parsers
+        run: npm test -w @clearentry/api -- src/modules/extractions/evals/fixture-manifest.test.ts src/modules/extractions/parsers/xlsx-invoice-tdsynnex.test.ts src/modules/extractions/parsers/xlsx-packing-tdsynnex.test.ts src/modules/extractions/parsers/liquidation-packing.test.ts src/modules/extractions/parsers/tdsynnex-as-invoice.test.ts src/modules/extractions/spreadsheet-scan-routing.test.ts src/modules/extractions/detection/detect-document-modality.test.ts src/modules/extractions/evals/phase-284-eval.test.ts
+        env:
+          NODE_ENV: test
       - name: Test
         run: npm test
         env:

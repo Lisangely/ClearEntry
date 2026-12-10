@@ -4,6 +4,7 @@ import type {
   PackingLine,
 } from "@clearentry/shared";
 import { emptyPackingList, packingRequiredMissing } from "@clearentry/shared";
+import { parseMajorAmount } from "./money-parse";
 
 const HEADER_ALIASES: Record<string, string[]> = {
   packingListNumber: [
@@ -89,6 +90,18 @@ const HEADER_ALIASES: Record<string, string[]> = {
     "qnty",
   ],
   unitOfMeasure: ["unit of measure", "uom", "u/m"],
+  unitPrice: ["unit price", "price", "unit cost", "rate"],
+  // Bid-export / liquidation sheets expose Ext.Bid as extended line value.
+  lineTotal: [
+    "line total",
+    "amount",
+    "extended",
+    "ext price",
+    "ext bid",
+    "extended bid",
+    "line amount",
+    "net cost",
+  ],
   packages: [
     "packages",
     "cartons",
@@ -190,6 +203,7 @@ function packingHeaderMatchScore(headers: string[]) {
   if (indexes.grossWeight != null || indexes.netWeight != null) score += 2;
   if (indexes.countryOfOrigin != null) score += 1;
   if (indexes.documentHtsCode != null) score += 1;
+  if (indexes.lineTotal != null || indexes.unitPrice != null) score += 1;
   return score;
 }
 
@@ -336,6 +350,18 @@ export function parseTabularPackingList(rows: unknown[][]): {
     const description = cell(row, indexes.description);
     const quantity = parseNumber(cell(row, indexes.quantity));
     const unitOfMeasure = cell(row, indexes.unitOfMeasure) ?? "EA";
+    let unitPrice = parseMajorAmount(cell(row, indexes.unitPrice));
+    let lineTotal = parseMajorAmount(cell(row, indexes.lineTotal));
+    // Ext.Bid / extended value only — derive unit price when qty is known.
+    // Never invent amounts when either side is missing.
+    if (
+      unitPrice == null &&
+      lineTotal != null &&
+      quantity != null &&
+      quantity !== 0
+    ) {
+      unitPrice = lineTotal / quantity;
+    }
     const packages = parseNumber(cell(row, indexes.packages));
     const grossWeight = parseNumber(cell(row, indexes.grossWeight));
     const netWeight = parseNumber(cell(row, indexes.netWeight));
@@ -398,6 +424,7 @@ export function parseTabularPackingList(rows: unknown[][]): {
       return;
     }
 
+    // Totals-only rows (Ext.Bid without product/qty) are not goods lines.
     if (!description && !sku && quantity == null && packages == null) {
       warnings.push({
         code: "skipped_empty_row",
@@ -413,8 +440,8 @@ export function parseTabularPackingList(rows: unknown[][]): {
       description,
       quantity,
       unitOfMeasure,
-      unitPrice: null,
-      lineTotal: null,
+      unitPrice,
+      lineTotal,
       countryOfOrigin: lineCountry,
       documentHtsCode,
       packages,
