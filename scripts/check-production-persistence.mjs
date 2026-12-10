@@ -80,11 +80,64 @@ mustContain(
   "health probe must reuse shared Postgres pool (no per-request open/close)",
 );
 
-// --- Known residual risk (warn until Stage 3/4 cutover) ---
+// --- Stage 4 hybrid search must dual-path Postgres ---
+mustContain(
+  "apps/api/src/modules/hts/hybrid-semantic-search.service.ts",
+  /isPostgresProvider/,
+  "hybrid semantic search must branch on isPostgresProvider (no silent SQLite FTS on beta)",
+);
+mustContain(
+  "apps/api/src/modules/hts/hybrid-semantic-search.service.ts",
+  /HTS_PG_SEARCH_SQL|buildHtsTsQuery/,
+  "hybrid semantic search must use Postgres tsvector helpers under postgres",
+);
+mustContain(
+  "apps/api/src/modules/hts/classification-profile.service.ts",
+  /isPostgresProvider/,
+  "classification-profile must dual-path Postgres",
+);
+mustContain(
+  "apps/api/src/modules/hts/clarification-questions.service.ts",
+  /isPostgresProvider/,
+  "clarification-questions must dual-path Postgres",
+);
+mustContain(
+  "apps/api/src/modules/hts/cbp-rulings.service.ts",
+  /isPostgresProvider/,
+  "cbp-rulings must dual-path Postgres",
+);
+mustContain(
+  "apps/api/src/modules/hts/verified-classifications.service.ts",
+  /isPostgresProvider/,
+  "verified-classifications must dual-path Postgres",
+);
+mustContain(
+  "apps/api/src/modules/hts/hts-legal-notes.service.ts",
+  /isPostgresProvider/,
+  "hts-legal-notes must dual-path Postgres",
+);
+mustContain(
+  "apps/api/src/modules/hts/product-web-research.service.ts",
+  /isPostgresProvider/,
+  "product-web-research must dual-path Postgres",
+);
+
+// Residual SQLite FTS usage is OK only behind the sqlite provider branch.
 warnIfContains(
   "apps/api/src/modules/hts/hybrid-semantic-search.service.ts",
-  /hts_codes_fts|bm25\s*\(/,
-  "HTS hybrid FTS still SQLite-oriented (Stage 4 follow-up)",
+  /hts_codes_fts/,
+  "SQLite FTS5 still present for local/dev path (expected until full SQLite removal)",
+);
+
+mustContain(
+  "Dockerfile",
+  /db:migrate:postgres/,
+  "Docker boot must run Postgres migrations when DATABASE_PROVIDER=postgres",
+);
+mustContain(
+  "apps/api/src/database/migrate.ts",
+  /DATABASE_PROVIDER=postgres/,
+  "SQLite migrate CLI must refuse to run under DATABASE_PROVIDER=postgres",
 );
 
 const packageJson = JSON.parse(read("package.json"));

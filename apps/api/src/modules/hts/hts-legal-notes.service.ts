@@ -2,8 +2,17 @@ import type { GriRuleCode } from "@clearentry/shared";
 import { and, eq, or, like } from "drizzle-orm";
 import type { Database } from "../../database/client";
 import { db as defaultDb } from "../../database/client";
+import { isPostgresProvider } from "../../database/postgres/pool";
 import { htsCodes, htsLegalNotes } from "../../database/schema";
-import { reconstructHierarchy, type HtsIndexRow, buildHtsIndexRow } from "./hts-matching";
+import {
+  reconstructHierarchy,
+  type HtsIndexRow,
+  buildHtsIndexRow,
+} from "./hts-matching";
+import {
+  listHtsCodesByNormalizedPrefixPostgres,
+  listHtsLegalNotesPostgres,
+} from "./hts-satellites.postgres";
 
 export interface GriConsideration {
   rule: GriRuleCode;
@@ -68,32 +77,95 @@ export function createHtsLegalNotesService(options?: { database?: Database }) {
       const chapter = normalized.slice(0, 2);
       const heading = normalized.slice(0, 4);
 
-      const codeFilters = [like(htsCodes.normalizedCode, `${normalized}%`)];
-      if (editionId) {
-        codeFilters.push(eq(htsCodes.editionId, editionId));
+      let indexRows: HtsIndexRow[] = [];
+      let notes: Array<{
+        id: string;
+        noteType: string;
+        chapterOrSection: string;
+        noteReference: string | null;
+        officialText: string;
+        sourceReference: string | null;
+      }> = [];
+
+      if (isPostgresProvider()) {
+        const codeRows = await listHtsCodesByNormalizedPrefixPostgres({
+          normalizedPrefix: normalized,
+          editionId,
+          limit: 50,
+        });
+        indexRows = codeRows.map((row) =>
+          buildHtsIndexRow({
+            id: row.id,
+            htsCode: row.htsCode,
+            normalizedCode: row.normalizedCode,
+            parentCode: row.parentCode,
+            description: row.description,
+            classificationLevel: row.classificationLevel,
+            generalRate: row.generalRate,
+            specialRate: row.specialRate,
+          }),
+        );
+        notes = await listHtsLegalNotesPostgres({
+          chapter,
+          heading,
+          editionId,
+          limit: 50,
+        });
+      } else {
+        const codeFilters = [like(htsCodes.normalizedCode, `${normalized}%`)];
+        if (editionId) {
+          codeFilters.push(eq(htsCodes.editionId, editionId));
+        }
+
+        const codeRows = await database
+          .select()
+          .from(htsCodes)
+          .where(and(...codeFilters))
+          .limit(50);
+
+        indexRows = codeRows.map((row) =>
+          buildHtsIndexRow({
+            id: row.id,
+            htsCode: row.htsCode,
+            normalizedCode: row.normalizedCode,
+            parentCode: row.parentCode,
+            description: row.description,
+            classificationLevel: row.classificationLevel,
+            generalRate: row.generalRate,
+            specialRate: row.specialRate,
+          }),
+        );
+
+        const noteFilters = [
+          or(
+            eq(htsLegalNotes.chapterOrSection, chapter),
+            eq(htsLegalNotes.chapterOrSection, heading),
+            like(htsLegalNotes.chapterOrSection, `${chapter}%`),
+          ),
+        ];
+        if (editionId) {
+          noteFilters.push(eq(htsLegalNotes.htsEditionId, editionId));
+        }
+
+        const noteRows = await database
+          .select()
+          .from(htsLegalNotes)
+          .where(and(...noteFilters))
+          .limit(50);
+        notes = noteRows.map((note) => ({
+          id: note.id,
+          noteType: note.noteType,
+          chapterOrSection: note.chapterOrSection,
+          noteReference: note.noteReference,
+          officialText: note.officialText,
+          sourceReference: note.sourceReference,
+        }));
       }
 
-      const codeRows = await database
-        .select()
-        .from(htsCodes)
-        .where(and(...codeFilters))
-        .limit(50);
-
       const byNormalized = new Map<string, HtsIndexRow>();
-      const indexRows = codeRows.map((row) => {
-        const built = buildHtsIndexRow({
-          id: row.id,
-          htsCode: row.htsCode,
-          normalizedCode: row.normalizedCode,
-          parentCode: row.parentCode,
-          description: row.description,
-          classificationLevel: row.classificationLevel,
-          generalRate: row.generalRate,
-          specialRate: row.specialRate,
-        });
+      for (const built of indexRows) {
         byNormalized.set(built.normalizedCode, built);
-        return built;
-      });
+      }
 
       const primary =
         indexRows.find((row) => row.normalizedCode === normalized) ??
@@ -103,23 +175,6 @@ export function createHtsLegalNotesService(options?: { database?: Database }) {
       const hierarchy = primary
         ? reconstructHierarchy(primary, byNormalized)
         : null;
-
-      const noteFilters = [
-        or(
-          eq(htsLegalNotes.chapterOrSection, chapter),
-          eq(htsLegalNotes.chapterOrSection, heading),
-          like(htsLegalNotes.chapterOrSection, `${chapter}%`),
-        ),
-      ];
-      if (editionId) {
-        noteFilters.push(eq(htsLegalNotes.htsEditionId, editionId));
-      }
-
-      const notes = await database
-        .select()
-        .from(htsLegalNotes)
-        .where(and(...noteFilters))
-        .limit(50);
 
       const notesAvailable = notes.length > 0;
 
@@ -135,14 +190,7 @@ export function createHtsLegalNotesService(options?: { database?: Database }) {
                 classificationLevel: primary.classificationLevel,
               }
             : null,
-          legalNotes: notes.map((note) => ({
-            id: note.id,
-            noteType: note.noteType,
-            chapterOrSection: note.chapterOrSection,
-            noteReference: note.noteReference,
-            officialText: note.officialText,
-            sourceReference: note.sourceReference,
-          })),
+          legalNotes: notes,
           legalNotesAvailable: notesAvailable,
           legalNotesMessage: notesAvailable
             ? null

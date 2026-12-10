@@ -15,9 +15,21 @@ import {
   products,
 } from "../../database/schema";
 import { createId } from "../../database/ids";
+import { isPostgresProvider } from "../../database/postgres/pool";
 import { HttpError } from "../../lib/http-error";
 import { parseOrThrow } from "../../lib/parse";
 import { understandProduct } from "./product-understanding";
+import {
+  getClassificationProfilePostgres,
+  insertClassificationEvidencePostgres,
+  listClassificationEvidencePostgres,
+  loadProductPostgres,
+  upsertClassificationProfilePostgres,
+} from "./hts-satellites.postgres";
+import {
+  loadClassificationAttributesPostgres,
+  saveClassificationAttributesPostgres,
+} from "./hts-recommendation.postgres";
 
 function parseJsonArray(raw: string | null | undefined): string[] {
   if (!raw) return [];
@@ -38,12 +50,21 @@ function toIso(value: Date | number | string | null | undefined) {
   return new Date(value).toISOString();
 }
 
+function asBool(value: number | string | boolean | null | undefined) {
+  if (typeof value === "boolean") return value;
+  if (value == null) return null;
+  return Number(value) === 1;
+}
+
 export function createClassificationProfileService(options?: {
   database?: Database;
 }) {
   const database = options?.database ?? defaultDb;
 
   async function loadProduct(productId: string) {
+    if (isPostgresProvider()) {
+      return loadProductPostgres(productId);
+    }
     const rows = await database
       .select()
       .from(products)
@@ -56,29 +77,94 @@ export function createClassificationProfileService(options?: {
   return {
     async getProfile(productId: string) {
       const product = await loadProduct(productId);
-      const profileRows = await database
-        .select()
-        .from(productClassificationProfiles)
-        .where(eq(productClassificationProfiles.productId, productId))
-        .limit(1);
-      const attrRows = await database
-        .select()
-        .from(productClassificationAttributes)
-        .where(eq(productClassificationAttributes.productId, productId))
-        .limit(1);
 
-      let attributes = {};
-      if (attrRows[0]) {
-        try {
-          attributes = productClassificationAttributesSchema.parse(
-            JSON.parse(attrRows[0].attributesJson),
-          );
-        } catch {
-          attributes = {};
+      let profile: {
+        productType: string | null;
+        primaryFunction: string | null;
+        intendedUse: string | null;
+        material: string | null;
+        construction: string | null;
+        composition: string | null;
+        capacity: string | null;
+        dimensions: string | null;
+        weight: string | null;
+        technicalSpecs: string | null;
+        powerRating: string | null;
+        isCompleteUnit: boolean | null;
+        articleRole: string | null;
+        verifiedAttributesJson: string;
+        notes: string | null;
+        updatedAt: Date | null;
+      } | null = null;
+
+      let attributes: Record<string, unknown> = {};
+
+      if (isPostgresProvider()) {
+        const pgProfile = await getClassificationProfilePostgres(productId);
+        if (pgProfile) {
+          profile = {
+            productType: pgProfile.product_type,
+            primaryFunction: pgProfile.primary_function,
+            intendedUse: pgProfile.intended_use,
+            material: pgProfile.material,
+            construction: pgProfile.construction,
+            composition: pgProfile.composition,
+            capacity: pgProfile.capacity,
+            dimensions: pgProfile.dimensions,
+            weight: pgProfile.weight,
+            technicalSpecs: pgProfile.technical_specs,
+            powerRating: pgProfile.power_rating,
+            isCompleteUnit: asBool(pgProfile.is_complete_unit),
+            articleRole: pgProfile.article_role,
+            verifiedAttributesJson: pgProfile.verified_attributes_json,
+            notes: pgProfile.notes,
+            updatedAt: new Date(Number(pgProfile.updated_at)),
+          };
+        }
+        attributes = await loadClassificationAttributesPostgres(productId);
+      } else {
+        const profileRows = await database
+          .select()
+          .from(productClassificationProfiles)
+          .where(eq(productClassificationProfiles.productId, productId))
+          .limit(1);
+        const attrRows = await database
+          .select()
+          .from(productClassificationAttributes)
+          .where(eq(productClassificationAttributes.productId, productId))
+          .limit(1);
+
+        if (attrRows[0]) {
+          try {
+            attributes = productClassificationAttributesSchema.parse(
+              JSON.parse(attrRows[0].attributesJson),
+            );
+          } catch {
+            attributes = {};
+          }
+        }
+        if (profileRows[0]) {
+          profile = {
+            productType: profileRows[0].productType,
+            primaryFunction: profileRows[0].primaryFunction,
+            intendedUse: profileRows[0].intendedUse,
+            material: profileRows[0].material,
+            construction: profileRows[0].construction,
+            composition: profileRows[0].composition,
+            capacity: profileRows[0].capacity,
+            dimensions: profileRows[0].dimensions,
+            weight: profileRows[0].weight,
+            technicalSpecs: profileRows[0].technicalSpecs,
+            powerRating: profileRows[0].powerRating,
+            isCompleteUnit: profileRows[0].isCompleteUnit,
+            articleRole: profileRows[0].articleRole,
+            verifiedAttributesJson: profileRows[0].verifiedAttributesJson,
+            notes: profileRows[0].notes,
+            updatedAt: profileRows[0].updatedAt,
+          };
         }
       }
 
-      const profile = profileRows[0];
       const profileView: ProductClassificationProfileInput & {
         verifiedAttributeKeys: string[];
         updatedAt: string | null;
@@ -100,15 +186,19 @@ export function createClassificationProfileService(options?: {
           null,
         notes: profile?.notes ?? null,
         verifiedAttributeKeys: parseJsonArray(profile?.verifiedAttributesJson),
-        updatedAt: profile ? toIso(profile.updatedAt) : null,
+        updatedAt: profile?.updatedAt ? toIso(profile.updatedAt) : null,
       };
 
       const understanding = understandProduct({
         description: product.description,
         attributes: {
           ...attributes,
-          productType: profileView.productType ?? (attributes as { productType?: string | null }).productType,
-          material: profileView.material ?? (attributes as { material?: string | null }).material,
+          productType:
+            profileView.productType ??
+            (attributes as { productType?: string | null }).productType,
+          material:
+            profileView.material ??
+            (attributes as { material?: string | null }).material,
           intendedUse:
             profileView.intendedUse ??
             (attributes as { intendedUse?: string | null }).intendedUse,
@@ -152,6 +242,44 @@ export function createClassificationProfileService(options?: {
         updateProductClassificationProfileSchema.safeParse(rawInput),
       );
       const now = new Date();
+
+      if (isPostgresProvider()) {
+        const existing = await getClassificationProfilePostgres(productId);
+        const verified =
+          input.verifiedAttributeKeys ??
+          parseJsonArray(existing?.verified_attributes_json);
+        const values = {
+          productType: input.productType ?? existing?.product_type ?? null,
+          primaryFunction:
+            input.primaryFunction ?? existing?.primary_function ?? null,
+          intendedUse: input.intendedUse ?? existing?.intended_use ?? null,
+          material: input.material ?? existing?.material ?? null,
+          construction: input.construction ?? existing?.construction ?? null,
+          composition: input.composition ?? existing?.composition ?? null,
+          capacity: input.capacity ?? existing?.capacity ?? null,
+          dimensions: input.dimensions ?? existing?.dimensions ?? null,
+          weight: input.weight ?? existing?.weight ?? null,
+          technicalSpecs:
+            input.technicalSpecs ?? existing?.technical_specs ?? null,
+          powerRating: input.powerRating ?? existing?.power_rating ?? null,
+          isCompleteUnit:
+            input.isCompleteUnit ?? asBool(existing?.is_complete_unit),
+          articleRole: input.articleRole ?? existing?.article_role ?? null,
+          verifiedAttributesJson: JSON.stringify(verified),
+          notes: input.notes ?? existing?.notes ?? null,
+          updatedAt: now,
+        };
+        await upsertClassificationProfilePostgres({
+          productId,
+          ...values,
+        });
+        if (input.mergeWithAttributes !== false) {
+          const attrs = profileToClassificationAttributes(values);
+          await saveClassificationAttributesPostgres(productId, attrs);
+        }
+        return this.getProfile(productId);
+      }
+
       const existing = await database
         .select()
         .from(productClassificationProfiles)
@@ -231,6 +359,29 @@ export function createClassificationProfileService(options?: {
 
     async listEvidence(productId: string) {
       await loadProduct(productId);
+      if (isPostgresProvider()) {
+        const rows = await listClassificationEvidencePostgres(productId);
+        return {
+          data: rows.map((row) => ({
+            id: row.id,
+            productId: row.productId,
+            recommendationRunId: row.recommendationRunId,
+            evidenceType: row.evidenceType,
+            sourceReference: row.sourceReference,
+            supportingFacts: row.supportingFacts,
+            conflictingFacts: row.conflictingFacts,
+            reviewStatus: row.reviewStatus,
+            payload: (() => {
+              try {
+                return JSON.parse(row.payloadJson) as unknown;
+              } catch {
+                return {};
+              }
+            })(),
+            createdAt: toIso(row.createdAt),
+          })),
+        };
+      }
       const rows = await database
         .select()
         .from(classificationEvidence)
@@ -267,7 +418,7 @@ export function createClassificationProfileService(options?: {
       payload?: Record<string, unknown>;
     }) {
       const id = createId();
-      await database.insert(classificationEvidence).values({
+      const payload = {
         id,
         productId: input.productId,
         recommendationRunId: input.recommendationRunId ?? null,
@@ -275,9 +426,16 @@ export function createClassificationProfileService(options?: {
         sourceReference: input.sourceReference ?? null,
         supportingFactsJson: JSON.stringify(input.supportingFacts ?? []),
         conflictingFactsJson: JSON.stringify(input.conflictingFacts ?? []),
-        reviewStatus: "suggested",
         payloadJson: JSON.stringify(input.payload ?? {}),
         createdAt: new Date(),
+      };
+      if (isPostgresProvider()) {
+        await insertClassificationEvidencePostgres(payload);
+        return id;
+      }
+      await database.insert(classificationEvidence).values({
+        ...payload,
+        reviewStatus: "suggested",
       });
       return id;
     },

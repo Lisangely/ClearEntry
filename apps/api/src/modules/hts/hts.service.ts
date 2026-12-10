@@ -785,33 +785,31 @@ export function createHtsService(options?: {
           );
 
       // SQLite FTS rebuild can OOM Free after a full revision import.
-      // Postgres maintains search_vector via trigger — skip FTS rebuild there.
-      if (!usePostgres) {
-        setImmediate(() => {
-          void (async () => {
-            try {
-              const { createHybridSemanticSearchService } = await import(
-                "./hybrid-semantic-search.service"
-              );
-              await createHybridSemanticSearchService({
-                database,
-              }).rebuildEditionIndex(editionId);
-            } catch {
-              // Non-blocking: search still works via LIKE fallbacks.
-            }
-            try {
-              const { createVerifiedClassificationsService } = await import(
-                "./verified-classifications.service"
-              );
-              await createVerifiedClassificationsService({
-                database,
-              }).markEditionReviewRequired(editionId);
-            } catch {
-              // Non-blocking: library may be empty
-            }
-          })();
-        });
-      }
+      // Postgres path only records tsvector metadata (trigger already maintains search_vector).
+      setImmediate(() => {
+        void (async () => {
+          try {
+            const { createHybridSemanticSearchService } = await import(
+              "./hybrid-semantic-search.service"
+            );
+            await createHybridSemanticSearchService({
+              database,
+            }).rebuildEditionIndex(editionId);
+          } catch {
+            // Non-blocking: search still works via LIKE / tsvector fallbacks.
+          }
+          try {
+            const { createVerifiedClassificationsService } = await import(
+              "./verified-classifications.service"
+            );
+            await createVerifiedClassificationsService({
+              database,
+            }).markEditionReviewRequired(editionId);
+          } catch {
+            // Non-blocking: library may be empty
+          }
+        })();
+      });
 
       return {
         data: {
