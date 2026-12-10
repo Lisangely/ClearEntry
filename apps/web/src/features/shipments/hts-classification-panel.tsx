@@ -3,6 +3,8 @@ import { Link } from "react-router";
 import {
   htsReviewStatusLabel,
   htsValidationStatusLabel,
+  htsAutoApprovalStatusLabel,
+  type HtsAutoApprovalRecord,
   type HtsShipmentSummary,
   type HtsValidationStatus,
   type ShipmentDetails,
@@ -15,7 +17,10 @@ import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
 import { DetailSection } from "@/features/shipments/shipment-detail-sections";
 import { ApiError } from "@/services/api";
-import { getShipmentHtsSummary } from "@/services/hts";
+import {
+  getShipmentHtsSummary,
+  listShipmentHtsAutoApprovals,
+} from "@/services/hts";
 
 interface HtsClassificationPanelProps {
   shipment: ShipmentDetails;
@@ -53,12 +58,23 @@ export function HtsClassificationPanel({
   const [loading, setLoading] = useState(true);
   const [summary, setSummary] = useState<HtsShipmentSummary | null>(null);
   const [filter, setFilter] = useState<FilterId>("all");
+  const [approvalsByProduct, setApprovalsByProduct] = useState<
+    Record<string, HtsAutoApprovalRecord>
+  >({});
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
       const data = await getShipmentHtsSummary(shipment.id);
       setSummary(data);
+      try {
+        const approvals = await listShipmentHtsAutoApprovals(shipment.id);
+        const byProduct: Record<string, HtsAutoApprovalRecord> = {};
+        for (const row of approvals) byProduct[row.productId] = row;
+        setApprovalsByProduct(byProduct);
+      } catch {
+        setApprovalsByProduct({});
+      }
     } catch (err) {
       pushToast({
         tone: "error",
@@ -77,7 +93,22 @@ export function HtsClassificationPanel({
 
   const filtered = useMemo(() => {
     if (!summary) return [];
-    return summary.products.filter((row) => {
+    const priority = (row: (typeof summary.products)[number]) => {
+      const approval = approvalsByProduct[row.productId];
+      if (
+        row.validationStatus === "missing_hts_code" ||
+        row.validationStatus === "invalid_format" ||
+        row.validationStatus === "code_not_found" ||
+        approval?.validationStatus === "validation_error" ||
+        approval?.validationStatus === "missing_original_hts"
+      ) {
+        return 0;
+      }
+      if (approval?.validationStatus === "auto_approved") return 2;
+      return 1;
+    };
+    return summary.products
+      .filter((row) => {
       if (filter === "all") return true;
       if (filter === "missing") {
         return row.validationStatus === "missing_hts_code";
@@ -89,16 +120,25 @@ export function HtsClassificationPanel({
         );
       }
       if (filter === "needs_review") {
+        const approval = approvalsByProduct[row.productId];
+        if (approval?.validationStatus === "auto_approved") return false;
         return (
           row.validationStatus === "needs_classification_review" ||
           row.validationStatus === "reference_data_unavailable" ||
           row.flaggedForAdditionalReview ||
-          row.reviewStatus === "flagged"
+          row.reviewStatus === "flagged" ||
+          approval?.validationStatus === "needs_review" ||
+          approval?.validationStatus === "missing_original_hts" ||
+          approval?.validationStatus === "validation_error"
         );
       }
+      if (approvalsByProduct[row.productId]?.validationStatus === "auto_approved") {
+        return true;
+      }
       return row.reviewStatus === "confirmed";
-    });
-  }, [filter, summary]);
+    })
+      .sort((left, right) => priority(left) - priority(right));
+  }, [approvalsByProduct, filter, summary]);
 
   if (loading) {
     return (
@@ -192,6 +232,7 @@ export function HtsClassificationPanel({
                   <th className="px-3 py-2">Official Reference Description</th>
                   <th className="px-3 py-2">Validation Status</th>
                   <th className="px-3 py-2">Review Status</th>
+                  <th className="px-3 py-2">HTS Approval</th>
                   <th className="px-3 py-2">Actions</th>
                 </tr>
               </thead>
@@ -214,6 +255,29 @@ export function HtsClassificationPanel({
                       {row.reviewStatus
                         ? htsReviewStatusLabel(row.reviewStatus)
                         : "—"}
+                    </td>
+                    <td className="px-3 py-2">
+                      {approvalsByProduct[row.productId] ? (
+                        <StatusBadge
+                          label={htsAutoApprovalStatusLabel(
+                            approvalsByProduct[row.productId]!.validationStatus,
+                          )}
+                          tone={
+                            approvalsByProduct[row.productId]!
+                              .validationStatus === "auto_approved"
+                              ? "success"
+                              : approvalsByProduct[row.productId]!
+                                    .validationStatus === "validation_error"
+                                ? "danger"
+                                : "warning"
+                          }
+                          title={
+                            approvalsByProduct[row.productId]!.explanation
+                          }
+                        />
+                      ) : (
+                        "—"
+                      )}
                     </td>
                     <td className="px-3 py-2">
                       <Link
