@@ -40,11 +40,18 @@ import {
 } from "./hts-matching";
 import {
   assertShipmentExistsPostgres,
+  getRecommendationRunPostgres,
+  insertRecommendationCandidatesPostgres,
+  insertRecommendationRunPostgres,
   listProductsForShipmentPostgres,
+  listRecommendationCandidatesPostgres,
+  listRecommendationRunsForProductPostgres,
   loadClassificationAttributesPostgres,
   loadProductWithShipmentPostgres,
+  markRecommendationRunsOutdatedPostgres,
   saveClassificationAttributesPostgres,
   updateProductHtsCodePostgres,
+  updateRecommendationCandidateReviewPostgres,
 } from "./hts-recommendation.postgres";
 import {
   getActiveHtsEditionPostgres,
@@ -271,12 +278,15 @@ export function createHtsRecommendationService(options?: {
   async function mapRun(
     runId: string,
   ): Promise<HtsRecommendationRun> {
-    const runOnly = await database
-      .select()
-      .from(htsRecommendationRuns)
-      .where(eq(htsRecommendationRuns.id, runId))
-      .limit(1);
-    const runRecord = runOnly[0];
+    const runRecord = isPostgresProvider()
+      ? await getRecommendationRunPostgres(runId)
+      : (
+          await database
+            .select()
+            .from(htsRecommendationRuns)
+            .where(eq(htsRecommendationRuns.id, runId))
+            .limit(1)
+        )[0];
     if (!runRecord) throw new HttpError(404, "Recommendation run not found");
 
     let editionLabel = "Unknown HTS edition";
@@ -312,17 +322,24 @@ export function createHtsRecommendationService(options?: {
       specialRate: string | null;
     };
     type CandidatePair = {
-      candidate: (typeof htsRecommendationCandidates)["$inferSelect"];
+      candidate: {
+        id: string;
+        hierarchicalDescription: string | null;
+        searchRelevanceScore: number;
+        candidateLabel: string;
+        matchingAttributesJson: string;
+        missingAttributesJson: string;
+        conflictFlagsJson: string;
+        recommendationReason: string;
+        reviewStatus: string;
+        htsEntryId: string;
+      };
       code: CandidateCode;
     };
 
     let pairs: CandidatePair[] = [];
     if (isPostgresProvider()) {
-      const candidateRows = await database
-        .select()
-        .from(htsRecommendationCandidates)
-        .where(eq(htsRecommendationCandidates.recommendationRunId, runId))
-        .orderBy(desc(htsRecommendationCandidates.searchRelevanceScore));
+      const candidateRows = await listRecommendationCandidatesPostgres(runId);
       const codes = await listHtsCodesByIdsPostgres(
         candidateRows.map((row) => row.htsEntryId),
       );
@@ -547,15 +564,19 @@ export function createHtsRecommendationService(options?: {
     }
 
     // Mark prior completed runs for this product as outdated when characteristics change.
-    await database
-      .update(htsRecommendationRuns)
-      .set({ status: "outdated" })
-      .where(
-        and(
-          eq(htsRecommendationRuns.productId, product.id),
-          eq(htsRecommendationRuns.status, "completed"),
-        ),
-      );
+    if (isPostgresProvider()) {
+      await markRecommendationRunsOutdatedPostgres(product.id);
+    } else {
+      await database
+        .update(htsRecommendationRuns)
+        .set({ status: "outdated" })
+        .where(
+          and(
+            eq(htsRecommendationRuns.productId, product.id),
+            eq(htsRecommendationRuns.status, "completed"),
+          ),
+        );
+    }
 
     const runId = createId();
     const now = new Date();
@@ -599,7 +620,7 @@ export function createHtsRecommendationService(options?: {
         editionLabel: edition.editionLabel,
       }));
 
-    await database.insert(htsRecommendationRuns).values({
+    const runPayload = {
       id: runId,
       productId: product.id,
       shipmentId: shipment.id,
@@ -612,70 +633,97 @@ export function createHtsRecommendationService(options?: {
       productUnderstandingJson: JSON.stringify(understandingView),
       otherResultsJson: JSON.stringify(otherResultsView),
       createdAt: now,
-    });
+    };
+    const candidatePayloads = recommended.map((candidate) => ({
+      id: createId(),
+      recommendationRunId: runId,
+      htsEntryId: candidate.row.id,
+      searchRelevanceScore: candidate.searchRelevanceScore,
+      candidateLabel: candidate.candidateLabel,
+      matchingAttributesJson: JSON.stringify(candidate.matchingAttributes),
+      missingAttributesJson: JSON.stringify(candidate.missingAttributes),
+      conflictFlagsJson: JSON.stringify(candidate.conflictFlags),
+      recommendationReason: candidate.recommendationReason,
+      reviewStatus: "suggested",
+      hierarchicalDescription: candidate.hierarchicalDescription,
+      createdAt: now,
+    }));
 
-    if (recommended.length > 0) {
-      await database.insert(htsRecommendationCandidates).values(
-        recommended.map((candidate) => ({
-          id: createId(),
-          recommendationRunId: runId,
-          htsEntryId: candidate.row.id,
-          searchRelevanceScore: candidate.searchRelevanceScore,
-          candidateLabel: candidate.candidateLabel,
-          matchingAttributesJson: JSON.stringify(candidate.matchingAttributes),
-          missingAttributesJson: JSON.stringify(candidate.missingAttributes),
-          conflictFlagsJson: JSON.stringify(candidate.conflictFlags),
-          recommendationReason: candidate.recommendationReason,
-          reviewStatus: "suggested",
-          hierarchicalDescription: candidate.hierarchicalDescription,
-          createdAt: now,
-        })),
-      );
+    if (isPostgresProvider()) {
+      await insertRecommendationRunPostgres(runPayload);
+      await insertRecommendationCandidatesPostgres(candidatePayloads);
+    } else {
+      await database.insert(htsRecommendationRuns).values(runPayload);
+      if (candidatePayloads.length > 0) {
+        await database
+          .insert(htsRecommendationCandidates)
+          .values(candidatePayloads);
+      }
     }
 
-    const storedRulings = await rulingsService.listAllForMatching(100);
-    const rulingMatches = storedRulings
-      .map((ruling) => ({
-        ruling,
-        match: compareProductToRuling({
-          understanding,
-          attributes,
-          ruling: {
-            rulingNumber: ruling.rulingNumber,
-            productDescription: ruling.productDescription,
-            productType: ruling.productType,
-            materials: ruling.materials,
-            intendedUse: ruling.intendedUse,
-            technicalCharacteristics: ruling.technicalCharacteristics,
-            htsCode: ruling.htsCode,
-            status: ruling.status,
-          },
-        }),
-      }))
-      .filter(
-        (item) =>
-          item.match.similarityLabel !== "not_comparable" ||
-          item.match.relevanceScore >= 20,
-      )
-      .sort((a, b) => b.match.relevanceScore - a.match.relevanceScore)
-      .slice(0, 8);
+    let rulingMatches: Array<{
+      ruling: Awaited<
+        ReturnType<typeof rulingsService.listAllForMatching>
+      >[number];
+      match: ReturnType<typeof compareProductToRuling>;
+    }> = [];
+    try {
+      const storedRulings = await rulingsService.listAllForMatching(100);
+      rulingMatches = storedRulings
+        .map((ruling) => ({
+          ruling,
+          match: compareProductToRuling({
+            understanding,
+            attributes,
+            ruling: {
+              rulingNumber: ruling.rulingNumber,
+              productDescription: ruling.productDescription,
+              productType: ruling.productType,
+              materials: ruling.materials,
+              intendedUse: ruling.intendedUse,
+              technicalCharacteristics: ruling.technicalCharacteristics,
+              htsCode: ruling.htsCode,
+              status: ruling.status,
+            },
+          }),
+        }))
+        .filter(
+          (item) =>
+            item.match.similarityLabel !== "not_comparable" ||
+            item.match.relevanceScore >= 20,
+        )
+        .sort((a, b) => b.match.relevanceScore - a.match.relevanceScore)
+        .slice(0, 8);
+    } catch {
+      rulingMatches = [];
+    }
+
+    const softPersistSideEffects = async (work: () => Promise<unknown>) => {
+      try {
+        await work();
+      } catch {
+        // Evidence/clarification still write SQLite on beta; never fail matching.
+      }
+    };
 
     for (const item of rulingMatches.slice(0, 5)) {
-      await profileService.recordEvidence({
-        productId: product.id,
-        recommendationRunId: runId,
-        evidenceType: "cbp_ruling",
-        sourceReference: item.ruling.officialUrl,
-        supportingFacts: item.match.factualSimilarities,
-        conflictingFacts: item.match.factualDifferences,
-        payload: {
-          rulingNumber: item.ruling.rulingNumber,
-          htsCode: item.ruling.htsCode,
-          similarityLabel: item.match.similarityLabel,
-          relevanceExplanation: item.match.relevanceExplanation,
-          status: item.ruling.status,
-        },
-      });
+      await softPersistSideEffects(() =>
+        profileService.recordEvidence({
+          productId: product.id,
+          recommendationRunId: runId,
+          evidenceType: "cbp_ruling",
+          sourceReference: item.ruling.officialUrl,
+          supportingFacts: item.match.factualSimilarities,
+          conflictingFacts: item.match.factualDifferences,
+          payload: {
+            rulingNumber: item.ruling.rulingNumber,
+            htsCode: item.ruling.htsCode,
+            similarityLabel: item.match.similarityLabel,
+            relevanceExplanation: item.match.relevanceExplanation,
+            status: item.ruling.status,
+          },
+        }),
+      );
     }
 
     const topHierarchy = recommended[0]?.hierarchicalDescription ?? null;
@@ -687,34 +735,38 @@ export function createHtsRecommendationService(options?: {
         understanding.explicitMaterial,
       ].filter((value): value is string => Boolean(value)),
     });
-    await profileService.recordEvidence({
-      productId: product.id,
-      recommendationRunId: runId,
-      evidenceType: "gri_consideration",
-      sourceReference: "https://hts.usitc.gov/",
-      supportingFacts: [
-        "GRI framework attached for human legal review — not an automatic determination.",
-      ],
-      conflictingFacts: [],
-      payload: { griConsiderations },
-    });
-
-    if (recommended[0]) {
-      await profileService.recordEvidence({
+    await softPersistSideEffects(() =>
+      profileService.recordEvidence({
         productId: product.id,
         recommendationRunId: runId,
-        evidenceType: "hts_hierarchy",
+        evidenceType: "gri_consideration",
         sourceReference: "https://hts.usitc.gov/",
         supportingFacts: [
-          recommended[0].hierarchicalDescription,
-          recommended[0].recommendationReason,
+          "GRI framework attached for human legal review — not an automatic determination.",
         ],
-        conflictingFacts: recommended[0].conflictFlags,
-        payload: {
-          htsCode: recommended[0].row.htsCode,
-          candidateLabel: recommended[0].candidateLabel,
-        },
-      });
+        conflictingFacts: [],
+        payload: { griConsiderations },
+      }),
+    );
+
+    if (recommended[0]) {
+      await softPersistSideEffects(() =>
+        profileService.recordEvidence({
+          productId: product.id,
+          recommendationRunId: runId,
+          evidenceType: "hts_hierarchy",
+          sourceReference: "https://hts.usitc.gov/",
+          supportingFacts: [
+            recommended[0].hierarchicalDescription,
+            recommended[0].recommendationReason,
+          ],
+          conflictingFacts: recommended[0].conflictFlags,
+          payload: {
+            htsCode: recommended[0].row.htsCode,
+            candidateLabel: recommended[0].candidateLabel,
+          },
+        }),
+      );
     }
 
     const clarificationDrafts =
@@ -725,24 +777,37 @@ export function createHtsRecommendationService(options?: {
         attributes,
         candidates: recommended,
       });
-    const clarificationQuestions =
-      await clarificationService.persistQuestions(
+    let clarificationQuestions: Awaited<
+      ReturnType<typeof clarificationService.persistQuestions>
+    > = [];
+    try {
+      clarificationQuestions = await clarificationService.persistQuestions(
         product.id,
         runId,
         clarificationDrafts,
       );
+    } catch {
+      clarificationQuestions = [];
+    }
 
-    const verifiedMatches = await verifiedService.matchForProduct({
-      companyId: shipment.companyId,
-      description: primaryDescription,
-      manufacturer: null,
-      manufacturerPartNumber: null,
-      sku: product.sku,
-      material: attributes.material ?? understanding.explicitMaterial,
-      primaryFunction:
-        attributes.intendedUse ?? understanding.primaryFunction,
-      limit: 8,
-    });
+    let verifiedMatches: Awaited<
+      ReturnType<typeof verifiedService.matchForProduct>
+    > = { data: [] };
+    try {
+      verifiedMatches = await verifiedService.matchForProduct({
+        companyId: shipment.companyId,
+        description: primaryDescription,
+        manufacturer: null,
+        manufacturerPartNumber: null,
+        sku: product.sku,
+        material: attributes.material ?? understanding.explicitMaterial,
+        primaryFunction:
+          attributes.intendedUse ?? understanding.primaryFunction,
+        limit: 8,
+      });
+    } catch {
+      verifiedMatches = { data: [] };
+    }
 
     let hybridHits: Awaited<
       ReturnType<typeof hybridSearchService.search>
@@ -781,20 +846,22 @@ export function createHtsRecommendationService(options?: {
     }
 
     for (const match of verifiedMatches.data.slice(0, 3)) {
-      await profileService.recordEvidence({
-        productId: product.id,
-        recommendationRunId: runId,
-        evidenceType: "user_note",
-        sourceReference: `verified_classification:${match.record.id}`,
-        supportingFacts: match.similarities,
-        conflictingFacts: match.differences,
-        payload: {
-          confirmedHtsCode: match.record.confirmedHtsCode,
-          matchLabel: match.label,
-          score: match.score,
-          verificationStatus: match.record.verificationStatus,
-        },
-      });
+      await softPersistSideEffects(() =>
+        profileService.recordEvidence({
+          productId: product.id,
+          recommendationRunId: runId,
+          evidenceType: "user_note",
+          sourceReference: `verified_classification:${match.record.id}`,
+          supportingFacts: match.similarities,
+          conflictingFacts: match.differences,
+          payload: {
+            confirmedHtsCode: match.record.confirmedHtsCode,
+            matchLabel: match.label,
+            score: match.score,
+            verificationStatus: match.record.verificationStatus,
+          },
+        }),
+      );
     }
 
     const run = await mapRun(runId);
@@ -859,12 +926,14 @@ export function createHtsRecommendationService(options?: {
 
     async listForProduct(productId: string) {
       await loadProduct(productId);
-      const runs = await database
-        .select()
-        .from(htsRecommendationRuns)
-        .where(eq(htsRecommendationRuns.productId, productId))
-        .orderBy(desc(htsRecommendationRuns.createdAt))
-        .limit(20);
+      const runs = isPostgresProvider()
+        ? await listRecommendationRunsForProductPostgres(productId, 20)
+        : await database
+            .select()
+            .from(htsRecommendationRuns)
+            .where(eq(htsRecommendationRuns.productId, productId))
+            .orderBy(desc(htsRecommendationRuns.createdAt))
+            .limit(20);
       const data = [];
       for (const run of runs) {
         data.push(await mapRun(run.id));
@@ -972,15 +1041,23 @@ export function createHtsRecommendationService(options?: {
         );
       }
 
-      await database
-        .update(htsRecommendationCandidates)
-        .set({ reviewStatus: "selected" })
-        .where(
-          and(
-            eq(htsRecommendationCandidates.recommendationRunId, run.id),
-            eq(htsRecommendationCandidates.id, candidate.id),
-          ),
+      if (isPostgresProvider()) {
+        await updateRecommendationCandidateReviewPostgres(
+          candidate.id,
+          "selected",
+          run.id,
         );
+      } else {
+        await database
+          .update(htsRecommendationCandidates)
+          .set({ reviewStatus: "selected" })
+          .where(
+            and(
+              eq(htsRecommendationCandidates.recommendationRunId, run.id),
+              eq(htsRecommendationCandidates.id, candidate.id),
+            ),
+          );
+      }
 
       let exactMatch: Parameters<
         typeof validateHtsCodeAgainstReference
@@ -1088,23 +1165,27 @@ export function createHtsRecommendationService(options?: {
 
       const reviewId = createId();
       const now = new Date();
-      await database.insert(htsClassificationReviews).values({
-        id: reviewId,
-        productId: product.id,
-        shipmentId: shipment.id,
-        originalHtsCode: product.htsCode,
-        selectedHtsCode: input.selectedHtsCode,
-        validationStatus: validation.status,
-        reviewStatus: input.applyToProduct === true ? "confirmed" : "draft",
-        reviewNotes: notesParts.filter(Boolean).join(" "),
-        flaggedForAdditionalReview: false,
-        referenceEditionId: run.htsEditionId || null,
-        referenceEditionLabel: run.htsEditionLabel,
-        confirmedAt: input.applyToProduct === true ? now : null,
-        reviewerIdentifier: null,
-        createdAt: now,
-        updatedAt: now,
-      });
+      try {
+        await database.insert(htsClassificationReviews).values({
+          id: reviewId,
+          productId: product.id,
+          shipmentId: shipment.id,
+          originalHtsCode: product.htsCode,
+          selectedHtsCode: input.selectedHtsCode,
+          validationStatus: validation.status,
+          reviewStatus: input.applyToProduct === true ? "confirmed" : "draft",
+          reviewNotes: notesParts.filter(Boolean).join(" "),
+          flaggedForAdditionalReview: false,
+          referenceEditionId: run.htsEditionId || null,
+          referenceEditionLabel: run.htsEditionLabel,
+          confirmedAt: input.applyToProduct === true ? now : null,
+          reviewerIdentifier: null,
+          createdAt: now,
+          updatedAt: now,
+        });
+      } catch {
+        // Classification reviews remain SQLite-backed; confirmation must still succeed.
+      }
 
       let verifiedClassificationId: string | null = null;
       if (input.applyToProduct === true) {
@@ -1124,10 +1205,17 @@ export function createHtsRecommendationService(options?: {
             })
             .where(eq(products.id, product.id));
         }
-        await database
-          .update(htsRecommendationCandidates)
-          .set({ reviewStatus: "confirmed" })
-          .where(eq(htsRecommendationCandidates.id, candidate.id));
+        if (isPostgresProvider()) {
+          await updateRecommendationCandidateReviewPostgres(
+            candidate.id,
+            "confirmed",
+          );
+        } else {
+          await database
+            .update(htsRecommendationCandidates)
+            .set({ reviewStatus: "confirmed" })
+            .where(eq(htsRecommendationCandidates.id, candidate.id));
+        }
         if (
           previousHts &&
           previousHts !== input.selectedHtsCode.trim()

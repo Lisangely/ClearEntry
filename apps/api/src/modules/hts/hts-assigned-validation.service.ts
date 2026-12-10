@@ -41,8 +41,10 @@ import {
   listHtsCodeIndexRowsPostgres,
 } from "./hts.postgres";
 import {
+  getAssignedValidationForProductPostgres,
   loadClassificationAttributesPostgres,
   loadProductWithShipmentPostgres,
+  upsertAssignedValidationPostgres,
 } from "./hts-recommendation.postgres";
 
 const editionIndexCache = new Map<
@@ -325,11 +327,30 @@ export function createHtsAssignedValidationService(options?: {
     };
   }) {
     const now = new Date();
-    const existing = await database
-      .select()
-      .from(htsAssignedCodeValidations)
-      .where(eq(htsAssignedCodeValidations.productId, input.productId))
-      .limit(1);
+    const existing = isPostgresProvider()
+      ? await getAssignedValidationForProductPostgres(input.productId)
+      : (
+          await database
+            .select()
+            .from(htsAssignedCodeValidations)
+            .where(eq(htsAssignedCodeValidations.productId, input.productId))
+            .limit(1)
+        )[0];
+
+    const keepDecision = Boolean(
+      existing &&
+        existing.decision !== "pending" &&
+        existing.submittedHtsCode === input.submittedHtsCode,
+    );
+    const decision = keepDecision
+      ? existing!.decision
+      : input.preserveDecision?.decision ?? "pending";
+    const decisionNotes = keepDecision
+      ? existing!.decisionNotes
+      : input.preserveDecision?.decisionNotes ?? null;
+    const selectedAlternativeCode = keepDecision
+      ? existing!.selectedAlternativeCode
+      : input.preserveDecision?.selectedAlternativeCode ?? null;
 
     const payload = {
       submittedHtsCode: input.submittedHtsCode,
@@ -357,33 +378,32 @@ export function createHtsAssignedValidationService(options?: {
       htsEditionLabel: input.edition.editionLabel,
       importDate: input.importDate ?? null,
       algorithmVersion: HTS_ASSIGNED_VALIDATION_ALGORITHM_VERSION,
+      decision,
+      decisionNotes,
+      selectedAlternativeCode,
       validatedAt: now,
       updatedAt: now,
     };
 
-    if (existing[0]) {
-      const keepDecision =
-        existing[0].decision !== "pending" &&
-        existing[0].submittedHtsCode === input.submittedHtsCode;
+    if (isPostgresProvider()) {
+      const saved = await upsertAssignedValidationPostgres({
+        id: existing?.id ?? createId(),
+        productId: input.productId,
+        shipmentId: input.shipmentId,
+        ...payload,
+      });
+      return mapRow(saved);
+    }
+
+    if (existing) {
       await database
         .update(htsAssignedCodeValidations)
-        .set({
-          ...payload,
-          decision: keepDecision
-            ? existing[0].decision
-            : input.preserveDecision?.decision ?? "pending",
-          decisionNotes: keepDecision
-            ? existing[0].decisionNotes
-            : input.preserveDecision?.decisionNotes ?? null,
-          selectedAlternativeCode: keepDecision
-            ? existing[0].selectedAlternativeCode
-            : input.preserveDecision?.selectedAlternativeCode ?? null,
-        })
-        .where(eq(htsAssignedCodeValidations.id, existing[0].id));
+        .set(payload)
+        .where(eq(htsAssignedCodeValidations.id, existing.id));
       const updated = await database
         .select()
         .from(htsAssignedCodeValidations)
-        .where(eq(htsAssignedCodeValidations.id, existing[0].id))
+        .where(eq(htsAssignedCodeValidations.id, existing.id))
         .limit(1);
       return mapRow(updated[0]!);
     }
@@ -394,7 +414,6 @@ export function createHtsAssignedValidationService(options?: {
       productId: input.productId,
       shipmentId: input.shipmentId,
       ...payload,
-      decision: "pending",
     });
     const created = await database
       .select()
@@ -546,6 +565,10 @@ export function createHtsAssignedValidationService(options?: {
     validateProduct,
 
     async getForProduct(productId: string) {
+      if (isPostgresProvider()) {
+        const row = await getAssignedValidationForProductPostgres(productId);
+        return { data: row ? mapRow(row) : null };
+      }
       const rows = await database
         .select()
         .from(htsAssignedCodeValidations)
