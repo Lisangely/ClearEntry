@@ -12,6 +12,7 @@ import { HttpError } from "../../lib/http-error";
 import { createProductComplianceScreeningService } from "../product-compliance/product-compliance.service";
 import { createProductWebResearchService } from "../hts/product-web-research.service";
 import { createHtsAssignedValidationService } from "../hts/hts-assigned-validation.service";
+import { scheduleHtsAutoApprovalRecheck } from "../hts/hts-auto-approval.service";
 import { mapProduct } from "./products.mapper";
 import {
   createProductPostgres,
@@ -240,6 +241,14 @@ export function createProductsService(database: Database = defaultDb) {
         if (updated.shouldValidateHts) {
           assignedHtsValidation.scheduleValidationBackground(id);
         }
+        if (
+          input.productName !== undefined ||
+          input.description !== undefined ||
+          input.htsCode !== undefined ||
+          input.notes !== undefined
+        ) {
+          scheduleHtsAutoApprovalRecheck(id);
+        }
         return { data: updated.data, meta: updated.meta };
       }
 
@@ -333,6 +342,14 @@ export function createProductsService(database: Database = defaultDb) {
           input.notes !== undefined)
       ) {
         assignedHtsValidation.scheduleValidationBackground(id);
+      }
+      if (
+        input.htsCode !== undefined ||
+        input.productName !== undefined ||
+        input.description !== undefined ||
+        input.notes !== undefined
+      ) {
+        scheduleHtsAutoApprovalRecheck(id);
       }
 
       const meta = await getShipmentProductTotals(

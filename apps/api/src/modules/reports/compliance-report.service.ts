@@ -32,6 +32,7 @@ import {
 } from "../../database/schema";
 import { HttpError } from "../../lib/http-error";
 import { recordAuditEvent } from "../audit/audit.service";
+import { getAutoApprovalForProduct } from "../hts/hts-auto-approval.store";
 import * as complianceReportPg from "./compliance-report.postgres";
 
 function toIso(value: Date | number | string | null | undefined) {
@@ -293,7 +294,9 @@ export function createComplianceReportService(options?: {
       const validationStatus = review?.validationStatus ??
         (product.htsCode ? "Not Reviewed" : "missing_hts_code");
       const reviewStatus = review?.reviewStatus ?? "Not Reviewed";
-      if (!review || review.reviewStatus !== "confirmed") {
+      const autoApproval = await getAutoApprovalForProduct(product.id, database);
+      const autoApproved = autoApproval?.validationStatus === "auto_approved";
+      if (!autoApproved && (!review || review.reviewStatus !== "confirmed")) {
         htsPending += 1;
         findings.push({
           findingType: "hts_classification_pending",

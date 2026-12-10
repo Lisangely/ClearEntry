@@ -78,6 +78,8 @@ import {
 } from "./product-web-research.service";
 import { attributesFromProvisionalProfile } from "./product-web-research.auto";
 import { createHtsAssignedValidationService } from "./hts-assigned-validation.service";
+import { createHtsAutoApprovalService } from "./hts-auto-approval.service";
+import { summarizeAutoApprovalBatch } from "./hts-auto-approval";
 import { env } from "../../config";
 
 const editionIndexCache = new Map<
@@ -133,6 +135,7 @@ export function createHtsRecommendationService(options?: {
   const verifiedService = createVerifiedClassificationsService({ database });
   const hybridSearchService = createHybridSemanticSearchService({ database });
   const webResearchService = createProductWebResearchService({ database });
+  const autoApprovalService = createHtsAutoApprovalService({ database });
 
   async function activeOrSelectedEdition(editionId?: string) {
     if (isPostgresProvider()) {
@@ -871,8 +874,13 @@ export function createHtsRecommendationService(options?: {
     }
 
     const run = await mapRun(runId);
+    const autoApproval = await autoApprovalService.evaluateAfterRecommendation(
+      product.id,
+      run,
+    );
     return {
       data: run,
+      autoApproval,
       meta: {
         product: {
           id: product.id,
@@ -979,6 +987,9 @@ export function createHtsRecommendationService(options?: {
           : productRows;
 
       const summary: HtsBulkRecommendationSummaryRow[] = [];
+      const batchStatuses: Array<
+        "auto_approved" | "needs_review" | "missing_original_hts" | "validation_error" | "manual_preserved"
+      > = [];
       for (const product of selected) {
         try {
           const result = await recommendForProduct(product.id, {
@@ -986,6 +997,16 @@ export function createHtsRecommendationService(options?: {
             editionId: input.editionId,
           });
           const top = result.data.candidates[0] ?? null;
+          const approvalStatus = result.autoApproval?.validationStatus;
+          batchStatuses.push(
+            approvalStatus === "auto_approved" ||
+              approvalStatus === "missing_original_hts" ||
+              approvalStatus === "validation_error" ||
+              approvalStatus === "manual_preserved" ||
+              approvalStatus === "needs_review"
+              ? approvalStatus
+              : "needs_review",
+          );
           summary.push({
             productId: product.id,
             sku: product.sku,
@@ -1003,8 +1024,10 @@ export function createHtsRecommendationService(options?: {
               result.data.candidates.some(
                 (item) => item.candidateLabel === "requires_more_information",
               ),
+            autoApprovalStatus: approvalStatus ?? null,
           });
         } catch {
+          batchStatuses.push("validation_error");
           summary.push({
             productId: product.id,
             sku: product.sku,
@@ -1015,6 +1038,7 @@ export function createHtsRecommendationService(options?: {
             additionalCandidateCount: 0,
             matchingStatus: "failed",
             requiresAdditionalInformation: true,
+            autoApprovalStatus: null,
           });
         }
       }
@@ -1025,6 +1049,7 @@ export function createHtsRecommendationService(options?: {
           algorithmVersion: HTS_RECOMMENDATION_ALGORITHM_VERSION,
           disclaimer: HTS_RECOMMENDATION_DISCLAIMER,
           rows: summary,
+          autoApprovalSummary: summarizeAutoApprovalBatch(batchStatuses),
         },
       };
     },
@@ -1280,6 +1305,7 @@ export function createHtsRecommendationService(options?: {
         createHtsAssignedValidationService({
           database,
         }).scheduleValidationBackground(product.id);
+        await autoApprovalService.markManualApproval(product.id);
 
         if (
           input.saveToVerifiedLibrary === true &&
@@ -1337,6 +1363,7 @@ export function createHtsRecommendationService(options?: {
         productClassificationAttributesSchema.safeParse(rawInput ?? {}),
       );
       const saved = await saveAttributes(productId, attributes);
+      await autoApprovalService.recheckAfterProductChange(productId);
       try {
         await createProductComplianceScreeningService({
           database,

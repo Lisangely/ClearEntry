@@ -35,6 +35,10 @@ export {
   productClassificationAttributes,
 } from "./schema/hts";
 export {
+  htsAutoApprovalHistory,
+  htsAutoApprovals,
+} from "./schema/hts-auto-approval";
+export {
   cbpRulingRelationships,
   cbpRulings,
   classificationEvidence,

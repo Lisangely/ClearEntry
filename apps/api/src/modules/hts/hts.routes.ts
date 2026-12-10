@@ -60,6 +60,10 @@ import {
   createHtsAssignedValidationService,
   htsAssignedValidationService as defaultAssignedValidationService,
 } from "./hts-assigned-validation.service";
+import {
+  createHtsAutoApprovalService,
+  htsAutoApprovalService as defaultAutoApprovalService,
+} from "./hts-auto-approval.service";
 
 function readOptionalFormString(value: unknown) {
   if (value == null) return null;
@@ -142,6 +146,9 @@ export function createHtsRoutes(
   assignedValidationService: ReturnType<
     typeof createHtsAssignedValidationService
   > = defaultAssignedValidationService,
+  autoApprovalService: ReturnType<
+    typeof createHtsAutoApprovalService
+  > = defaultAutoApprovalService,
 ) {
   const routes = new Hono();
 
@@ -286,6 +293,55 @@ export function createHtsRoutes(
         body,
       );
       return context.json(result, 201);
+    },
+  );
+
+  routes.get("/products/:productId/hts-auto-approval", async (context) => {
+    const result = await autoApprovalService.getForProduct(
+      context.req.param("productId"),
+    );
+    return context.json(result);
+  });
+
+  routes.get("/shipments/:shipmentId/hts-auto-approvals", async (context) => {
+    const result = await autoApprovalService.listForShipment(
+      context.req.param("shipmentId"),
+    );
+    return context.json(result);
+  });
+
+  routes.post(
+    "/products/:productId/hts-auto-approval/reopen",
+    async (context) => {
+      const result = await autoApprovalService.reopen(
+        context.req.param("productId"),
+      );
+      return context.json(result);
+    },
+  );
+
+  routes.post(
+    "/products/:productId/hts-auto-approval/override",
+    async (context) => {
+      const body = (await context.req.json().catch(() => ({}))) as {
+        reason?: string;
+      };
+      const result = await autoApprovalService.override(
+        context.req.param("productId"),
+        body.reason ?? null,
+      );
+      return context.json(result);
+    },
+  );
+
+  routes.post(
+    "/products/:productId/hts-auto-approval/reprocess",
+    async (context) => {
+      const result = await autoApprovalService.evaluateProduct(
+        context.req.param("productId"),
+        { requireCompletedRecommendation: true },
+      );
+      return context.json({ data: result });
     },
   );
 
@@ -683,5 +739,6 @@ export function createHtsRoutesWithDb(database: Database) {
     createHybridSemanticSearchService({ database }),
     createProductWebResearchService({ database }),
     createHtsAssignedValidationService({ database }),
+    createHtsAutoApprovalService({ database }),
   );
 }

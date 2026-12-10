@@ -14,6 +14,7 @@ import {
 } from "../../database/postgres/pool";
 import { HttpError } from "../../lib/http-error";
 import { getActiveOrLatestHtsEditionPostgres } from "../hts/hts.postgres";
+import { getAutoApprovalForProduct } from "../hts/hts-auto-approval.store";
 
 function toIso(value: Date | number | string | null | undefined) {
   if (value == null) return null;
@@ -455,7 +456,9 @@ export async function buildComplianceSnapshotPostgres(input: {
       review?.validation_status ??
       (product.hts_code ? "Not Reviewed" : "missing_hts_code");
     const reviewStatus = review?.review_status ?? "Not Reviewed";
-    if (!review || review.review_status !== "confirmed") {
+    const autoApproval = await getAutoApprovalForProduct(product.id);
+    const autoApproved = autoApproval?.validationStatus === "auto_approved";
+    if (!autoApproved && (!review || review.review_status !== "confirmed")) {
       htsPending += 1;
       findings.push({
         findingType: "hts_classification_pending",

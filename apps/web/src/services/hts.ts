@@ -1,4 +1,6 @@
 import type {
+  HtsAutoApprovalHistoryRecord,
+  HtsAutoApprovalRecord,
   BulkHtsRecommendationsInput,
   ClarificationQuestion,
   ConfirmHtsRecommendationInput,
@@ -372,7 +374,14 @@ export async function bulkHtsRecommendations(
         additionalCandidateCount: number;
         matchingStatus: "completed" | "failed" | "skipped";
         requiresAdditionalInformation: boolean;
+        autoApprovalStatus?: string | null;
       }>;
+      autoApprovalSummary?: {
+        autoApproved: number;
+        needsReview: number;
+        missingOriginalHts: number;
+        validationErrors: number;
+      };
     };
   }>(`/api/shipments/${shipmentId}/hts-recommendations/bulk`, {
     method: "POST",
@@ -547,4 +556,35 @@ export async function importHtsReference(input: {
     throw new Error(payload?.error ?? `Import failed (${response.status})`);
   }
   return (await response.json()) as HtsImportResponse;
+}
+
+export async function listShipmentHtsAutoApprovals(shipmentId: string) {
+  const response = await apiRequest<{ data: HtsAutoApprovalRecord[] }>(
+    `/api/shipments/${shipmentId}/hts-auto-approvals`,
+  );
+  return response.data;
+}
+
+export async function getProductHtsAutoApproval(productId: string) {
+  return apiRequest<{
+    data: HtsAutoApprovalRecord | null;
+    history: HtsAutoApprovalHistoryRecord[];
+  }>(`/api/products/${productId}/hts-auto-approval`);
+}
+
+export async function reopenProductHtsAutoApproval(productId: string) {
+  return apiRequest<{ data: HtsAutoApprovalRecord }>(
+    `/api/products/${productId}/hts-auto-approval/reopen`,
+    { method: "POST" },
+  );
+}
+
+export async function overrideProductHtsAutoApproval(
+  productId: string,
+  reason?: string,
+) {
+  return apiRequest<{ data: HtsAutoApprovalRecord }>(
+    `/api/products/${productId}/hts-auto-approval/override`,
+    { method: "POST", body: JSON.stringify({ reason: reason ?? null }) },
+  );
 }

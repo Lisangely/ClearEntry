@@ -538,7 +538,7 @@ export function createHtsAssignedValidationService(options?: {
             })
           : [];
 
-    return persistValidation({
+    const saved = await persistValidation({
       productId: row.product.id,
       shipmentId: row.product.shipmentId,
       submittedHtsCode: submitted,
@@ -559,6 +559,17 @@ export function createHtsAssignedValidationService(options?: {
         return arrival ? toIso(arrival).slice(0, 10) : null;
       })(),
     });
+    try {
+      const { createHtsAutoApprovalService } = await import(
+        "./hts-auto-approval.service"
+      );
+      await createHtsAutoApprovalService({ database }).evaluateIfCompletedRecommendationExists(
+        productId,
+      );
+    } catch {
+      // Auto-approval must not fail assigned validation.
+    }
+    return saved;
   }
 
   return {

@@ -7,6 +7,8 @@ import {
   type HtsAssignedValidationBulkSummary,
   type HtsAssignedValidationResult,
   type HtsAssignedValidationStatus,
+  htsAutoApprovalStatusLabel,
+  type HtsAutoApprovalRecord,
   type Product,
   type ProductComplianceWarning,
   type ProductTotals,
@@ -28,6 +30,9 @@ import {
   bulkHtsRecommendations,
   bulkValidateAssignedHts,
   listShipmentAssignedHtsValidations,
+  listShipmentHtsAutoApprovals,
+  overrideProductHtsAutoApproval,
+  reopenProductHtsAutoApproval,
 } from "@/services/hts";
 import { getShipmentComplianceSummary } from "@/services/product-compliance";
 import {
@@ -92,6 +97,18 @@ export function ShipmentProductsPanel({
   const [bulkValidating, setBulkValidating] = useState(false);
   const [bulkValidationSummary, setBulkValidationSummary] =
     useState<HtsAssignedValidationBulkSummary | null>(null);
+  const [autoApprovalsByProduct, setAutoApprovalsByProduct] = useState<
+    Record<string, HtsAutoApprovalRecord>
+  >({});
+  const [autoApprovalDetailId, setAutoApprovalDetailId] = useState<string | null>(
+    null,
+  );
+  const [bulkAutoApprovalSummary, setBulkAutoApprovalSummary] = useState<{
+    autoApproved: number;
+    needsReview: number;
+    missingOriginalHts: number;
+    validationErrors: number;
+  } | null>(null);
   const [loadState, setLoadState] = useState<LoadState>("loading");
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
@@ -107,6 +124,17 @@ export function ShipmentProductsPanel({
           productIds,
           limitPerProduct: 8,
         });
+        if (result.data.autoApprovalSummary) {
+          setBulkAutoApprovalSummary(result.data.autoApprovalSummary);
+        }
+        try {
+          const approvals = await listShipmentHtsAutoApprovals(shipment.id);
+          const byProduct: Record<string, HtsAutoApprovalRecord> = {};
+          for (const row of approvals) byProduct[row.productId] = row;
+          setAutoApprovalsByProduct(byProduct);
+        } catch {
+          // Keep the previous approval map if the refresh fails.
+        }
         const needsInfo = result.data.rows.filter(
           (row) => row.requiresAdditionalInformation,
         ).length;
@@ -127,7 +155,7 @@ export function ShipmentProductsPanel({
         pushToast({
           tone: "success",
           title: "HTS candidates ready",
-          description: `${result.data.rows.length} product(s) searched in the USITC edition. ${needsInfo} need more info${missingStill ? `; ${missingStill} had no strong hit` : ""}. Use Find HTS Matches per row to review — nothing was auto-approved.`,
+          description: `${result.data.rows.length} product(s) searched in the USITC edition. ${needsInfo} need more info${missingStill ? `; ${missingStill} had no strong hit` : ""}. Review the batch summary for auto-approval results.`,
         });
         if (metalCount > 0) {
           pushToast({
@@ -196,6 +224,14 @@ export function ShipmentProductsPanel({
         setValidationsByProduct(byProduct);
       } catch {
         setValidationsByProduct({});
+      }
+      try {
+        const approvals = await listShipmentHtsAutoApprovals(shipment.id);
+        const byProduct: Record<string, HtsAutoApprovalRecord> = {};
+        for (const row of approvals) byProduct[row.productId] = row;
+        setAutoApprovalsByProduct(byProduct);
+      } catch {
+        setAutoApprovalsByProduct({});
       }
       setLoadState("ready");
     } catch (err) {
@@ -290,6 +326,14 @@ export function ShipmentProductsPanel({
     try {
       const summary = await bulkValidateAssignedHts(shipment.id);
       setBulkValidationSummary(summary);
+      try {
+        const approvals = await listShipmentHtsAutoApprovals(shipment.id);
+        const byProduct: Record<string, HtsAutoApprovalRecord> = {};
+        for (const row of approvals) byProduct[row.productId] = row;
+        setAutoApprovalsByProduct(byProduct);
+      } catch {
+        // Validation results remain visible if approval refresh fails.
+      }
       const byProduct: Record<string, HtsAssignedValidationResult> = {};
       for (const row of summary.results) {
         byProduct[row.productId] = row;
@@ -405,7 +449,103 @@ export function ShipmentProductsPanel({
         id: "htsValidation",
         header: "HTS Validation",
         cell: (row) => {
+          const approval = autoApprovalsByProduct[row.id];
           const validation = validationsByProduct[row.id];
+          if (approval?.validationStatus === "auto_approved") {
+            return (
+              <div className="space-y-1">
+                <StatusBadge
+                  tone="success"
+                  title={approval.explanation}
+                >
+                  Auto-Approved
+                </StatusBadge>
+                <button
+                  type="button"
+                  className="block text-[11px] text-muted-foreground underline-offset-2 hover:underline"
+                  onClick={() =>
+                    setAutoApprovalDetailId((current) =>
+                      current === row.id ? null : row.id,
+                    )
+                  }
+                >
+                  Details
+                </button>
+                {autoApprovalDetailId === row.id ? (
+                  <div className="max-w-[280px] rounded-md border border-emerald-100 bg-emerald-50/60 p-2 text-[11px] text-foreground">
+                    <p>{approval.explanation}</p>
+                    <p>Original HTS: {approval.originalHtsCode ?? "—"}</p>
+                    <p>Top recommendation: {approval.recommendedHtsCode ?? "—"}</p>
+                    {approval.confidence != null ? (
+                      <p>Confidence: {approval.confidence}%</p>
+                    ) : null}
+                    <p>Official edition: {approval.editionLabel ?? "—"}</p>
+                    <p>Approval method: Automatic</p>
+                    <p>
+                      Approval date:{" "}
+                      {approval.approvedAt
+                        ? new Date(approval.approvedAt).toLocaleString()
+                        : "—"}
+                    </p>
+                    <p>Validation details: {approval.evidence.join("; ") || "—"}</p>
+                    <div className="mt-1 flex gap-2">
+                      <button
+                        type="button"
+                        className="underline"
+                        onClick={() => {
+                          void reopenProductHtsAutoApproval(row.id).then(() =>
+                            loadProducts(),
+                          );
+                        }}
+                      >
+                        Reopen
+                      </button>
+                      <button
+                        type="button"
+                        className="underline"
+                        onClick={() => {
+                          void overrideProductHtsAutoApproval(row.id).then(() =>
+                            loadProducts(),
+                          );
+                        }}
+                      >
+                        Override
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            );
+          }
+          if (approval && approval.validationStatus !== "manual_preserved") {
+            return (
+              <div className="space-y-1">
+                <StatusBadge
+                  tone={
+                    approval.validationStatus === "validation_error"
+                      ? "danger"
+                      : "warning"
+                  }
+                  title={approval.explanation}
+                >
+                  {approval.validationStatus === "needs_review"
+                    ? "Needs Review"
+                    : htsAutoApprovalStatusLabel(approval.validationStatus)}
+                </StatusBadge>
+                {approval.validationStatus === "needs_review" ? (
+                  <p className="max-w-[220px] text-[11px] text-muted-foreground">
+                    Original: {approval.originalHtsCode ?? "—"}
+                    {approval.recommendedHtsCode
+                      ? ` · Top: ${approval.recommendedHtsCode}`
+                      : ""}
+                    {approval.confidence != null
+                      ? ` · Confidence: ${approval.confidence}%`
+                      : ""}
+                  </p>
+                ) : null}
+              </div>
+            );
+          }
           if (!row.htsCode?.trim() && !validation) {
             return <span className="text-muted-foreground">—</span>;
           }
@@ -542,7 +682,7 @@ export function ShipmentProductsPanel({
         ),
       },
     ],
-    [shipment.id, validationsByProduct, warningsByProduct],
+    [shipment.id, validationsByProduct, warningsByProduct, autoApprovalsByProduct, autoApprovalDetailId, loadProducts],
   );
 
   return (
@@ -571,7 +711,7 @@ export function ShipmentProductsPanel({
 
       <DetailSection
         title="Products"
-        description="Includes lines imported from commercial invoices and products added manually. Use Find HTS Matches to search the official USITC edition — codes are never auto-approved."
+        description="Includes lines imported from commercial invoices and products added manually. Use Find HTS Matches to search the official USITC edition. An original HTS that uniquely matches the top recommendation can be auto-approved after mandatory checks."
       >
         <div className="mt-4 space-y-4">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -612,6 +752,31 @@ export function ShipmentProductsPanel({
               </Button>
             </div>
           </div>
+
+          {bulkAutoApprovalSummary ? (
+            <div className="grid gap-2 rounded-lg border border-border bg-muted/20 p-3 text-xs sm:grid-cols-4">
+              <div>
+                <p className="text-muted-foreground">Auto-Approved</p>
+                <p className="font-medium">{bulkAutoApprovalSummary.autoApproved}</p>
+              </div>
+              <div>
+                <p className="text-muted-foreground">Needs Review</p>
+                <p className="font-medium">{bulkAutoApprovalSummary.needsReview}</p>
+              </div>
+              <div>
+                <p className="text-muted-foreground">Missing Original HTS</p>
+                <p className="font-medium">
+                  {bulkAutoApprovalSummary.missingOriginalHts}
+                </p>
+              </div>
+              <div>
+                <p className="text-muted-foreground">Validation Errors</p>
+                <p className="font-medium">
+                  {bulkAutoApprovalSummary.validationErrors}
+                </p>
+              </div>
+            </div>
+          ) : null}
 
           {bulkValidationSummary ? (
             <div className="grid gap-2 rounded-lg border border-border bg-muted/20 p-3 text-xs sm:grid-cols-4 lg:grid-cols-8">

@@ -291,6 +291,7 @@ export interface HtsBulkRecommendationSummaryRow {
   additionalCandidateCount: number;
   matchingStatus: "completed" | "failed" | "skipped";
   requiresAdditionalInformation: boolean;
+  autoApprovalStatus?: string | null;
 }
 
 export const HTS_RECOMMENDATION_DISCLAIMER =

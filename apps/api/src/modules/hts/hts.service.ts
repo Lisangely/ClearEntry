@@ -72,6 +72,7 @@ import {
   updateProductHtsCodePostgres,
 } from "./hts-reviews.postgres";
 import { validateHtsCodeAgainstReference } from "./hts-validation";
+import { createHtsAutoApprovalService } from "./hts-auto-approval.service";
 
 /** Free 512Mi: keep insert batches small and yield so healthchecks stay green. */
 const HTS_INSERT_BATCH_SIZE = 40;
@@ -370,6 +371,7 @@ export function createHtsService(options?: {
           throw new HttpError(400, "Cannot activate a failed HTS import");
         }
         await setActiveEdition(editionId);
+        await createHtsAutoApprovalService({ database }).recheckAfterEditionChange();
         const updated = await getHtsEditionPostgres(editionId);
         return { data: updated! };
       }
@@ -386,6 +388,7 @@ export function createHtsService(options?: {
         throw new HttpError(400, "Cannot activate a failed HTS import");
       }
       await setActiveEdition(editionId);
+      await createHtsAutoApprovalService({ database }).recheckAfterEditionChange();
       const updated = await database
         .select()
         .from(htsEditions)
@@ -1067,6 +1070,9 @@ export function createHtsService(options?: {
         });
         if (reviewStatus === "confirmed" && selectedCode) {
           await updateProductHtsCodePostgres(product.id, selectedCode, now);
+          await createHtsAutoApprovalService({ database }).markManualApproval(
+            product.id,
+          );
         }
         const created = await getClassificationReviewByIdPostgres(id);
         return { data: mapReviewPg(created) };
@@ -1126,6 +1132,9 @@ export function createHtsService(options?: {
             updatedAt: now,
           })
           .where(eq(products.id, product.id));
+        await createHtsAutoApprovalService({ database }).markManualApproval(
+          product.id,
+        );
       }
 
       const created = await database

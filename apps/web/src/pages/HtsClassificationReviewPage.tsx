@@ -6,6 +6,9 @@ import {
   htsClassificationLevelLabel,
   htsReviewStatusLabel,
   htsValidationStatusLabel,
+  htsAutoApprovalStatusLabel,
+  type HtsAutoApprovalHistoryRecord,
+  type HtsAutoApprovalRecord,
   type HtsProductReviewPayload,
   type HtsReferenceCode,
 } from "@clearentry/shared";
@@ -19,7 +22,10 @@ import { Label } from "@/components/ui/label";
 import { ApiError } from "@/services/api";
 import {
   createProductHtsReview,
+  getProductHtsAutoApproval,
   getProductHtsReview,
+  overrideProductHtsAutoApproval,
+  reopenProductHtsAutoApproval,
   searchHtsCodes,
   updateHtsReview,
 } from "@/services/hts";
@@ -56,6 +62,12 @@ export function HtsClassificationReviewPage() {
   const [searchResults, setSearchResults] = useState<HtsReferenceCode[]>([]);
   const [searching, setSearching] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [autoApproval, setAutoApproval] = useState<HtsAutoApprovalRecord | null>(
+    null,
+  );
+  const [autoApprovalHistory, setAutoApprovalHistory] = useState<
+    HtsAutoApprovalHistoryRecord[]
+  >([]);
 
   const load = useCallback(async () => {
     if (!productId) return;
@@ -71,6 +83,14 @@ export function HtsClassificationReviewPage() {
         data.latestReview?.selectedHtsCode ?? data.product.htsCode ?? "",
       );
       setNotes(data.latestReview?.reviewNotes ?? "");
+      try {
+        const approval = await getProductHtsAutoApproval(productId);
+        setAutoApproval(approval.data);
+        setAutoApprovalHistory(approval.history);
+      } catch {
+        setAutoApproval(null);
+        setAutoApprovalHistory([]);
+      }
     } catch (err) {
       setError(
         err instanceof ApiError
@@ -209,6 +229,77 @@ export function HtsClassificationReviewPage() {
       <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
         {payload.disclaimer}
       </p>
+
+      {autoApproval ? (
+        <section className="space-y-2 rounded-xl border border-border bg-card p-4 shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-foreground">
+              HTS approval
+            </h2>
+            <StatusBadge
+              label={htsAutoApprovalStatusLabel(autoApproval.validationStatus)}
+              tone={
+                autoApproval.validationStatus === "auto_approved"
+                  ? "success"
+                  : "warning"
+              }
+            />
+          </div>
+          <p className="text-sm text-muted-foreground">{autoApproval.explanation}</p>
+          <dl className="grid gap-1 text-sm">
+            <div>Original HTS: {autoApproval.originalHtsCode ?? "—"}</div>
+            <div>Top recommendation: {autoApproval.recommendedHtsCode ?? "—"}</div>
+            {autoApproval.confidence != null ? (
+              <div>Confidence: {autoApproval.confidence}%</div>
+            ) : null}
+            <div>Official edition: {autoApproval.editionLabel ?? "—"}</div>
+            <div>
+              Approval method:{" "}
+              {autoApproval.approvalMethod === "automatic_top_match"
+                ? "Automatic"
+                : (autoApproval.approvalMethod ?? "—")}
+            </div>
+            <div>
+              Approval date:{" "}
+              {autoApproval.approvedAt
+                ? new Date(autoApproval.approvedAt).toLocaleString()
+                : "—"}
+            </div>
+            <div>
+              Validation details: {autoApproval.evidence.join("; ") || "—"}
+            </div>
+          </dl>
+          {autoApproval.validationStatus === "auto_approved" ? (
+            <div className="flex gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  void reopenProductHtsAutoApproval(productId).then(() => load());
+                }}
+              >
+                Reopen
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  void overrideProductHtsAutoApproval(productId).then(() =>
+                    load(),
+                  );
+                }}
+              >
+                Override
+              </Button>
+            </div>
+          ) : null}
+          {autoApprovalHistory.length > 0 ? (
+            <p className="text-xs text-muted-foreground">
+              Audit history: {autoApprovalHistory.length} event(s)
+            </p>
+          ) : null}
+        </section>
+      ) : null}
 
       <div className="grid gap-6 xl:grid-cols-2">
         <section className="space-y-3 rounded-xl border border-border bg-card p-4 shadow-sm">
