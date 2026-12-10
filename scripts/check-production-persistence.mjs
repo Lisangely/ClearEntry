@@ -122,6 +122,17 @@ mustContain(
   "product-web-research must dual-path Postgres",
 );
 
+const htsReviewsPostgresPath =
+  "apps/api/src/modules/hts/hts-reviews.postgres.ts";
+if (!fs.existsSync(path.join(repoRoot, htsReviewsPostgresPath))) {
+  failures.push(`${htsReviewsPostgresPath}: missing Postgres helper for HTS reviews`);
+}
+mustContain(
+  "apps/api/src/modules/hts/hts.service.ts",
+  /hts-reviews\.postgres/,
+  "hts.service must import HTS reviews Postgres helpers",
+);
+
 // Residual SQLite FTS usage is OK only behind the sqlite provider branch.
 warnIfContains(
   "apps/api/src/modules/hts/hybrid-semantic-search.service.ts",

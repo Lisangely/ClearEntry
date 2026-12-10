@@ -33,7 +33,7 @@ import {
   products,
   shipments,
 } from "../../database/schema";
-import { isPostgresProvider } from "../../database/postgres/pool";
+import { isPostgresProvider, requireEpochMs } from "../../database/postgres/pool";
 import { HttpError } from "../../lib/http-error";
 import { runSqliteTransactionAsync } from "../../lib/sqlite-transaction";
 import {
@@ -58,6 +58,19 @@ import {
   setActiveHtsEditionPostgres,
   updateHtsEditionPostgres,
 } from "./hts.postgres";
+import {
+  getClassificationReviewByIdPostgres,
+  getLatestClassificationReviewByProductIdPostgres,
+  insertHtsClassificationReviewPostgres,
+  listClassificationReviewsByProductIdPostgres,
+  listProductsForShipmentPostgres,
+  loadProductByIdPostgres,
+  loadProductWithShipmentAndSourceDocPostgres,
+  mapReviewPg,
+  requireShipmentExistsPostgres,
+  updateHtsClassificationReviewPostgres,
+  updateProductHtsCodePostgres,
+} from "./hts-reviews.postgres";
 import { validateHtsCodeAgainstReference } from "./hts-validation";
 
 /** Free 512Mi: keep insert batches small and yield so healthchecks stay green. */
@@ -943,6 +956,26 @@ export function createHtsService(options?: {
     async getProductReview(productId: string): Promise<{
       data: HtsProductReviewPayload;
     }> {
+      if (isPostgresProvider()) {
+        const product =
+          await loadProductWithShipmentAndSourceDocPostgres(productId);
+        const validation = await validateCode({
+          htsCode: product.htsCode,
+          productDescription: product.description,
+        });
+        const reviewRows =
+          await listClassificationReviewsByProductIdPostgres(productId);
+        return {
+          data: {
+            product,
+            validation,
+            latestReview: reviewRows[0] ? mapReviewPg(reviewRows[0]) : null,
+            reviewHistory: reviewRows.map(mapReviewPg),
+            disclaimer: HTS_CLASSIFICATION_DISCLAIMER,
+          },
+        };
+      }
+
       const productRows = await database
         .select({
           product: products,
@@ -996,6 +1029,49 @@ export function createHtsService(options?: {
 
     async createProductReview(productId: string, input: CreateHtsReviewInput) {
       const parsed = createHtsReviewSchema.parse(input);
+      if (isPostgresProvider()) {
+        const product = await loadProductByIdPostgres(productId);
+        const selectedCode =
+          parsed.selectedHtsCode !== undefined
+            ? parsed.selectedHtsCode
+            : product.htsCode;
+        const validation = await validateCode({
+          htsCode: selectedCode,
+          productDescription: product.description,
+        });
+        const edition = await activeOrLatestEdition();
+        const now = new Date();
+        const reviewStatus =
+          parsed.flagForAdditionalReview || parsed.reviewStatus === "flagged"
+            ? "flagged"
+            : (parsed.reviewStatus ?? "draft");
+        const id = createId();
+        await insertHtsClassificationReviewPostgres({
+          id,
+          productId: product.id,
+          shipmentId: product.shipmentId,
+          originalHtsCode: product.htsCode,
+          selectedHtsCode: selectedCode,
+          validationStatus: validation.status,
+          reviewStatus,
+          reviewNotes: parsed.reviewNotes ?? null,
+          flaggedForAdditionalReview: Boolean(
+            parsed.flagForAdditionalReview || reviewStatus === "flagged",
+          ),
+          referenceEditionId: edition?.id ?? null,
+          referenceEditionLabel: edition?.editionLabel ?? null,
+          confirmedAt: reviewStatus === "confirmed" ? now : null,
+          reviewerIdentifier: null,
+          createdAt: now,
+          updatedAt: now,
+        });
+        if (reviewStatus === "confirmed" && selectedCode) {
+          await updateProductHtsCodePostgres(product.id, selectedCode, now);
+        }
+        const created = await getClassificationReviewByIdPostgres(id);
+        return { data: mapReviewPg(created) };
+      }
+
       const productRows = await database
         .select()
         .from(products)
@@ -1062,6 +1138,60 @@ export function createHtsService(options?: {
 
     async updateReview(reviewId: string, input: UpdateHtsReviewInput) {
       const parsed = updateHtsReviewSchema.parse(input);
+      if (isPostgresProvider()) {
+        const existing = await getClassificationReviewByIdPostgres(reviewId);
+        const product = await loadProductByIdPostgres(existing.product_id);
+        const selectedCode =
+          parsed.selectedHtsCode !== undefined
+            ? parsed.selectedHtsCode
+            : existing.selected_hts_code;
+        const validation = await validateCode({
+          htsCode: selectedCode,
+          productDescription: product.description,
+        });
+        const edition = await activeOrLatestEdition();
+        const now = new Date();
+        const reviewStatus =
+          parsed.flagForAdditionalReview || parsed.reviewStatus === "flagged"
+            ? "flagged"
+            : (parsed.reviewStatus ?? existing.review_status);
+        const flaggedForAdditionalReview =
+          parsed.flagForAdditionalReview !== undefined
+            ? Boolean(parsed.flagForAdditionalReview)
+            : reviewStatus === "flagged" ||
+              Number(existing.flagged_for_additional_review) === 1;
+        const existingConfirmedAt =
+          existing.confirmed_at != null
+            ? new Date(requireEpochMs(existing.confirmed_at))
+            : null;
+        await updateHtsClassificationReviewPostgres({
+          reviewId,
+          selectedHtsCode: selectedCode,
+          validationStatus: validation.status,
+          reviewStatus,
+          reviewNotes:
+            parsed.reviewNotes !== undefined
+              ? parsed.reviewNotes
+              : existing.review_notes,
+          flaggedForAdditionalReview,
+          referenceEditionId:
+            edition?.id ?? existing.reference_edition_id,
+          referenceEditionLabel:
+            edition?.editionLabel ?? existing.reference_edition_label,
+          confirmedAt:
+            reviewStatus === "confirmed" ? (existingConfirmedAt ?? now) : null,
+          updatedAt: now,
+        });
+        if (
+          (reviewStatus === "confirmed" || parsed.applySelectedCodeToProduct) &&
+          selectedCode
+        ) {
+          await updateProductHtsCodePostgres(product.id, selectedCode, now);
+        }
+        const updated = await getClassificationReviewByIdPostgres(reviewId);
+        return { data: mapReviewPg(updated) };
+      }
+
       const existingRows = await database
         .select()
         .from(htsClassificationReviews)
@@ -1147,6 +1277,80 @@ export function createHtsService(options?: {
     async getShipmentSummary(shipmentId: string): Promise<{
       data: HtsShipmentSummary;
     }> {
+      if (isPostgresProvider()) {
+        await requireShipmentExistsPostgres(shipmentId);
+        const edition = await activeOrLatestEdition();
+        const productRows =
+          await listProductsForShipmentPostgres(shipmentId);
+
+        const summaryProducts = [];
+        let withHtsCodes = 0;
+        let missingHtsCodes = 0;
+        let invalidReferenceCodes = 0;
+        let needsReview = 0;
+        let confirmedClassifications = 0;
+
+        for (const product of productRows) {
+          const validation = await validateCode({
+            htsCode: product.htsCode,
+            productDescription: product.description,
+          });
+          const latestReviewRow =
+            await getLatestClassificationReviewByProductIdPostgres(product.id);
+          const latestReview = latestReviewRow
+            ? mapReviewPg(latestReviewRow)
+            : null;
+
+          if (product.htsCode?.trim()) withHtsCodes += 1;
+          if (validation.status === "missing_hts_code") missingHtsCodes += 1;
+          if (
+            validation.status === "invalid_format" ||
+            validation.status === "code_not_found"
+          ) {
+            invalidReferenceCodes += 1;
+          }
+          if (
+            validation.status === "needs_classification_review" ||
+            validation.status === "reference_data_unavailable" ||
+            latestReview?.reviewStatus === "flagged" ||
+            latestReview?.flaggedForAdditionalReview
+          ) {
+            needsReview += 1;
+          }
+          if (latestReview?.reviewStatus === "confirmed") {
+            confirmedClassifications += 1;
+          }
+
+          summaryProducts.push({
+            productId: product.id,
+            sku: product.sku,
+            description: product.description,
+            htsCode: product.htsCode,
+            officialDescription: validation.reference?.description ?? null,
+            validationStatus: validation.status,
+            reviewStatus: latestReview?.reviewStatus ?? null,
+            flaggedForAdditionalReview: Boolean(
+              latestReview?.flaggedForAdditionalReview,
+            ),
+            latestReviewId: latestReview?.id ?? null,
+          });
+        }
+
+        return {
+          data: {
+            totalProducts: productRows.length,
+            withHtsCodes,
+            missingHtsCodes,
+            invalidReferenceCodes,
+            needsReview,
+            confirmedClassifications,
+            referenceEdition: edition,
+            referenceDataAvailable: Boolean(edition),
+            products: summaryProducts,
+          },
+        };
+      }
+
       const shipmentRows = await database
         .select({ id: shipments.id })
         .from(shipments)

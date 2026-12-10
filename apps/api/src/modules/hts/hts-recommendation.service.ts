@@ -53,6 +53,7 @@ import {
   updateProductHtsCodePostgres,
   updateRecommendationCandidateReviewPostgres,
 } from "./hts-recommendation.postgres";
+import { insertHtsClassificationReviewPostgres } from "./hts-reviews.postgres";
 import {
   getActiveHtsEditionPostgres,
   getHtsCodeByIdPostgres,
@@ -1166,15 +1167,16 @@ export function createHtsRecommendationService(options?: {
 
       const reviewId = createId();
       const now = new Date();
-      try {
-        await database.insert(htsClassificationReviews).values({
+      const reviewStatus = input.applyToProduct === true ? "confirmed" : "draft";
+      if (isPostgresProvider()) {
+        await insertHtsClassificationReviewPostgres({
           id: reviewId,
           productId: product.id,
           shipmentId: shipment.id,
           originalHtsCode: product.htsCode,
           selectedHtsCode: input.selectedHtsCode,
           validationStatus: validation.status,
-          reviewStatus: input.applyToProduct === true ? "confirmed" : "draft",
+          reviewStatus,
           reviewNotes: notesParts.filter(Boolean).join(" "),
           flaggedForAdditionalReview: false,
           referenceEditionId: run.htsEditionId || null,
@@ -1184,8 +1186,28 @@ export function createHtsRecommendationService(options?: {
           createdAt: now,
           updatedAt: now,
         });
-      } catch {
-        // Classification reviews remain SQLite-backed; confirmation must still succeed.
+      } else {
+        try {
+          await database.insert(htsClassificationReviews).values({
+            id: reviewId,
+            productId: product.id,
+            shipmentId: shipment.id,
+            originalHtsCode: product.htsCode,
+            selectedHtsCode: input.selectedHtsCode,
+            validationStatus: validation.status,
+            reviewStatus,
+            reviewNotes: notesParts.filter(Boolean).join(" "),
+            flaggedForAdditionalReview: false,
+            referenceEditionId: run.htsEditionId || null,
+            referenceEditionLabel: run.htsEditionLabel,
+            confirmedAt: input.applyToProduct === true ? now : null,
+            reviewerIdentifier: null,
+            createdAt: now,
+            updatedAt: now,
+          });
+        } catch {
+          // Local SQLite path may lack migration; confirmation must still succeed.
+        }
       }
 
       let verifiedClassificationId: string | null = null;
