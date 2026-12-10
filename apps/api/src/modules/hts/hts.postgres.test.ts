@@ -1,11 +1,72 @@
 import { describe, expect, it } from "vitest";
 import {
+  mapAssignedValidationRow,
+  mapRecommendationRunRow,
+} from "./hts-recommendation.postgres";
+import {
   mapEditionRow,
   type HtsCodeIndexRow,
   type HtsEditionRow,
 } from "./hts.postgres";
 
 describe("hts.postgres mappers", () => {
+  it("maps recommendation run epochs and null edition", () => {
+    const mapped = mapRecommendationRunRow({
+      id: "run_1",
+      product_id: "prod_1",
+      shipment_id: "ship_1",
+      hts_edition_id: null,
+      search_query: "tablet cover",
+      input_attributes_json: "{}",
+      algorithm_version: "local-v2",
+      status: "completed",
+      questions_json: "[]",
+      product_understanding_json: null,
+      other_results_json: "[]",
+      created_at: "1765371678000",
+    });
+    expect(mapped.productId).toBe("prod_1");
+    expect(mapped.htsEditionId).toBeNull();
+    expect(mapped.createdAt.toISOString()).toBe(
+      new Date(1765371678000).toISOString(),
+    );
+  });
+
+  it("maps assigned validation bigint flags", () => {
+    const mapped = mapAssignedValidationRow({
+      id: "val_1",
+      product_id: "prod_1",
+      shipment_id: "ship_1",
+      submitted_hts_code: "9019.10.20.35",
+      normalized_submitted_code: "9019102035",
+      official_description: "Powered by AC adapter",
+      hierarchy_path: "9019 › 9019.10 › 9019.10.20 › 9019.10.20.35",
+      status: "insufficient_information",
+      explanation: "Needs more information",
+      supporting_evidence_json: "[]",
+      conflicting_characteristics_json: "[]",
+      missing_information_json: "[]",
+      official_sources_json: "[]",
+      code_kind: "ordinary_merchandise",
+      exists_in_edition: 1,
+      is_complete_statistical: 1,
+      alternatives_json: "[]",
+      document_hts_code: "9019.10.20.35",
+      hts_edition_id: "edt_1",
+      hts_edition_label: "2026 HTS Revision 23",
+      import_date: null,
+      algorithm_version: "assigned-hts-validation-v2",
+      decision: "pending",
+      decision_notes: null,
+      selected_alternative_code: null,
+      validated_at: "1765371678000",
+      updated_at: "1765371678000",
+    });
+    expect(mapped.existsInEdition).toBe(true);
+    expect(mapped.isCompleteStatistical).toBe(true);
+    expect(mapped.status).toBe("insufficient_information");
+  });
+
   it("keeps index row shape usable by buildHtsIndexRow", () => {
     const row: HtsCodeIndexRow = {
       id: "code_1",
