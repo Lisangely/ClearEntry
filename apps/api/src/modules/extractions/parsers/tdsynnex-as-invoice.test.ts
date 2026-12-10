@@ -97,15 +97,22 @@ describe("TD Synnex packing PDF uploaded as commercial_invoice", () => {
     expect(mouse?.countryOfOrigin).toBe("CN");
   });
 
-  it("structureFromOcrText still recovers TD Synnex as customs from commercial_invoice", () => {
+  it("structureFromOcrText keeps TD Synnex commercial_invoice on invoice lines", () => {
     const result = structureFromOcrText({
       combinedText: SAMPLE,
       documentType: "commercial_invoice",
       originalFilename: "1stBatch_TDSynnex_Oct26_ExportCopy_111826_3.pdf",
       format: "pdf",
     });
-    expect(result.extractionKind).toBe("customs_product_list");
-    expect(result.packingList?.lines.length).toBeGreaterThanOrEqual(5);
+    // Invoice Review reads invoice.lines — do not reclassify to customs.
+    expect(result.extractionKind).toBe("commercial_invoice");
+    expect(result.invoice.lines.length).toBeGreaterThanOrEqual(5);
+    expect(result.invoice.lines[0]?.description).toMatch(/mouse/i);
+    expect(
+      result.warnings.some(
+        (warning) => warning.code === "packing_columns_on_invoice",
+      ),
+    ).toBe(true);
   });
 
   it("flags empty commercial_invoice PDF results for embedded fallback", () => {

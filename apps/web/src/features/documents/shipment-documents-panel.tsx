@@ -537,6 +537,11 @@ export function ShipmentDocumentsPanel({
   }
 
   function reviewPath(document: ShipmentDocument) {
+    const latest = latestByDocument[document.id];
+    const kind = latest?.extractionKind ?? document.documentType;
+    if (kind === "packing_list" || kind === "customs_product_list") {
+      return `/shipments/${shipment.id}/documents/${document.id}/packing-review`;
+    }
     if (
       document.documentType === "packing_list" ||
       document.documentType === "customs_product_list"
@@ -544,6 +549,8 @@ export function ShipmentDocumentsPanel({
       return `/shipments/${shipment.id}/documents/${document.id}/packing-review`;
     }
     if (
+      kind === "bill_of_lading" ||
+      kind === "air_waybill" ||
       document.documentType === "bill_of_lading" ||
       document.documentType === "air_waybill"
     ) {

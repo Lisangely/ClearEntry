@@ -330,15 +330,120 @@ export function structureFromOcrText(
     text: combinedText,
     filename: input.originalFilename,
   });
+  const liquidationStyleUpload =
+    /liquidation|customs.?product|product.?schedule/i.test(
+      input.originalFilename ?? "",
+    );
 
-  // Liquidation / product-schedule PDFs are often uploaded as commercial_invoice
-  // in the UI. Route them through the customs text path so missing-row recovery
-  // and Ext.Bid/COO/HTS cell recovery still run.
-  if (
-    kind === "packing_list" ||
-    kind === "customs_product_list" ||
-    (kind === "commercial_invoice" && useCustomsSchedule)
-  ) {
+  // Commercial invoice uploads of TD Synnex / bid-export PDFs must keep the
+  // invoice extraction shape — Invoice Review only reads invoice.lines. Prefer
+  // packing-column invoice parsers first; fall back to customs for Liquidation
+  // filenames or when invoice lines stay empty.
+  if (kind === "commercial_invoice" && useCustomsSchedule) {
+    if (!liquidationStyleUpload) {
+      const invoiceParsed = extractInvoiceFromPdfText(
+        combinedText,
+        parseOptions,
+      );
+      if (invoiceParsed.invoice.lines.length > 0) {
+        const hasHeaderSignal = Boolean(
+          invoiceParsed.invoice.invoiceNumber ||
+            invoiceParsed.invoice.supplier ||
+            invoiceParsed.invoice.consignee ||
+            invoiceParsed.invoice.invoiceTotal != null ||
+            invoiceParsed.invoice.purchaseOrderReference,
+        );
+        const blockingErrors = invoiceParsed.errors.filter(
+          (issue) =>
+            issue.code !== "table_not_detected" ||
+            (!hasHeaderSignal && invoiceParsed.invoice.lines.length === 0),
+        );
+        return {
+          provider: "browser_ocr",
+          format,
+          status:
+            blockingErrors.length > 0 &&
+            invoiceParsed.invoice.lines.length === 0
+              ? "failed"
+              : "ready_for_review",
+          extractionKind: "commercial_invoice",
+          invoice: invoiceParsed.invoice,
+          packingList: null,
+          transport: null,
+          warnings: [
+            ...ocrWarnings,
+            {
+              code: "packing_columns_on_invoice",
+              message:
+                "Packing / bid-export columns detected on commercial_invoice upload — product rows kept on Invoice Review.",
+              severity: "warning" as const,
+            },
+            ...invoiceParsed.warnings,
+            ...invoiceParsed.errors
+              .filter((issue) => !blockingErrors.includes(issue))
+              .map((issue) => ({ ...issue, severity: "warning" as const })),
+          ],
+          errors: blockingErrors,
+          missingFields: invoiceParsed.missingFields,
+          rawTextExcerpt: combinedText.slice(0, 4000),
+          modelId: `browser-ocr:${env.ocrLanguage}`,
+          textExtractionMethod: "local_ocr",
+          ocrPages,
+        };
+      }
+    }
+
+    const customs = extractCustomsProductListFromText(
+      combinedText,
+      input.documentId,
+      input.originalFilename,
+    );
+    const tableMisses = customs.errors.filter(
+      (issue) => issue.code === "table_not_detected",
+    );
+    const blockingErrors = customs.errors.filter(
+      (issue) => issue.code !== "table_not_detected",
+    );
+    return {
+      provider: "browser_ocr",
+      format,
+      status: "ready_for_review",
+      extractionKind: "customs_product_list",
+      invoice: emptyInvoiceResult(),
+      packingList: customs.packingList,
+      transport: null,
+      warnings: [
+        ...ocrWarnings,
+        {
+          code: "detected_customs_product_list",
+          message:
+            "Liquidation / product schedule detected from commercial_invoice upload — using customs product list extraction.",
+          severity: "warning" as const,
+        },
+        ...customs.warnings,
+        ...tableMisses.map((issue) => ({
+          ...issue,
+          severity: "warning" as const,
+          message:
+            customs.packingList.lines.length === 0
+              ? `${issue.message} Open Review to enter product rows manually.`
+              : issue.message,
+        })),
+        ...blockingErrors.map((issue) => ({
+          ...issue,
+          severity: "warning" as const,
+        })),
+      ],
+      errors: [],
+      missingFields: customs.missingFields,
+      rawTextExcerpt: combinedText.slice(0, 4000),
+      modelId: `browser-ocr:${env.ocrLanguage}`,
+      textExtractionMethod: "local_ocr",
+      ocrPages,
+    };
+  }
+
+  if (kind === "packing_list" || kind === "customs_product_list") {
     if (useCustomsSchedule) {
       const customs = extractCustomsProductListFromText(
         combinedText,
@@ -366,9 +471,7 @@ export function structureFromOcrText(
           {
             code: "detected_customs_product_list",
             message:
-              kind === "commercial_invoice"
-                ? "Liquidation / product schedule detected from commercial_invoice upload — using customs product list extraction."
-                : "Document treated as Customs Product List / Product Schedule (not a Packing List).",
+              "Document treated as Customs Product List / Product Schedule (not a Packing List).",
             severity: "warning" as const,
           },
           ...customs.warnings,
