@@ -503,6 +503,94 @@ function detectDirectProduct(description: string): {
       missing: ["material", "adjustability"],
     };
   }
+
+  // Stainless / steel kitchen utensils & kitchenware (not vacuum bottles).
+  const kitchenArticle =
+    tokenSet.has("kitchen") ||
+    tokenSet.has("kitchenware") ||
+    tokenSet.has("utensil") ||
+    tokenSet.has("utensils") ||
+    tokenSet.has("tableware") ||
+    tokenSet.has("cookware");
+  const stainlessOrSteel =
+    tokenSet.has("stainless") ||
+    text.includes("stainless steel") ||
+    (tokenSet.has("steel") && kitchenArticle);
+  if (kitchenArticle && stainlessOrSteel) {
+    return {
+      mainProductType: "Kitchen utensil or household article of metal",
+      primaryFunction: "Food preparation, cooking, or table use",
+      categories: ["household_products", "metal_articles"],
+      preferHeadingPrefixes: ["7323", "8215", "8211", "8210"],
+      avoidDescriptionTerms: [
+        "tableware and kitchenware of plastics",
+        "of plastics",
+        "vacuum flask",
+        "vacuum vessel",
+        "ingots",
+        "bars and rods of stainless steel",
+      ],
+      missing: ["exact article form (fork, spoon, pan, etc.)", "coated vs uncoated"],
+      identityTokensTrusted: true,
+      keywordRoles: [
+        {
+          token: "stainless",
+          role: "technical",
+          note: "Material cue for base-metal kitchen/household articles.",
+        },
+        {
+          token: "kitchen",
+          role: "core_noun",
+          note: "Use context for household/kitchen articles, not industrial steel shapes.",
+        },
+      ],
+    };
+  }
+
+  // Decorative / LED lighting — do not treat bare "light" as product identity alone.
+  const lightingNoun =
+    tokenSet.has("lamp") ||
+    tokenSet.has("lighting") ||
+    tokenSet.has("luminaire") ||
+    tokenSet.has("fixture") ||
+    (tokenSet.has("light") &&
+      (tokenSet.has("decorative") ||
+        tokenSet.has("led") ||
+        tokenSet.has("string") ||
+        tokenSet.has("fairy") ||
+        tokenSet.has("desk") ||
+        tokenSet.has("table")));
+  if (lightingNoun) {
+    return {
+      mainProductType: "Lighting fitting, lamp, or decorative light",
+      primaryFunction: "Illumination or decorative lighting",
+      categories: ["household_products", "electronic_accessories"],
+      preferHeadingPrefixes: ["9405", "8539", "8541"],
+      avoidDescriptionTerms: [
+        "light oils",
+        "lighthouse",
+        "cigarette lighters",
+        "lighter fluid",
+        "traffic control",
+        "signaling",
+        "photocathode",
+      ],
+      missing: [
+        "whether LED vs filament/discharge",
+        "indoor decorative vs general luminaire",
+        "complete fitting vs bulb/module only",
+      ],
+      identityTokensTrusted: true,
+      keywordRoles: [
+        {
+          token: "light",
+          role: "core_noun",
+          note: "Interpreted as illumination/lighting because decorative/LED/fixture context is present.",
+        },
+      ],
+    };
+  }
+
   return null;
 }
 

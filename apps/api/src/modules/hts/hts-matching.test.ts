@@ -292,6 +292,13 @@ describe("hts matching", () => {
         notes: "Document HS Tariff: 3926.90.9985",
       }),
     ).toBe("3926909985");
+    expect(
+      extractDocumentHtsHint(
+        {},
+        null,
+        "Document HTS 8302.50.0000 preserved for comparison (not auto-applied).",
+      ),
+    ).toBe("8302500000");
     expect(extractDocumentHtsHint({}, "3926.90.9985")).toBe("3926909985");
     expect(extractDocumentHtsHint({}, "LCD-24")).toBeNull();
   });
