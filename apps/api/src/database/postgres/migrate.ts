@@ -47,6 +47,39 @@ function isDuplicateSchemaError(error: unknown) {
   return code === "42P07" || code === "42710" || code === "42701";
 }
 
+async function safeRollback(client: pg.PoolClient) {
+  try {
+    await client.query("ROLLBACK");
+  } catch {
+    // No open transaction — ignore.
+  }
+}
+
+async function recordMigration(
+  client: pg.PoolClient,
+  entry: { tag: string; when: number },
+) {
+  await client.query(
+    `INSERT INTO "__drizzle_migrations" (hash, created_at)
+     SELECT $1, $2
+     WHERE NOT EXISTS (
+       SELECT 1 FROM "__drizzle_migrations" WHERE hash = $1
+     )`,
+    [entry.tag, entry.when],
+  );
+}
+
+/**
+ * Beta DBs may already have 0001_init applied outside this journal.
+ * Detect the core domain table so we can skip re-running the huge bootstrap SQL.
+ */
+async function isBootstrapSchemaPresent(client: pg.PoolClient) {
+  const result = await client.query<{ present: boolean }>(
+    `SELECT to_regclass('public.shipments') IS NOT NULL AS present`,
+  );
+  return Boolean(result.rows[0]?.present);
+}
+
 export async function migratePostgres(pool: pg.Pool) {
   const client = await pool.connect();
   try {
@@ -56,6 +89,17 @@ export async function migratePostgres(pool: pg.Pool) {
 
     for (const entry of journal.entries) {
       if (applied.has(entry.tag)) {
+        continue;
+      }
+
+      // Skip re-applying bootstrap when the schema already exists but the
+      // journal row is missing (common after manual/partial Supabase setup).
+      if (entry.tag === "0001_init" && (await isBootstrapSchemaPresent(client))) {
+        console.warn(
+          `Postgres migration ${entry.tag} skipped: shipments table already present; recording journal.`,
+        );
+        await recordMigration(client, entry);
+        applied.add(entry.tag);
         continue;
       }
 
@@ -73,10 +117,12 @@ export async function migratePostgres(pool: pg.Pool) {
           [entry.tag, entry.when],
         );
         console.log(`Applied postgres migration ${entry.tag}`);
+        applied.add(entry.tag);
       } catch (error) {
-        // Beta DBs may already have 0001_init applied outside this journal.
-        // Treat duplicate schema objects as "already applied" and record the tag
-        // so incremental migrations (0002+) can proceed on boot.
+        // Multi-statement scripts leave the session in an aborted transaction
+        // after a duplicate-object error — ROLLBACK before recording.
+        await safeRollback(client);
+
         if (isDuplicateSchemaError(error)) {
           const code =
             error && typeof error === "object" && "code" in error
@@ -85,14 +131,7 @@ export async function migratePostgres(pool: pg.Pool) {
           console.warn(
             `Postgres migration ${entry.tag} already present (${code}); recording and continuing.`,
           );
-          await client.query(
-            `INSERT INTO "__drizzle_migrations" (hash, created_at)
-             SELECT $1, $2
-             WHERE NOT EXISTS (
-               SELECT 1 FROM "__drizzle_migrations" WHERE hash = $1
-             )`,
-            [entry.tag, entry.when],
-          );
+          await recordMigration(client, entry);
           applied.add(entry.tag);
           continue;
         }

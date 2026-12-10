@@ -144,6 +144,47 @@ mustContain(
   /isDuplicateSchemaError|42710/,
   "Postgres migrate must tolerate already-applied schema (duplicate objects) for beta boot",
 );
+mustContain(
+  "apps/api/src/database/postgres/migrate.ts",
+  /ROLLBACK/,
+  "Postgres migrate must ROLLBACK aborted txn before recording skipped migrations (25P02)",
+);
+mustContain(
+  "apps/api/src/database/postgres/migrate.ts",
+  /to_regclass|isBootstrapSchemaPresent|shipments/,
+  "Postgres migrate must skip 0001_init when bootstrap schema already present",
+);
+
+// --- Stage 5 storage: supabase path must be fail-closed ---
+mustContain(
+  "apps/api/src/storage/index.ts",
+  /STORAGE_PROVIDER=supabase|storageProvider === ["']supabase["']/,
+  "document storage must branch on STORAGE_PROVIDER=supabase",
+);
+mustContain(
+  "apps/api/src/storage/index.ts",
+  /SUPABASE_URL|supabaseUrl/,
+  "supabase storage must require SUPABASE_URL / service role",
+);
+mustContain(
+  "apps/api/src/storage/supabase-object-storage.ts",
+  /createSupabaseObjectStorage|storage\.from/,
+  "supabase object storage module must exist",
+);
+
+// Stage 6: extraction jobs already dual-path; keep the guard.
+mustContain(
+  "apps/api/src/modules/extractions/extraction-jobs.service.ts",
+  /isPostgresProvider/,
+  "extraction jobs must dual-path Postgres (no durable job state on SQLite in beta)",
+);
+
+// Known leftover — warn until diagnostics dual-path lands.
+warnIfContains(
+  "apps/api/src/modules/extractions/diagnostics/diagnostics.service.ts",
+  /db as defaultDb/,
+  "diagnostics still SQLite-default (Stage leftover; not dual-path yet)",
+);
 
 // --- CCP-65 business modules must dual-path Postgres ---
 const ccp65Modules = [
