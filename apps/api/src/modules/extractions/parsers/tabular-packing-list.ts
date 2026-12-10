@@ -8,6 +8,7 @@ import { parseMajorAmount } from "./money-parse";
 import { divideDecimal, preserveHtsCode } from "./decimal-divide";
 import type { TabularParseContext } from "./tabular-invoice";
 import { REPEATED_PRODUCT_NAME_NOTE } from "./tabular-invoice";
+import { consolidateExtractedLines } from "./consolidate-source-rows";
 
 const HEADER_ALIASES: Record<string, string[]> = {
   packingListNumber: [
@@ -520,6 +521,13 @@ export function parseTabularPackingList(
       ];
     }
   }
+
+  const consolidated = consolidateExtractedLines(lines, {
+    rowMeta: context.rowMeta,
+    rowNumbers: context.rowNumbers,
+  });
+  lines.splice(0, lines.length, ...consolidated.lines);
+  warnings.push(...consolidated.warnings);
 
   const packingList: ExtractedPackingList = {
     packingListNumber,

@@ -957,6 +957,15 @@ export function InvoiceExtractionReviewPage() {
                 ) : null}
               </div>
 
+              <p className="text-sm text-muted-foreground">
+                Products proposed for import:{" "}
+                {lines.filter((line) => line.selected !== false).length}. Detail
+                rows: {lines.filter((line) => line.rowRole === "detail").length}.
+                Subtotals detected:{" "}
+                {lines.filter((line) => line.rowRole === "summary").length}.
+                Consolidated products:{" "}
+                {lines.filter((line) => line.rowRole === "consolidated").length}.
+              </p>
               <div className="overflow-x-auto">
                 <table className="min-w-full text-left text-sm">
                   <thead className="bg-muted/60">
@@ -973,6 +982,7 @@ export function InvoiceExtractionReviewPage() {
                       <th className="px-2 py-2">UOM</th>
                       <th className="px-2 py-2">Unit price</th>
                       <th className="px-2 py-2">Line total</th>
+                      <th className="px-2 py-2">Row Role</th>
                       <th className="px-2 py-2">Status</th>
                       <th className="px-2 py-2" />
                     </tr>
@@ -1257,8 +1267,45 @@ export function InvoiceExtractionReviewPage() {
                               ) : null}
                             </SourceCell>
                           </td>
+                          <td className="px-2 py-2 text-xs">
+                            {line.rowRole ?? "product"}
+                            {line.consolidationNote ? (
+                              <p className="mt-1 text-[11px] text-muted-foreground">
+                                {line.consolidationNote}
+                              </p>
+                            ) : null}
+                            {line.rowRole === "consolidated" && line.sourceRowNumbers?.length ? (
+                              <details className="mt-1">
+                                <summary>Original Excel rows</summary>
+                                <ul className="list-disc pl-4">
+                                  {line.sourceRowNumbers.map((rowNumber) => {
+                                    const detail = lines.find(
+                                      (candidate) =>
+                                        candidate.sourceRowNumber === rowNumber &&
+                                        candidate.rowRole === "detail",
+                                    );
+                                    return (
+                                      <li key={rowNumber}>
+                                        Row {rowNumber}: qty {detail?.quantity ?? "—"}, extended{" "}
+                                        {detail?.lineTotal ?? "—"}, HTS{" "}
+                                        {detail?.documentHtsCode ?? "—"}
+                                      </li>
+                                    );
+                                  })}
+                                  {line.summaryRowNumber ? (
+                                    <li>
+                                      Summary row {line.summaryRowNumber}
+                                      {line.summaryHtsCode
+                                        ? `, HTS ${line.summaryHtsCode}`
+                                        : ""}
+                                    </li>
+                                  ) : null}
+                                </ul>
+                              </details>
+                            ) : null}
+                          </td>
                           <td className="px-2 py-2 text-xs text-muted-foreground">
-                            {statusLabel}
+                            {line.importStatus ?? statusLabel}
                           </td>
                           <td className="px-2 py-2">
                             {canEdit ? (

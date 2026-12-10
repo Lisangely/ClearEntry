@@ -274,6 +274,15 @@ export const extractedLineSchema = z.object({
   repeatedNameNote: z.string().nullable().optional(),
   importStatus: z.string().nullable().optional(),
   importWarnings: z.array(z.string()).optional(),
+  /** product, detail, summary, consolidated, or uncertain_summary. */
+  rowRole: z
+    .enum(["product", "detail", "summary", "consolidated", "uncertain_summary"])
+    .nullable()
+    .optional(),
+  sourceRowNumbers: z.array(z.number().int().positive()).optional(),
+  summaryRowNumber: z.number().int().positive().nullable().optional(),
+  summaryHtsCode: z.string().nullable().optional(),
+  consolidationNote: z.string().nullable().optional(),
 });
 export type ExtractedLine = z.infer<typeof extractedLineSchema>;
 

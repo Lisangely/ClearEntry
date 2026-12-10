@@ -15,6 +15,7 @@ export function extractPackingListFromWorkbook(buffer: Buffer) {
       rowNumbers: sheet.rowNumbers,
       worksheetName: sheet.sheetName,
       worksheetIndex: sheet.sheetIndex,
+      rowMeta: sheet.rowMeta,
     });
     return {
       ...parsed,

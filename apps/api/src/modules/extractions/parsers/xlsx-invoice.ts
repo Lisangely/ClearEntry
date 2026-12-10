@@ -32,6 +32,7 @@ export function extractInvoiceFromWorkbook(buffer: Buffer) {
       rowNumbers: sheet.rowNumbers,
       worksheetName: sheet.sheetName,
       worksheetIndex: sheet.sheetIndex,
+      rowMeta: sheet.rowMeta,
     });
     const csvPreview = sheet.rows
       .slice(0, 40)

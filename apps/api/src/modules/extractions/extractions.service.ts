@@ -1113,7 +1113,7 @@ export function createExtractionsService(options?: {
           unitPrice: toMinorUnits(line.unitPrice!),
           grossWeight: null,
           netWeight: null,
-          notes: note,
+          notes: line.consolidationNote ? `${note}. ${line.consolidationNote}` : note,
           sourceDocumentId: existing.extraction.documentId,
           sourceExtractionId: existing.extraction.id,
           sourceLineKey: line.lineKey,
@@ -1485,7 +1485,9 @@ export function createExtractionsService(options?: {
           grossWeight: line.grossWeight ?? null,
           netWeight: line.netWeight ?? null,
           notes:
-            `${baseNote}.${priceNote}${extBidNote}${uomNote}${sectionNote}${docHtsNote}${skuNote}`.trim(),
+            `${baseNote}.${priceNote}${extBidNote}${uomNote}${sectionNote}${docHtsNote}${skuNote}${
+              line.consolidationNote ? ` ${line.consolidationNote}` : ""
+            }`.trim(),
           sourceDocumentId: existing.extraction.documentId,
           sourceExtractionId: existing.extraction.id,
           sourceLineKey: line.lineKey,

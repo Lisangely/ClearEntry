@@ -176,10 +176,15 @@ describe("Excel row parsing audit", () => {
     );
   });
 
-  it("parses header row 2, 61 product rows, and three distinct barcode scanner rows", () => {
+  it("parses header row 2, excludes summaries, and consolidates compatible detail rows", () => {
     const parsed = extractInvoiceFromWorkbook(liveBuffer());
     expect(parsed.errors.filter((error) => error.code === "no_lines")).toHaveLength(0);
-    expect(parsed.invoice.lines).toHaveLength(61);
+    const importable = parsed.invoice.lines.filter((line) => line.selected !== false);
+    expect(importable).toHaveLength(36);
+    expect(parsed.invoice.lines.filter((line) => line.rowRole === "summary")).toHaveLength(11);
+    expect(parsed.invoice.lines.some((line) => line.sourceRowNumber === 65 && line.rowRole === "summary" && line.selected === false)).toBe(true);
+    expect(parsed.invoice.lines.some((line) => line.sourceRowNumber === 61)).toBe(false);
+    expect(parsed.invoice.lines.some((line) => line.sourceRowNumber === 66)).toBe(false);
     expect(
       parsed.warnings.some(
         (warning) =>
@@ -205,29 +210,43 @@ describe("Excel row parsing audit", () => {
     const scanners = parsed.invoice.lines.filter((line) =>
       /barcode scanner/i.test(line.productName ?? line.description ?? ""),
     );
-    expect(scanners).toHaveLength(3);
-    expect(scanners.map((line) => line.sourceRowNumber)).toEqual([63, 64, 65]);
-    expect(scanners.map((line) => line.quantity)).toEqual([5, 496, 501]);
-    expect(scanners.map((line) => line.lineTotal)).toEqual([75, 7440, 7515]);
-    expect(scanners.map((line) => line.documentHtsCode)).toEqual([
-      "8470.50.0060",
-      "8470.50.0060",
-      "8471.60.8000",
-    ]);
-    expect(scanners.map((line) => line.unitPrice)).toEqual([15, 15, 15]);
-    expect(scanners.every((line) => line.unitPriceDerived)).toBe(true);
-    expect(scanners.every((line) => line.sourceWorksheetName === "Sheet2")).toBe(
-      true,
-    );
-    expect(scanners.every((line) => line.sourceWorksheetIndex === 0)).toBe(true);
-    expect(scanners.every((line) => line.sku == null)).toBe(true);
+    const importedScanners = scanners.filter((line) => line.selected !== false);
+    expect(importedScanners).toHaveLength(1);
+    expect(importedScanners[0]?.quantity).toBe(501);
+    expect(importedScanners[0]?.lineTotal).toBe(7515);
+    expect(importedScanners[0]?.documentHtsCode).toBe("8470.50.0060");
+    expect(importedScanners[0]?.summaryHtsCode).toBe("8471.60.8000");
+    expect(importedScanners[0]?.sourceRowNumbers).toEqual([63, 64]);
+    expect(importedScanners[0]?.summaryRowNumber).toBe(65);
+    expect(importedScanners[0]?.unitPrice).toBe(15);
+    expect(importedScanners[0]?.unitPriceDerived).toBe(true);
+    expect(importedScanners[0]?.sourceWorksheetName).toBe("Sheet2");
+    expect(scanners.filter((line) => line.rowRole === "detail").map((line) => line.sourceRowNumber)).toEqual([63, 64]);
+    expect(scanners.some((line) => line.sourceRowNumber === 65 && line.selected === false)).toBe(true);
     expect(
-      scanners.every(
-        (line) =>
-          line.repeatedNameNote ===
-          "Repeated product name — separate source rows.",
-      ),
+      parsed.warnings.some((warning) => warning.code === "summary_hts_discrepancy"),
     ).toBe(true);
+    const inkDetails = importable.filter((line) =>
+      /ink cartridge/i.test(line.productName ?? line.description ?? ""),
+    );
+    expect(inkDetails).toHaveLength(5);
+    expect(inkDetails.map((line) => line.sourceRowNumber)).toEqual([14, 15, 16, 17, 18]);
+    const switches = importable.filter((line) =>
+      /ethernet switch/i.test(line.productName ?? line.description ?? ""),
+    );
+    expect(switches.map((line) => line.sourceRowNumber)).toEqual([5, 6, 7, 10]);
+    expect(switches.map((line) => line.countryOfOrigin)).toEqual([
+      "ISRAEL",
+      "MY",
+      "SWEDEN",
+      "TW",
+    ]);
+    const boards = importable.filter((line) =>
+      /whiteboard/i.test(line.productName ?? line.description ?? ""),
+    );
+    expect(boards).toHaveLength(1);
+    expect(boards[0]?.quantity).toBe(8);
+    expect(boards[0]?.lineTotal).toBe(3420);
     expect(
       parsed.invoice.lines.every(
         (line) =>
@@ -240,18 +259,17 @@ describe("Excel row parsing audit", () => {
     ).toBe(true);
 
     const packing = extractPackingListFromWorkbook(liveBuffer());
-    expect(packing.packingList.lines).toHaveLength(61);
-    const packingScanners = packing.packingList.lines.filter((line) =>
+    const packingImportable = packing.packingList.lines.filter(
+      (line) => line.selected !== false,
+    );
+    expect(packingImportable).toHaveLength(36);
+    const packingScanners = packingImportable.filter((line) =>
       /barcode scanner/i.test(line.productName ?? line.description ?? ""),
     );
-    expect(packingScanners.map((line) => line.sourceRowNumber)).toEqual([
-      63, 64, 65,
-    ]);
-    expect(packingScanners.map((line) => line.documentHtsCode)).toEqual([
-      "8470.50.0060",
-      "8470.50.0060",
-      "8471.60.8000",
-    ]);
+    expect(packingScanners).toHaveLength(1);
+    expect(packingScanners[0]?.quantity).toBe(501);
+    expect(packingScanners[0]?.lineTotal).toBe(7515);
+    expect(packingScanners[0]?.documentHtsCode).toBe("8470.50.0060");
   });
 
   it("preserves HTS strings and derives unit price with decimal division", () => {
@@ -362,7 +380,7 @@ describe("Excel row parsing audit", () => {
 });
 
 describe("Excel import idempotency", () => {
-  it("imports 61 invoice rows, keeps barcode HTS, and does not duplicate on reimport", async () => {
+  it("imports consolidated invoice rows, keeps barcode HTS, and does not duplicate on reimport", async () => {
     const shipment = await seedShipment();
     const first = await uploadAndExtract(
       shipment.id,
@@ -372,7 +390,7 @@ describe("Excel import idempotency", () => {
     );
     expect(first.extracted.status).toBe(201);
     const extractedLines = first.body.data.invoice?.lines ?? [];
-    expect(extractedLines).toHaveLength(61);
+    expect(extractedLines.filter((line) => line.selected !== false)).toHaveLength(36);
     const before = await first.app.request(
       `/api/shipments/${shipment.id}/products`,
     );
@@ -422,36 +440,26 @@ describe("Excel import idempotency", () => {
     const approvedBody = (
       approved.status === 200 ? await approved.json() : await duplicateClick.json()
     ) as ImportExtractionResponse;
-    expect(approvedBody.data.importedProductIds.length).toBe(61);
+    expect(approvedBody.data.importedProductIds.length).toBe(36);
 
     const listed = await first.app.request(
       `/api/shipments/${shipment.id}/products`,
     );
     const listedBody = (await listed.json()) as ProductListResponse;
-    expect(listedBody.data).toHaveLength(61);
-    const scanners = listedBody.data
-      .filter((product) =>
-        /barcode scanner/i.test(product.productName ?? product.description),
-      )
-      .sort((a, b) => (a.sourceRowNumber ?? 0) - (b.sourceRowNumber ?? 0));
-    expect(scanners).toHaveLength(3);
-    expect(scanners.map((product) => product.quantity)).toEqual([5, 496, 501]);
-    expect(scanners.map((product) => product.documentHtsCode)).toEqual([
-      "8470.50.0060",
-      "8470.50.0060",
-      "8471.60.8000",
-    ]);
-    expect(scanners.every((product) => product.htsCode == null)).toBe(true);
-    expect(scanners.every((product) => product.sourceWorksheetName === "Sheet2")).toBe(
-      true,
+    expect(listedBody.data).toHaveLength(36);
+    const scanners = listedBody.data.filter((product) =>
+      /barcode scanner/i.test(product.productName ?? product.description),
     );
-    expect(scanners.map((product) => product.sourceRowNumber)).toEqual([63, 64, 65]);
-    expect(scanners.every((product) => product.skuGenerated === false)).toBe(true);
-    expect(scanners.map((product) => product.sourceExtendedValue)).toEqual([
-      75, 7440, 7515,
-    ]);
-    expect(scanners.every((product) => product.unitPriceDerived)).toBe(true);
-    expect(scanners.map((product) => product.unitPrice)).toEqual([1500, 1500, 1500]);
+    expect(scanners).toHaveLength(1);
+    expect(scanners[0]?.quantity).toBe(501);
+    expect(scanners[0]?.documentHtsCode).toBe("8470.50.0060");
+    expect(scanners[0]?.htsCode == null).toBe(true);
+    expect(scanners[0]?.sourceWorksheetName).toBe("Sheet2");
+    expect(scanners[0]?.sourceRowNumber).toBe(63);
+    expect(scanners[0]?.sourceExtendedValue).toBe(7515);
+    expect(scanners[0]?.unitPriceDerived).toBe(true);
+    expect(scanners[0]?.unitPrice).toBe(1500);
+    expect(scanners[0]?.notes ?? "").toMatch(/8471\.60\.8000/);
 
     const secondApprove = await first.app.request(
       `/api/documents/${first.documentId}/review/approve`,
@@ -485,12 +493,12 @@ describe("Excel import idempotency", () => {
       `/api/shipments/${shipment.id}/products`,
     );
     const afterBody = (await after.json()) as ProductListResponse;
-    expect(afterBody.data).toHaveLength(61);
+    expect(afterBody.data).toHaveLength(36);
     expect(
       afterBody.data.filter((product) =>
         /barcode scanner/i.test(product.productName ?? product.description),
       ),
-    ).toHaveLength(3);
+    ).toHaveLength(1);
 
     const scanner = afterBody.data.find((product) => product.sourceRowNumber === 63);
     expect(scanner).toBeTruthy();
@@ -524,7 +532,7 @@ describe("Excel import idempotency", () => {
       `/api/shipments/${shipment.id}/products`,
     );
     const afterManualBody = (await afterManual.json()) as ProductListResponse;
-    expect(afterManualBody.data).toHaveLength(61);
+    expect(afterManualBody.data).toHaveLength(36);
     const preserved = afterManualBody.data.find(
       (product) => product.sourceRowNumber === 63,
     );
@@ -554,18 +562,13 @@ describe("Excel import idempotency", () => {
       `/api/shipments/${shipment.id}/products`,
     );
     const listedBody = (await listed.json()) as ProductListResponse;
-    expect(listedBody.data).toHaveLength(61);
-    const scanners = listedBody.data
-      .filter((product) =>
-        /barcode scanner/i.test(product.productName ?? product.description),
-      )
-      .sort((a, b) => (a.sourceRowNumber ?? 0) - (b.sourceRowNumber ?? 0));
-    expect(scanners.map((product) => product.documentHtsCode)).toEqual([
-      "8470.50.0060",
-      "8470.50.0060",
-      "8471.60.8000",
-    ]);
-    expect(scanners.map((product) => product.quantity)).toEqual([5, 496, 501]);
+    expect(listedBody.data).toHaveLength(36);
+    const scanners = listedBody.data.filter((product) =>
+      /barcode scanner/i.test(product.productName ?? product.description),
+    );
+    expect(scanners).toHaveLength(1);
+    expect(scanners[0]?.documentHtsCode).toBe("8470.50.0060");
+    expect(scanners[0]?.quantity).toBe(501);
 
     const retry = await first.app.request(
       `/api/documents/${first.documentId}/review/approve`,
@@ -580,6 +583,46 @@ describe("Excel import idempotency", () => {
       `/api/shipments/${shipment.id}/products`,
     );
     const afterBody = (await after.json()) as ProductListResponse;
-    expect(afterBody.data).toHaveLength(61);
+    expect(afterBody.data).toHaveLength(36);
+  });
+
+  it("keeps legitimate repeated names separate and consolidates only formula summaries", () => {
+    const headers = ["RCVD. QTY.", "Product", "Ext.Bid US$$", "COO", "Tariff Code"];
+    const workbook = XLSX.utils.book_new();
+    const sheet = XLSX.utils.aoa_to_sheet([
+      ["Title"],
+      headers,
+      [1, "Cable", 20, "CN", "8544.42.9090"],
+      [2, "Cable", 40, "CN", "8544.42.9090"],
+      [2, "Cable", 40, "MX", "8544.42.9090"],
+      [3, "Adapter", 30, "CN", "8504.40.8500"],
+      [4, "Adapter", 50, "CN", "8504.40.8500"],
+      [7, "Adapter", 80, "CN", "8504.40.8500"],
+      ["", "", 260, "", ""],
+    ]);
+    sheet["A8"] = { t: "n", f: "SUM(A6:A7)", v: 7, w: "7" };
+    sheet["!rows"] = [];
+    sheet["!rows"][5] = { hidden: true };
+    sheet["!rows"][6] = { hidden: true };
+    XLSX.utils.book_append_sheet(workbook, sheet, "Lines");
+    const buffer = XLSX.write(workbook, { type: "buffer", bookType: "xlsx" }) as Buffer;
+    const parsed = extractInvoiceFromWorkbook(buffer);
+    const importable = parsed.invoice.lines.filter((line) => line.selected !== false);
+    const cables = importable.filter(
+      (line) => (line.productName ?? line.description) === "Cable",
+    );
+    expect(cables).toHaveLength(3);
+    const adapters = importable.filter(
+      (line) => (line.productName ?? line.description) === "Adapter",
+    );
+    expect(adapters).toHaveLength(1);
+    expect(adapters[0]?.quantity).toBe(7);
+    expect(adapters[0]?.lineTotal).toBe(80);
+    expect(adapters[0]?.sourceRowNumbers).toEqual([6, 7]);
+    expect(
+      parsed.invoice.lines.some(
+        (line) => line.sourceRowNumber === 8 && line.rowRole === "summary",
+      ),
+    ).toBe(true);
   });
 });

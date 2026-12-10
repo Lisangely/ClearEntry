@@ -5,11 +5,13 @@ import type {
 } from "@clearentry/shared";
 import { almostEqual, parseMajorAmount } from "./money-parse";
 import { divideDecimal, preserveHtsCode } from "./decimal-divide";
+import { consolidateExtractedLines } from "./consolidate-source-rows";
 
 export interface TabularParseContext {
   rowNumbers?: number[];
   worksheetName?: string | null;
   worksheetIndex?: number | null;
+  rowMeta?: import("./workbook-sheet").WorkbookRowMeta[];
 }
 
 export const REPEATED_PRODUCT_NAME_NOTE =
@@ -568,6 +570,13 @@ export function parseTabularInvoice(
       ];
     }
   }
+
+  const consolidated = consolidateExtractedLines(lines, {
+    rowMeta: context.rowMeta,
+    rowNumbers: context.rowNumbers,
+  });
+  lines.splice(0, lines.length, ...consolidated.lines);
+  warnings.push(...consolidated.warnings);
 
   const invoice: ExtractedInvoice = {
     invoiceNumber,
