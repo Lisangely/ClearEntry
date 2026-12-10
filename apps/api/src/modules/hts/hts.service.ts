@@ -33,6 +33,7 @@ import {
   products,
   shipments,
 } from "../../database/schema";
+import { isPostgresProvider } from "../../database/postgres/pool";
 import { HttpError } from "../../lib/http-error";
 import { runSqliteTransactionAsync } from "../../lib/sqlite-transaction";
 import {
@@ -43,6 +44,20 @@ import {
 } from "./hts-dataset";
 import { importUsitcHtsCsvInBatches } from "./hts-csv";
 import type { ParsedHtsEntry } from "./hts-parse-types";
+import {
+  deleteHtsEditionPostgres,
+  findExactHtsCodePostgres,
+  findHtsEditionByChecksumPostgres,
+  findMoreSpecificHtsCodesPostgres,
+  getActiveOrLatestHtsEditionPostgres,
+  getHtsEditionPostgres,
+  insertHtsCodesBatchPostgres,
+  insertHtsEditionPostgres,
+  listHtsEditionsPostgres,
+  searchHtsCodesPostgres,
+  setActiveHtsEditionPostgres,
+  updateHtsEditionPostgres,
+} from "./hts.postgres";
 import { validateHtsCodeAgainstReference } from "./hts-validation";
 
 /** Free 512Mi: keep insert batches small and yield so healthchecks stay green. */
@@ -184,58 +199,23 @@ export function createHtsService(options?: {
   const sqliteHandle = options?.sqlite ?? defaultSqlite;
 
   async function activeOrLatestEdition() {
+    if (isPostgresProvider()) {
+      return getActiveOrLatestHtsEditionPostgres();
+    }
     const active = await database
       .select()
       .from(htsEditions)
       .where(eq(htsEditions.isActive, true))
       .orderBy(desc(htsEditions.importedAt))
       .limit(1);
-    if (active[0]) return active[0];
+    if (active[0]) return mapEdition(active[0]);
 
     const rows = await database
       .select()
       .from(htsEditions)
       .orderBy(desc(htsEditions.importedAt))
       .limit(1);
-    return rows[0] ?? null;
-  }
-
-  async function findExactCode(editionId: string, normalized: string) {
-    const rows = await database
-      .select({
-        code: htsCodes,
-        edition: htsEditions,
-      })
-      .from(htsCodes)
-      .innerJoin(htsEditions, eq(htsEditions.id, htsCodes.editionId))
-      .where(
-        and(
-          eq(htsCodes.editionId, editionId),
-          eq(htsCodes.normalizedCode, normalized),
-        ),
-      )
-      .limit(1);
-    return rows[0] ?? null;
-  }
-
-  async function findMoreSpecificCodes(editionId: string, normalized: string) {
-    const rows = await database
-      .select({
-        code: htsCodes,
-        edition: htsEditions,
-      })
-      .from(htsCodes)
-      .innerJoin(htsEditions, eq(htsEditions.id, htsCodes.editionId))
-      .where(
-        and(
-          eq(htsCodes.editionId, editionId),
-          like(htsCodes.normalizedCode, `${normalized}%`),
-          sql`length(${htsCodes.normalizedCode}) > ${normalized.length}`,
-        ),
-      )
-      .orderBy(htsCodes.normalizedCode)
-      .limit(5);
-    return rows;
+    return rows[0] ? mapEdition(rows[0]) : null;
   }
 
   async function validateCode(input: {
@@ -243,15 +223,21 @@ export function createHtsService(options?: {
     productDescription?: string | null;
     editionId?: string | null;
   }) {
-    const edition = input.editionId
-      ? (
-          await database
-            .select()
-            .from(htsEditions)
-            .where(eq(htsEditions.id, input.editionId))
-            .limit(1)
-        )[0] ?? null
-      : await activeOrLatestEdition();
+    let edition: HtsEdition | null = null;
+    if (input.editionId) {
+      if (isPostgresProvider()) {
+        edition = await getHtsEditionPostgres(input.editionId);
+      } else {
+        const rows = await database
+          .select()
+          .from(htsEditions)
+          .where(eq(htsEditions.id, input.editionId))
+          .limit(1);
+        edition = rows[0] ? mapEdition(rows[0]) : null;
+      }
+    } else {
+      edition = await activeOrLatestEdition();
+    }
 
     if (!edition) {
       return validateHtsCodeAgainstReference({
@@ -272,10 +258,53 @@ export function createHtsService(options?: {
       });
     }
 
-    const exact = await findExactCode(edition.id, normalized);
+    if (isPostgresProvider()) {
+      const exact = await findExactHtsCodePostgres(edition.id, normalized);
+      const moreSpecific = exact
+        ? []
+        : await findMoreSpecificHtsCodesPostgres(edition.id, normalized);
+      return validateHtsCodeAgainstReference({
+        htsCode: input.htsCode,
+        productDescription: input.productDescription,
+        referenceDataAvailable: true,
+        exactMatch: exact,
+        moreSpecificMatches: moreSpecific,
+      });
+    }
+
+    const exactRows = await database
+      .select({
+        code: htsCodes,
+        edition: htsEditions,
+      })
+      .from(htsCodes)
+      .innerJoin(htsEditions, eq(htsEditions.id, htsCodes.editionId))
+      .where(
+        and(
+          eq(htsCodes.editionId, edition.id),
+          eq(htsCodes.normalizedCode, normalized),
+        ),
+      )
+      .limit(1);
+    const exact = exactRows[0] ?? null;
     const moreSpecific = exact
       ? []
-      : await findMoreSpecificCodes(edition.id, normalized);
+      : await database
+          .select({
+            code: htsCodes,
+            edition: htsEditions,
+          })
+          .from(htsCodes)
+          .innerJoin(htsEditions, eq(htsEditions.id, htsCodes.editionId))
+          .where(
+            and(
+              eq(htsCodes.editionId, edition.id),
+              like(htsCodes.normalizedCode, `${normalized}%`),
+              sql`length(${htsCodes.normalizedCode}) > ${normalized.length}`,
+            ),
+          )
+          .orderBy(htsCodes.normalizedCode)
+          .limit(5);
 
     return validateHtsCodeAgainstReference({
       htsCode: input.htsCode,
@@ -291,6 +320,10 @@ export function createHtsService(options?: {
   }
 
   async function setActiveEdition(editionId: string) {
+    if (isPostgresProvider()) {
+      await setActiveHtsEditionPostgres(editionId);
+      return;
+    }
     const now = new Date();
     await database
       .update(htsEditions)
@@ -304,6 +337,9 @@ export function createHtsService(options?: {
 
   return {
     async listEditions() {
+      if (isPostgresProvider()) {
+        return { data: await listHtsEditionsPostgres() };
+      }
       const rows = await database
         .select()
         .from(htsEditions)
@@ -312,6 +348,18 @@ export function createHtsService(options?: {
     },
 
     async activateEdition(editionId: string) {
+      if (isPostgresProvider()) {
+        const edition = await getHtsEditionPostgres(editionId);
+        if (!edition) {
+          throw new HttpError(404, "HTS edition not found");
+        }
+        if (edition.importStatus === "failed") {
+          throw new HttpError(400, "Cannot activate a failed HTS import");
+        }
+        await setActiveEdition(editionId);
+        const updated = await getHtsEditionPostgres(editionId);
+        return { data: updated! };
+      }
       const rows = await database
         .select()
         .from(htsEditions)
@@ -363,19 +411,28 @@ export function createHtsService(options?: {
       }
 
       const checksum = sha256Hex(file);
-      const existingByChecksum = await database
-        .select()
-        .from(htsEditions)
-        .where(eq(htsEditions.fileChecksum, checksum))
-        .orderBy(desc(htsEditions.importedAt))
-        .limit(1);
+      const usePostgres = isPostgresProvider();
+      let existingEdition: HtsEdition | null = null;
+      if (usePostgres) {
+        existingEdition = await findHtsEditionByChecksumPostgres(checksum);
+      } else {
+        const existingByChecksum = await database
+          .select()
+          .from(htsEditions)
+          .where(eq(htsEditions.fileChecksum, checksum))
+          .orderBy(desc(htsEditions.importedAt))
+          .limit(1);
+        existingEdition = existingByChecksum[0]
+          ? mapEdition(existingByChecksum[0])
+          : null;
+      }
 
       if (
-        existingByChecksum[0] &&
-        (existingByChecksum[0].importStatus === "completed" ||
-          existingByChecksum[0].importStatus === "partial")
+        existingEdition &&
+        (existingEdition.importStatus === "completed" ||
+          existingEdition.importStatus === "partial")
       ) {
-        const edition = mapEdition(existingByChecksum[0]);
+        const edition = { ...existingEdition };
         if (parsedInput.activateOnImport && !edition.isActive) {
           await setActiveEdition(edition.id);
           edition.isActive = true;
@@ -397,13 +454,17 @@ export function createHtsService(options?: {
 
       // Drop failed/pending attempts with the same checksum so retries can proceed.
       if (
-        existingByChecksum[0] &&
-        (existingByChecksum[0].importStatus === "failed" ||
-          existingByChecksum[0].importStatus === "pending")
+        existingEdition &&
+        (existingEdition.importStatus === "failed" ||
+          existingEdition.importStatus === "pending")
       ) {
-        await database
-          .delete(htsEditions)
-          .where(eq(htsEditions.id, existingByChecksum[0].id));
+        if (usePostgres) {
+          await deleteHtsEditionPostgres(existingEdition.id);
+        } else {
+          await database
+            .delete(htsEditions)
+            .where(eq(htsEditions.id, existingEdition.id));
+        }
       }
 
       const sourceFilename =
@@ -414,42 +475,53 @@ export function createHtsService(options?: {
 
       const insertCodeBatch = async (batch: ParsedHtsEntry[]) => {
         if (batch.length === 0) return;
-        await runSqliteTransactionAsync(sqliteHandle, async () => {
-          for (const row of batch) {
-            await database.insert(htsCodes).values({
-              id: createId(),
-              editionId,
-              htsCode: row.htsCode,
-              normalizedCode: row.normalizedCode,
-              parentCode: row.parentCode,
-              statisticalSuffix: row.statisticalSuffix,
-              description: row.description,
-              indent: row.indent,
-              classificationLevel: row.classificationLevel,
-              unitOfQuantity: row.unitOfQuantity,
-              generalRate: row.generalRate,
-              specialRate: row.specialRate,
-              column2Rate: row.column2Rate,
-              quotaQuantity: row.quotaQuantity,
-              additionalDuties: row.additionalDuties,
-              sourceMetadata: row.sourceMetadata,
-              createdAt: now,
-            });
-          }
-        });
+        if (usePostgres) {
+          await insertHtsCodesBatchPostgres(editionId, batch, now.getTime());
+        } else {
+          await runSqliteTransactionAsync(sqliteHandle, async () => {
+            for (const row of batch) {
+              await database.insert(htsCodes).values({
+                id: createId(),
+                editionId,
+                htsCode: row.htsCode,
+                normalizedCode: row.normalizedCode,
+                parentCode: row.parentCode,
+                statisticalSuffix: row.statisticalSuffix,
+                description: row.description,
+                indent: row.indent,
+                classificationLevel: row.classificationLevel,
+                unitOfQuantity: row.unitOfQuantity,
+                generalRate: row.generalRate,
+                specialRate: row.specialRate,
+                column2Rate: row.column2Rate,
+                quotaQuantity: row.quotaQuantity,
+                additionalDuties: row.additionalDuties,
+                sourceMetadata: row.sourceMetadata,
+                createdAt: now,
+              });
+            }
+          });
+        }
         await yieldEventLoop();
       };
 
       const markFailed = async (message: string) => {
         try {
-          await database
-            .update(htsEditions)
-            .set({
+          if (usePostgres) {
+            await updateHtsEditionPostgres(editionId, {
               importStatus: "failed",
               importWarningsJson: JSON.stringify([message]),
-              updatedAt: new Date(),
-            })
-            .where(eq(htsEditions.id, editionId));
+            });
+          } else {
+            await database
+              .update(htsEditions)
+              .set({
+                importStatus: "failed",
+                importWarningsJson: JSON.stringify([message]),
+                updatedAt: new Date(),
+              })
+              .where(eq(htsEditions.id, editionId));
+          }
         } catch {
           // Best-effort: edition row may not exist yet.
         }
@@ -466,28 +538,51 @@ export function createHtsService(options?: {
 
       try {
         // Create pending edition shell before heavy inserts.
-        await database.insert(htsEditions).values({
-          id: editionId,
-          editionLabel: parsedInput.editionLabel,
-          revisionNumber: parsedInput.revisionNumber ?? null,
-          publicationDate: parsedInput.publicationDate ?? null,
-          source: parsedInput.source,
-          sourceUrl: parsedInput.sourceUrl ?? null,
-          sourceFilename,
-          fileFormat: format,
-          fileChecksum: checksum,
-          importStatus: "pending",
-          isActive: false,
-          rejectedCount: 0,
-          warningCount: 0,
-          importWarningsJson: "[]",
-          effectiveFrom: parsedInput.effectiveFrom ?? null,
-          effectiveTo: parsedInput.effectiveTo ?? null,
-          importedAt: now,
-          codeCount: 0,
-          createdAt: now,
-          updatedAt: now,
-        });
+        if (usePostgres) {
+          await insertHtsEditionPostgres({
+            id: editionId,
+            editionLabel: parsedInput.editionLabel,
+            revisionNumber: parsedInput.revisionNumber ?? null,
+            publicationDate: parsedInput.publicationDate ?? null,
+            source: parsedInput.source,
+            sourceUrl: parsedInput.sourceUrl ?? null,
+            sourceFilename,
+            fileFormat: format,
+            fileChecksum: checksum,
+            importStatus: "pending",
+            isActive: false,
+            rejectedCount: 0,
+            warningCount: 0,
+            importWarningsJson: "[]",
+            effectiveFrom: parsedInput.effectiveFrom ?? null,
+            effectiveTo: parsedInput.effectiveTo ?? null,
+            codeCount: 0,
+            importedAt: now.getTime(),
+          });
+        } else {
+          await database.insert(htsEditions).values({
+            id: editionId,
+            editionLabel: parsedInput.editionLabel,
+            revisionNumber: parsedInput.revisionNumber ?? null,
+            publicationDate: parsedInput.publicationDate ?? null,
+            source: parsedInput.source,
+            sourceUrl: parsedInput.sourceUrl ?? null,
+            sourceFilename,
+            fileFormat: format,
+            fileChecksum: checksum,
+            importStatus: "pending",
+            isActive: false,
+            rejectedCount: 0,
+            warningCount: 0,
+            importWarningsJson: "[]",
+            effectiveFrom: parsedInput.effectiveFrom ?? null,
+            effectiveTo: parsedInput.effectiveTo ?? null,
+            importedAt: now,
+            codeCount: 0,
+            createdAt: now,
+            updatedAt: now,
+          });
+        }
 
         if (format === "csv") {
           const { walkUsitcHtsCsv } = await import("./hts-csv");
@@ -533,9 +628,13 @@ export function createHtsService(options?: {
           }
 
           if (rejectedCount > 0 && !parsedInput.confirmPartialImport) {
-            await database
-              .delete(htsEditions)
-              .where(eq(htsEditions.id, editionId));
+            if (usePostgres) {
+              await deleteHtsEditionPostgres(editionId);
+            } else {
+              await database
+                .delete(htsEditions)
+                .where(eq(htsEditions.id, editionId));
+            }
             throw new HttpError(
               409,
               `HTS dataset parsed with ${rejectedCount} rejected record(s). Re-submit with confirmPartialImport=true to store a partial edition, or fix the source file.`,
@@ -592,9 +691,13 @@ export function createHtsService(options?: {
           rejectedSamples = parsed.rejected.slice(0, 25);
 
           if (rejectedCount > 0 && !parsedInput.confirmPartialImport) {
-            await database
-              .delete(htsEditions)
-              .where(eq(htsEditions.id, editionId));
+            if (usePostgres) {
+              await deleteHtsEditionPostgres(editionId);
+            } else {
+              await database
+                .delete(htsEditions)
+                .where(eq(htsEditions.id, editionId));
+            }
             throw new HttpError(
               409,
               `HTS dataset parsed with ${rejectedCount} rejected record(s). Re-submit with confirmPartialImport=true to store a partial edition, or fix the source file.`,
@@ -637,58 +740,78 @@ export function createHtsService(options?: {
       const importStatus = rejectedCount > 0 ? "partial" : "completed";
       const warningsJson = JSON.stringify(warningMessages.slice(0, 200));
 
-      if (parsedInput.activateOnImport) {
-        await database
-          .update(htsEditions)
-          .set({ isActive: false, updatedAt: new Date() })
-          .where(eq(htsEditions.isActive, true));
-      }
-
-      await database
-        .update(htsEditions)
-        .set({
+      if (usePostgres) {
+        await updateHtsEditionPostgres(editionId, {
           importStatus,
           isActive: Boolean(parsedInput.activateOnImport),
           rejectedCount,
           warningCount: warningMessages.length,
           importWarningsJson: warningsJson,
           codeCount: importedCount,
-          updatedAt: new Date(),
-        })
-        .where(eq(htsEditions.id, editionId));
+          clearActiveOthers: Boolean(parsedInput.activateOnImport),
+        });
+      } else {
+        if (parsedInput.activateOnImport) {
+          await database
+            .update(htsEditions)
+            .set({ isActive: false, updatedAt: new Date() })
+            .where(eq(htsEditions.isActive, true));
+        }
 
-      const editionRows = await database
-        .select()
-        .from(htsEditions)
-        .where(eq(htsEditions.id, editionId))
-        .limit(1);
-      const edition = mapEdition(editionRows[0]!);
+        await database
+          .update(htsEditions)
+          .set({
+            importStatus,
+            isActive: Boolean(parsedInput.activateOnImport),
+            rejectedCount,
+            warningCount: warningMessages.length,
+            importWarningsJson: warningsJson,
+            codeCount: importedCount,
+            updatedAt: new Date(),
+          })
+          .where(eq(htsEditions.id, editionId));
+      }
 
-      // FTS rebuild loads every code — never block the HTTP response on Free.
-      setImmediate(() => {
-        void (async () => {
-          try {
-            const { createHybridSemanticSearchService } = await import(
-              "./hybrid-semantic-search.service"
-            );
-            await createHybridSemanticSearchService({
-              database,
-            }).rebuildEditionIndex(editionId);
-          } catch {
-            // Non-blocking: search still works via LIKE fallbacks.
-          }
-          try {
-            const { createVerifiedClassificationsService } = await import(
-              "./verified-classifications.service"
-            );
-            await createVerifiedClassificationsService({
-              database,
-            }).markEditionReviewRequired(editionId);
-          } catch {
-            // Non-blocking: library may be empty
-          }
-        })();
-      });
+      const edition = usePostgres
+        ? (await getHtsEditionPostgres(editionId))!
+        : mapEdition(
+            (
+              await database
+                .select()
+                .from(htsEditions)
+                .where(eq(htsEditions.id, editionId))
+                .limit(1)
+            )[0]!,
+          );
+
+      // SQLite FTS rebuild can OOM Free after a full revision import.
+      // Postgres maintains search_vector via trigger — skip FTS rebuild there.
+      if (!usePostgres) {
+        setImmediate(() => {
+          void (async () => {
+            try {
+              const { createHybridSemanticSearchService } = await import(
+                "./hybrid-semantic-search.service"
+              );
+              await createHybridSemanticSearchService({
+                database,
+              }).rebuildEditionIndex(editionId);
+            } catch {
+              // Non-blocking: search still works via LIKE fallbacks.
+            }
+            try {
+              const { createVerifiedClassificationsService } = await import(
+                "./verified-classifications.service"
+              );
+              await createVerifiedClassificationsService({
+                database,
+              }).markEditionReviewRequired(editionId);
+            } catch {
+              // Non-blocking: library may be empty
+            }
+          })();
+        });
+      }
 
       return {
         data: {
@@ -708,15 +831,21 @@ export function createHtsService(options?: {
 
     async search(query: HtsSearchQuery) {
       const parsed = htsSearchQuerySchema.parse(query);
-      const edition = parsed.editionId
-        ? (
-            await database
-              .select()
-              .from(htsEditions)
-              .where(eq(htsEditions.id, parsed.editionId))
-              .limit(1)
-          )[0] ?? null
-        : await activeOrLatestEdition();
+      let edition: HtsEdition | null = null;
+      if (parsed.editionId) {
+        if (isPostgresProvider()) {
+          edition = await getHtsEditionPostgres(parsed.editionId);
+        } else {
+          const editionRows = await database
+            .select()
+            .from(htsEditions)
+            .where(eq(htsEditions.id, parsed.editionId))
+            .limit(1);
+          edition = editionRows[0] ? mapEdition(editionRows[0]) : null;
+        }
+      } else {
+        edition = await activeOrLatestEdition();
+      }
 
       if (!edition) {
         return {
@@ -724,6 +853,25 @@ export function createHtsService(options?: {
           meta: {
             edition: null,
             referenceDataAvailable: false,
+          },
+        };
+      }
+
+      if (isPostgresProvider()) {
+        const data = await searchHtsCodesPostgres({
+          editionId: edition.id,
+          q: parsed.q,
+          code: parsed.code,
+          description: parsed.description,
+          heading: parsed.heading,
+          subheading: parsed.subheading,
+          limit: parsed.limit,
+        });
+        return {
+          data,
+          meta: {
+            edition,
+            referenceDataAvailable: true,
           },
         };
       }
@@ -777,7 +925,7 @@ export function createHtsService(options?: {
       return {
         data: rows.map((row) => mapReferenceCode(row.code, row.edition)),
         meta: {
-          edition: mapEdition(edition),
+          edition,
           referenceDataAvailable: true,
         },
       };
@@ -1082,7 +1230,7 @@ export function createHtsService(options?: {
           invalidReferenceCodes,
           needsReview,
           confirmedClassifications,
-          referenceEdition: edition ? mapEdition(edition) : null,
+          referenceEdition: edition,
           referenceDataAvailable: Boolean(edition),
           products: summaryProducts,
         },
