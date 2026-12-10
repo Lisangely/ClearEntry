@@ -1,6 +1,7 @@
 import { eq } from "drizzle-orm";
 import type { Database } from "../../../database/client";
 import { db as defaultDb } from "../../../database/client";
+import { isPostgresProvider } from "../../../database/postgres/pool";
 import { documentExtractions } from "../../../database/schema/document-extractions";
 import { documentOcrPages } from "../../../database/schema/document-ocr-pages";
 import { documents } from "../../../database/schema/documents";
@@ -14,6 +15,10 @@ import {
   type OcrPageDiagnostic,
   type TableDiagnostic,
 } from "./extraction-diagnostics";
+import {
+  listOcrPagesForExtractionPostgres,
+  loadDiagnosticsExtractionPostgres,
+} from "./diagnostics.postgres";
 
 function parseJsonArray<T>(raw: string | null | undefined, fallback: T[]): T[] {
   if (!raw) return fallback;
@@ -25,6 +30,36 @@ function parseJsonArray<T>(raw: string | null | undefined, fallback: T[]): T[] {
   }
 }
 
+type DiagnosticsExtraction = {
+  id: string;
+  documentId: string;
+  provider: string;
+  missingFieldsJson: string;
+  warningsJson: string;
+  errorsJson: string;
+  originalInvoiceJson: string | null;
+  textExtractionMethod: string | null;
+  rawTextExcerpt: string | null;
+};
+
+type DiagnosticsDocument = {
+  id: string;
+  documentType: string;
+  originalFilename: string;
+};
+
+type DiagnosticsOcrPage = {
+  pageNumber: number;
+  pageWidth: number | null;
+  pageHeight: number | null;
+  preprocessAppliedJson: string;
+  meanConfidence: number | null;
+  segmentsJson: string;
+  extractedText: string | null;
+  warningsJson: string;
+  extractionMethod: string | null;
+};
+
 export function createDiagnosticsService(database: Database = defaultDb) {
   function assertDiagnosticsEnabled() {
     if (!env.extractionDiagnostics) {
@@ -35,44 +70,80 @@ export function createDiagnosticsService(database: Database = defaultDb) {
     }
   }
 
+  async function loadExtractionBundle(extractionId: string): Promise<{
+    extraction: DiagnosticsExtraction;
+    document: DiagnosticsDocument;
+    ocrPages: DiagnosticsOcrPage[];
+  }> {
+    if (isPostgresProvider()) {
+      const row = await loadDiagnosticsExtractionPostgres(extractionId);
+      if (!row) throw new HttpError(404, "Extraction not found");
+      const ocrPages = await listOcrPagesForExtractionPostgres(extractionId);
+      return {
+        extraction: row.extraction,
+        document: row.document,
+        ocrPages,
+      };
+    }
+
+    const rows = await database
+      .select({
+        extraction: documentExtractions,
+        document: {
+          id: documents.id,
+          documentType: documents.documentType,
+          originalFilename: documents.originalFilename,
+        },
+      })
+      .from(documentExtractions)
+      .innerJoin(documents, eq(documents.id, documentExtractions.documentId))
+      .where(eq(documentExtractions.id, extractionId))
+      .limit(1);
+
+    const row = rows[0];
+    if (!row) {
+      throw new HttpError(404, "Extraction not found");
+    }
+
+    const ocrRows = await database
+      .select()
+      .from(documentOcrPages)
+      .where(eq(documentOcrPages.extractionId, extractionId));
+
+    return {
+      extraction: row.extraction,
+      document: row.document,
+      ocrPages: ocrRows.map((page) => ({
+        pageNumber: page.pageNumber,
+        pageWidth: page.pageWidth ?? null,
+        pageHeight: page.pageHeight ?? null,
+        preprocessAppliedJson: page.preprocessAppliedJson ?? "[]",
+        meanConfidence: page.meanConfidence ?? null,
+        segmentsJson: page.segmentsJson ?? "[]",
+        extractedText: page.extractedText,
+        warningsJson: page.warningsJson ?? "[]",
+        extractionMethod: page.extractionMethod ?? null,
+      })),
+    };
+  }
+
   return {
     async getExtractionDiagnostics(extractionId: string) {
       assertDiagnosticsEnabled();
 
-      const rows = await database
-        .select({
-          extraction: documentExtractions,
-          document: {
-            id: documents.id,
-            documentType: documents.documentType,
-            originalFilename: documents.originalFilename,
-          },
-        })
-        .from(documentExtractions)
-        .innerJoin(documents, eq(documents.id, documentExtractions.documentId))
-        .where(eq(documentExtractions.id, extractionId))
-        .limit(1);
-
-      const row = rows[0];
-      if (!row) {
-        throw new HttpError(404, "Extraction not found");
-      }
-
-      const ocrRows = await database
-        .select()
-        .from(documentOcrPages)
-        .where(eq(documentOcrPages.extractionId, extractionId));
+      const { extraction, document, ocrPages: ocrRows } =
+        await loadExtractionBundle(extractionId);
 
       const missingFields = parseJsonArray<string>(
-        row.extraction.missingFieldsJson,
+        extraction.missingFieldsJson,
         [],
       );
       const warnings = parseJsonArray<{ code: string; message: string }>(
-        row.extraction.warningsJson,
+        extraction.warningsJson,
         [],
       );
       const errors = parseJsonArray<{ code: string; message: string }>(
-        row.extraction.errorsJson,
+        extraction.errorsJson,
         [],
       );
 
@@ -81,8 +152,8 @@ export function createDiagnosticsService(database: Database = defaultDb) {
         lines?: unknown[];
       } | null = null;
       try {
-        invoice = row.extraction.originalInvoiceJson
-          ? (JSON.parse(row.extraction.originalInvoiceJson) as typeof invoice)
+        invoice = extraction.originalInvoiceJson
+          ? (JSON.parse(extraction.originalInvoiceJson) as typeof invoice)
           : null;
       } catch {
         invoice = null;
@@ -143,7 +214,7 @@ export function createDiagnosticsService(database: Database = defaultDb) {
         .map((p) => p.meanConfidence)
         .filter((v): v is number => typeof v === "number");
       const quality = evaluateExtractionQuality({
-        documentType: row.document.documentType,
+        documentType: document.documentType,
         missingFields,
         warnings: warnings.map((w) => ({
           code: w.code,
@@ -157,20 +228,20 @@ export function createDiagnosticsService(database: Database = defaultDb) {
             ? meanConfidences.reduce((a, b) => a + b, 0) / meanConfidences.length
             : null,
         hasSourceLocations: ocrPages.some((p) => (p.wordCount ?? 0) > 0),
-        textExtractionMethod: row.extraction.textExtractionMethod,
+        textExtractionMethod: extraction.textExtractionMethod,
       });
 
       const report = buildExtractionDiagnosticsReport({
         extractionId,
-        documentId: row.document.id,
-        documentType: row.document.documentType,
-        provider: row.extraction.provider,
+        documentId: document.id,
+        documentType: document.documentType,
+        provider: extraction.provider,
         ocrPages,
         fields,
         tables,
         warnings: [
           ...warnings.map((w) => `${w.code}: ${w.message}`),
-          `document:${row.document.originalFilename}`,
+          `document:${document.originalFilename}`,
         ],
         quality: {
           score: quality.completenessScore,
@@ -200,32 +271,16 @@ export function createDiagnosticsService(database: Database = defaultDb) {
      * Uses stored OCR/page text; does not re-run Tesseract unless no text exists.
      */
     async recoverField(extractionId: string, fieldPath: string) {
-      const rows = await database
-        .select({
-          extraction: documentExtractions,
-        })
-        .from(documentExtractions)
-        .where(eq(documentExtractions.id, extractionId))
-        .limit(1);
-      const row = rows[0];
-      if (!row) {
-        throw new HttpError(404, "Extraction not found");
-      }
-
-      const ocrRows = await database
-        .select()
-        .from(documentOcrPages)
-        .where(eq(documentOcrPages.extractionId, extractionId));
+      const { extraction, ocrPages: ocrRows } =
+        await loadExtractionBundle(extractionId);
 
       const textFromPages = ocrRows
+        .slice()
         .sort((a, b) => a.pageNumber - b.pageNumber)
         .map((page) => page.extractedText ?? "")
         .filter(Boolean)
         .join("\n\n");
-      const text =
-        textFromPages ||
-        row.extraction.rawTextExcerpt ||
-        "";
+      const text = textFromPages || extraction.rawTextExcerpt || "";
 
       if (!text.trim()) {
         return {
@@ -259,7 +314,8 @@ export function createDiagnosticsService(database: Database = defaultDb) {
           ...segment,
           pageNumber: page.pageNumber,
           extractionMethod: (segment.extractionMethod ??
-            page.extractionMethod) as "local_ocr",
+            page.extractionMethod ??
+            "local_ocr") as "local_ocr",
           level: (segment.level ?? "word") as "word",
           bboxPixels: null,
         })),
@@ -268,9 +324,9 @@ export function createDiagnosticsService(database: Database = defaultDb) {
       const recovery = recoverMissingFields({
         text,
         missingFields: [fieldPath],
-        documentId: row.extraction.documentId,
+        documentId: extraction.documentId,
         segments,
-        extractionMethod: row.extraction.textExtractionMethod ?? "local_ocr",
+        extractionMethod: extraction.textExtractionMethod ?? "local_ocr",
       });
       const item = recovery.recovered[0]!;
 
