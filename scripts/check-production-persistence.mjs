@@ -139,6 +139,63 @@ mustContain(
   /DATABASE_PROVIDER=postgres/,
   "SQLite migrate CLI must refuse to run under DATABASE_PROVIDER=postgres",
 );
+mustContain(
+  "apps/api/src/database/postgres/migrate.ts",
+  /isDuplicateSchemaError|42710/,
+  "Postgres migrate must tolerate already-applied schema (duplicate objects) for beta boot",
+);
+
+// --- CCP-65 business modules must dual-path Postgres ---
+const ccp65Modules = [
+  [
+    "apps/api/src/modules/comparisons/comparisons.service.ts",
+    "comparisons",
+  ],
+  ["apps/api/src/modules/duties/duties.service.ts", "duties"],
+  [
+    "apps/api/src/modules/trade-remedies/adcvd-review.service.ts",
+    "adcvd-review",
+  ],
+  [
+    "apps/api/src/modules/trade-remedies/additional-tariff.service.ts",
+    "additional-tariff",
+  ],
+  [
+    "apps/api/src/modules/product-compliance/product-compliance.service.ts",
+    "product-compliance",
+  ],
+  [
+    "apps/api/src/modules/reports/compliance-report.service.ts",
+    "compliance-report",
+  ],
+  [
+    "apps/api/src/modules/extractions/manual-mapping.service.ts",
+    "manual-mapping",
+  ],
+];
+
+for (const [relPath, label] of ccp65Modules) {
+  mustContain(
+    relPath,
+    /isPostgresProvider/,
+    `${label} must dual-path Postgres (isPostgresProvider)`,
+  );
+}
+
+const ccp65PostgresHelpers = [
+  "apps/api/src/modules/comparisons/comparisons.postgres.ts",
+  "apps/api/src/modules/duties/duties.postgres.ts",
+  "apps/api/src/modules/trade-remedies/adcvd-review.postgres.ts",
+  "apps/api/src/modules/trade-remedies/additional-tariff.postgres.ts",
+  "apps/api/src/modules/product-compliance/product-compliance.postgres.ts",
+  "apps/api/src/modules/reports/compliance-report.postgres.ts",
+];
+
+for (const relPath of ccp65PostgresHelpers) {
+  if (!fs.existsSync(path.join(repoRoot, relPath))) {
+    failures.push(`${relPath}: missing Postgres helper module for CCP-65`);
+  }
+}
 
 const packageJson = JSON.parse(read("package.json"));
 if (!packageJson.scripts?.["check:production-persistence"]) {

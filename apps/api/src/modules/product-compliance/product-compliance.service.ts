@@ -20,12 +20,14 @@ import {
   products,
   shipments,
 } from "../../database/schema";
+import { isPostgresProvider } from "../../database/postgres/pool";
 import { HttpError } from "../../lib/http-error";
 import { parseOrThrow } from "../../lib/parse";
 import {
   evaluateProductCompliance,
   type ComplianceWarningDraft,
 } from "./evaluate-product-compliance";
+import * as productCompliancePg from "./product-compliance.postgres";
 
 function parseJsonArray(raw: string | null | undefined): string[] {
   if (!raw) return [];
@@ -119,6 +121,9 @@ export function createProductComplianceScreeningService(options?: {
   const database = options?.database ?? defaultDb;
 
   async function loadAttributes(productId: string) {
+    if (isPostgresProvider()) {
+      return productCompliancePg.loadAttributesPostgres(productId);
+    }
     const rows = await database
       .select()
       .from(productClassificationAttributes)
@@ -131,6 +136,9 @@ export function createProductComplianceScreeningService(options?: {
   }
 
   async function loadMaterialProfile(productId: string) {
+    if (isPostgresProvider()) {
+      return productCompliancePg.loadMaterialProfilePostgres(productId);
+    }
     const rows = await database
       .select()
       .from(productMaterialProfiles)
@@ -140,6 +148,9 @@ export function createProductComplianceScreeningService(options?: {
   }
 
   async function loadConfirmedEnrichedHints(productId: string) {
+    if (isPostgresProvider()) {
+      return productCompliancePg.loadConfirmedEnrichedHintsPostgres(productId);
+    }
     const rows = await database
       .select()
       .from(productEnrichedProfiles)
@@ -161,6 +172,9 @@ export function createProductComplianceScreeningService(options?: {
   }
 
   async function shipmentDocumentFlags(shipmentId: string) {
+    if (isPostgresProvider()) {
+      return productCompliancePg.shipmentDocumentFlagsPostgres(shipmentId);
+    }
     const rows = await database
       .select({ documentType: documents.documentType })
       .from(documents)
@@ -181,6 +195,10 @@ export function createProductComplianceScreeningService(options?: {
     productId: string,
     drafts: ComplianceWarningDraft[],
   ) {
+    if (isPostgresProvider()) {
+      await productCompliancePg.persistDraftsPostgres(productId, drafts);
+      return;
+    }
     const now = new Date();
     const existing = await database
       .select()
@@ -268,30 +286,66 @@ export function createProductComplianceScreeningService(options?: {
   }
 
   async function screenProduct(productId: string) {
-    const rows = await database
-      .select({ product: products })
-      .from(products)
-      .where(eq(products.id, productId))
-      .limit(1);
-    const product = rows[0]?.product;
-    if (!product) throw new HttpError(404, "Product not found");
+    type ScreeningProduct = {
+      id: string;
+      shipmentId: string;
+      sku: string;
+      description: string;
+      productName: string | null;
+      htsCode: string | null;
+      countryOfOrigin: string;
+    };
+
+    let screeningProduct: ScreeningProduct;
+    if (isPostgresProvider()) {
+      const product =
+        await productCompliancePg.findProductForScreeningPostgres(productId);
+      if (!product) throw new HttpError(404, "Product not found");
+      screeningProduct = {
+        id: product.id,
+        shipmentId: product.shipment_id,
+        sku: product.sku,
+        description: product.description,
+        productName: product.product_name,
+        htsCode: product.hts_code,
+        countryOfOrigin: product.country_of_origin,
+      };
+    } else {
+      const product = (
+        await database
+          .select({ product: products })
+          .from(products)
+          .where(eq(products.id, productId))
+          .limit(1)
+      )[0]?.product;
+      if (!product) throw new HttpError(404, "Product not found");
+      screeningProduct = {
+        id: product.id,
+        shipmentId: product.shipmentId,
+        sku: product.sku,
+        description: product.description,
+        productName: product.productName,
+        htsCode: product.htsCode,
+        countryOfOrigin: product.countryOfOrigin,
+      };
+    }
 
     const [attributes, materialProfile, enrichedHints, docFlags] =
       await Promise.all([
         loadAttributes(productId),
         loadMaterialProfile(productId),
         loadConfirmedEnrichedHints(productId),
-        shipmentDocumentFlags(product.shipmentId),
+        shipmentDocumentFlags(screeningProduct.shipmentId),
       ]);
 
     const drafts = evaluateProductCompliance({
-      productId: product.id,
-      shipmentId: product.shipmentId,
-      sku: product.sku,
-      description: product.description,
-      productName: product.productName,
-      htsCode: product.htsCode,
-      countryOfOrigin: product.countryOfOrigin,
+      productId: screeningProduct.id,
+      shipmentId: screeningProduct.shipmentId,
+      sku: screeningProduct.sku,
+      description: screeningProduct.description,
+      productName: screeningProduct.productName,
+      htsCode: screeningProduct.htsCode,
+      countryOfOrigin: screeningProduct.countryOfOrigin,
       attributes: {
         ...enrichedHints,
         ...attributes,
@@ -299,7 +353,7 @@ export function createProductComplianceScreeningService(options?: {
         productType:
           attributes.productType ??
           enrichedHints.productType ??
-          product.productName ??
+          screeningProduct.productName ??
           null,
         material: attributes.material ?? enrichedHints.material ?? null,
         technicalSpecs:
@@ -314,6 +368,25 @@ export function createProductComplianceScreeningService(options?: {
 
     await persistDrafts(productId, drafts);
 
+    if (isPostgresProvider()) {
+      const warnings = await productCompliancePg.listWarningsForProductPostgres(
+        productId,
+        { excludeOutdated: true },
+      );
+      return {
+        data: warnings.map((row) =>
+          productCompliancePg.mapWarningRow(row, {
+            sku: screeningProduct.sku,
+            description: screeningProduct.description,
+          }),
+        ),
+        meta: {
+          draftCount: drafts.length,
+          ruleVersion: drafts[0]?.ruleVersion ?? "local-v1",
+        },
+      };
+    }
+
     const warnings = await database
       .select()
       .from(productComplianceWarnings)
@@ -327,8 +400,8 @@ export function createProductComplianceScreeningService(options?: {
     return {
       data: warnings.map((row) =>
         mapWarning(row, {
-          sku: product.sku,
-          description: product.description,
+          sku: screeningProduct.sku,
+          description: screeningProduct.description,
         }),
       ),
       meta: {
@@ -342,17 +415,25 @@ export function createProductComplianceScreeningService(options?: {
     screenProduct,
 
     async screenShipment(shipmentId: string) {
-      const shipmentRows = await database
-        .select({ id: shipments.id })
-        .from(shipments)
-        .where(eq(shipments.id, shipmentId))
-        .limit(1);
-      if (!shipmentRows[0]) throw new HttpError(404, "Shipment not found");
+      const shipmentOk = isPostgresProvider()
+        ? await productCompliancePg.shipmentExistsPostgres(shipmentId)
+        : Boolean(
+            (
+              await database
+                .select({ id: shipments.id })
+                .from(shipments)
+                .where(eq(shipments.id, shipmentId))
+                .limit(1)
+            )[0],
+          );
+      if (!shipmentOk) throw new HttpError(404, "Shipment not found");
 
-      const productRows = await database
-        .select()
-        .from(products)
-        .where(eq(products.shipmentId, shipmentId));
+      const productRows = isPostgresProvider()
+        ? await productCompliancePg.listProductsForShipmentPostgres(shipmentId)
+        : await database
+            .select()
+            .from(products)
+            .where(eq(products.shipmentId, shipmentId));
 
       const all: ProductComplianceWarning[] = [];
       for (const product of productRows) {
@@ -370,6 +451,20 @@ export function createProductComplianceScreeningService(options?: {
     },
 
     async listForProduct(productId: string) {
+      if (isPostgresProvider()) {
+        const product =
+          await productCompliancePg.requireProductPostgres(productId);
+        const rows =
+          await productCompliancePg.listWarningsForProductPostgres(productId);
+        return {
+          data: rows.map((row) =>
+            productCompliancePg.mapWarningRow(row, {
+              sku: product.sku,
+              description: product.description,
+            }),
+          ),
+        };
+      }
       const productRows = await database
         .select()
         .from(products)
@@ -393,38 +488,70 @@ export function createProductComplianceScreeningService(options?: {
     async getShipmentSummary(shipmentId: string): Promise<{
       data: ShipmentComplianceSummary;
     }> {
-      const shipmentRows = await database
-        .select({ id: shipments.id })
-        .from(shipments)
-        .where(eq(shipments.id, shipmentId))
-        .limit(1);
-      if (!shipmentRows[0]) throw new HttpError(404, "Shipment not found");
+      const shipmentOk = isPostgresProvider()
+        ? await productCompliancePg.shipmentExistsPostgres(shipmentId)
+        : Boolean(
+            (
+              await database
+                .select({ id: shipments.id })
+                .from(shipments)
+                .where(eq(shipments.id, shipmentId))
+                .limit(1)
+            )[0],
+          );
+      if (!shipmentOk) throw new HttpError(404, "Shipment not found");
 
-      const productRows = await database
-        .select()
-        .from(products)
-        .where(eq(products.shipmentId, shipmentId));
-      const productMap = new Map(productRows.map((row) => [row.id, row]));
+      const productRows = isPostgresProvider()
+        ? await productCompliancePg.listProductsForShipmentPostgres(shipmentId)
+        : await database
+            .select()
+            .from(products)
+            .where(eq(products.shipmentId, shipmentId));
 
-      const warningRows = await database
-        .select()
-        .from(productComplianceWarnings)
-        .where(
-          and(
-            eq(productComplianceWarnings.shipmentId, shipmentId),
-            eq(productComplianceWarnings.outdated, false),
-          ),
+      let warnings: ProductComplianceWarning[];
+      if (isPostgresProvider()) {
+        const pgProducts =
+          productRows as productCompliancePg.ScreeningProductRow[];
+        const warningRows =
+          await productCompliancePg.listWarningsForShipmentPostgres(
+            shipmentId,
+            true,
+          );
+        warnings = warningRows.map((row) => {
+          const product = pgProducts.find((item) => item.id === row.product_id);
+          return productCompliancePg.mapWarningRow(
+            row,
+            product
+              ? { sku: product.sku, description: product.description }
+              : null,
+          );
+        });
+      } else {
+        const sqliteProducts = productRows as Array<
+          typeof products.$inferSelect
+        >;
+        const productMap = new Map(
+          sqliteProducts.map((row) => [row.id, row]),
         );
-
-      const warnings = warningRows.map((row) => {
-        const product = productMap.get(row.productId);
-        return mapWarning(
-          row,
-          product
-            ? { sku: product.sku, description: product.description }
-            : null,
-        );
-      });
+        const warningRows = await database
+          .select()
+          .from(productComplianceWarnings)
+          .where(
+            and(
+              eq(productComplianceWarnings.shipmentId, shipmentId),
+              eq(productComplianceWarnings.outdated, false),
+            ),
+          );
+        warnings = warningRows.map((row) => {
+          const product = productMap.get(row.productId);
+          return mapWarning(
+            row,
+            product
+              ? { sku: product.sku, description: product.description }
+              : null,
+          );
+        });
+      }
 
       const unresolved = warnings.filter(
         (warning) =>
@@ -454,6 +581,46 @@ export function createProductComplianceScreeningService(options?: {
       const input = parseOrThrow(
         updateComplianceWarningSchema.safeParse(rawInput),
       );
+      if (isPostgresProvider()) {
+        const existing =
+          await productCompliancePg.findWarningByIdPostgres(warningId);
+        if (!existing) throw new HttpError(404, "Compliance warning not found");
+        if (
+          (input.status === "resolved" || input.status === "not_applicable") &&
+          !input.reviewNotes?.trim() &&
+          !existing.review_notes?.trim()
+        ) {
+          throw new HttpError(
+            400,
+            "Supporting notes are required when resolving a compliance warning",
+            { field: "reviewNotes" },
+          );
+        }
+        const now = new Date();
+        const nextStatus = input.status ?? existing.status;
+        await productCompliancePg.updateWarningPostgres(warningId, {
+          ...(input.status !== undefined ? { status: input.status } : {}),
+          ...(input.reviewNotes !== undefined
+            ? { reviewNotes: input.reviewNotes }
+            : {}),
+          ...(input.usmcaStatus !== undefined
+            ? { usmcaStatus: input.usmcaStatus }
+            : {}),
+          ...(input.metalStatus !== undefined
+            ? { metalStatus: input.metalStatus }
+            : {}),
+          resolvedAt:
+            nextStatus === "resolved" || nextStatus === "not_applicable"
+              ? now
+              : existing.resolved_at
+                ? new Date(Number(existing.resolved_at))
+                : null,
+        });
+        const updated =
+          await productCompliancePg.findWarningByIdPostgres(warningId);
+        return { data: productCompliancePg.mapWarningRow(updated!) };
+      }
+
       const rows = await database
         .select()
         .from(productComplianceWarnings)
@@ -506,12 +673,16 @@ export function createProductComplianceScreeningService(options?: {
     },
 
     async getMaterialProfile(productId: string) {
-      const productRows = await database
-        .select({ id: products.id })
-        .from(products)
-        .where(eq(products.id, productId))
-        .limit(1);
-      if (!productRows[0]) throw new HttpError(404, "Product not found");
+      if (isPostgresProvider()) {
+        await productCompliancePg.requireProductPostgres(productId);
+      } else {
+        const productRows = await database
+          .select({ id: products.id })
+          .from(products)
+          .where(eq(products.id, productId))
+          .limit(1);
+        if (!productRows[0]) throw new HttpError(404, "Product not found");
+      }
       const profile = await loadMaterialProfile(productId);
       return { data: profile };
     },
@@ -520,112 +691,144 @@ export function createProductComplianceScreeningService(options?: {
       const input = parseOrThrow(
         updateProductMaterialProfileSchema.safeParse(rawInput),
       );
-      const productRows = await database
-        .select()
-        .from(products)
-        .where(eq(products.id, productId))
-        .limit(1);
-      if (!productRows[0]) throw new HttpError(404, "Product not found");
+      if (isPostgresProvider()) {
+        await productCompliancePg.requireProductPostgres(productId);
+      } else {
+        const productRows = await database
+          .select()
+          .from(products)
+          .where(eq(products.id, productId))
+          .limit(1);
+        if (!productRows[0]) throw new HttpError(404, "Product not found");
+      }
 
-      const now = new Date();
-      const existing = await database
-        .select()
-        .from(productMaterialProfiles)
-        .where(eq(productMaterialProfiles.productId, productId))
-        .limit(1);
+      const existingSqlite = isPostgresProvider()
+        ? null
+        : (
+            await database
+              .select()
+              .from(productMaterialProfiles)
+              .where(eq(productMaterialProfiles.productId, productId))
+              .limit(1)
+          )[0];
+      const existingPg = isPostgresProvider()
+        ? await productCompliancePg.findMaterialProfileRowPostgres(productId)
+        : null;
 
-      const payload = {
-        materialComposition: input.materialComposition ?? null,
-        containsSteel: input.containsSteel ?? null,
-        containsAluminum: input.containsAluminum ?? null,
-        containsCopper: input.containsCopper ?? null,
-        containsOtherMetal: input.containsOtherMetal ?? null,
-        steelPercentage: input.steelPercentage ?? null,
-        aluminumPercentage: input.aluminumPercentage ?? null,
-        copperPercentage: input.copperPercentage ?? null,
+      const merged = {
+        materialComposition:
+          input.materialComposition !== undefined
+            ? input.materialComposition
+            : (existingSqlite?.materialComposition ??
+              existingPg?.material_composition ??
+              null),
+        containsSteel:
+          input.containsSteel !== undefined
+            ? input.containsSteel
+            : (existingSqlite?.containsSteel ??
+              (existingPg?.contains_steel == null
+                ? null
+                : Boolean(Number(existingPg.contains_steel)))),
+        containsAluminum:
+          input.containsAluminum !== undefined
+            ? input.containsAluminum
+            : (existingSqlite?.containsAluminum ??
+              (existingPg?.contains_aluminum == null
+                ? null
+                : Boolean(Number(existingPg.contains_aluminum)))),
+        containsCopper:
+          input.containsCopper !== undefined
+            ? input.containsCopper
+            : (existingSqlite?.containsCopper ??
+              (existingPg?.contains_copper == null
+                ? null
+                : Boolean(Number(existingPg.contains_copper)))),
+        containsOtherMetal:
+          input.containsOtherMetal !== undefined
+            ? input.containsOtherMetal
+            : (existingSqlite?.containsOtherMetal ??
+              (existingPg?.contains_other_metal == null
+                ? null
+                : Boolean(Number(existingPg.contains_other_metal)))),
+        steelPercentage:
+          input.steelPercentage !== undefined
+            ? input.steelPercentage
+            : (existingSqlite?.steelPercentage ??
+              existingPg?.steel_percentage ??
+              null),
+        aluminumPercentage:
+          input.aluminumPercentage !== undefined
+            ? input.aluminumPercentage
+            : (existingSqlite?.aluminumPercentage ??
+              existingPg?.aluminum_percentage ??
+              null),
+        copperPercentage:
+          input.copperPercentage !== undefined
+            ? input.copperPercentage
+            : (existingSqlite?.copperPercentage ??
+              existingPg?.copper_percentage ??
+              null),
         materialCompositionVerified:
-          input.materialCompositionVerified ?? false,
-        materialEvidenceSource: input.materialEvidenceSource ?? null,
-        metalWeight: input.metalWeight ?? null,
-        totalProductWeight: input.totalProductWeight ?? null,
-        applicableMetalValue: input.applicableMetalValue ?? null,
-        countryOfMeltAndPour: input.countryOfMeltAndPour ?? null,
-        countryOfSmeltAndCast: input.countryOfSmeltAndCast ?? null,
-        updatedAt: now,
+          input.materialCompositionVerified !== undefined
+            ? input.materialCompositionVerified
+            : (existingSqlite?.materialCompositionVerified ??
+              Boolean(Number(existingPg?.material_composition_verified ?? 0))),
+        materialEvidenceSource:
+          input.materialEvidenceSource !== undefined
+            ? input.materialEvidenceSource
+            : (existingSqlite?.materialEvidenceSource ??
+              existingPg?.material_evidence_source ??
+              null),
+        metalWeight:
+          input.metalWeight !== undefined
+            ? input.metalWeight
+            : (existingSqlite?.metalWeight ?? existingPg?.metal_weight ?? null),
+        totalProductWeight:
+          input.totalProductWeight !== undefined
+            ? input.totalProductWeight
+            : (existingSqlite?.totalProductWeight ??
+              existingPg?.total_product_weight ??
+              null),
+        applicableMetalValue:
+          input.applicableMetalValue !== undefined
+            ? input.applicableMetalValue
+            : (existingSqlite?.applicableMetalValue ??
+              existingPg?.applicable_metal_value ??
+              null),
+        countryOfMeltAndPour:
+          input.countryOfMeltAndPour !== undefined
+            ? input.countryOfMeltAndPour
+            : (existingSqlite?.countryOfMeltAndPour ??
+              existingPg?.country_of_melt_and_pour ??
+              null),
+        countryOfSmeltAndCast:
+          input.countryOfSmeltAndCast !== undefined
+            ? input.countryOfSmeltAndCast
+            : (existingSqlite?.countryOfSmeltAndCast ??
+              existingPg?.country_of_smelt_and_cast ??
+              null),
       };
 
-      if (existing[0]) {
-        await database
-          .update(productMaterialProfiles)
-          .set({
-            ...payload,
-            materialComposition:
-              input.materialComposition !== undefined
-                ? input.materialComposition
-                : existing[0].materialComposition,
-            containsSteel:
-              input.containsSteel !== undefined
-                ? input.containsSteel
-                : existing[0].containsSteel,
-            containsAluminum:
-              input.containsAluminum !== undefined
-                ? input.containsAluminum
-                : existing[0].containsAluminum,
-            containsCopper:
-              input.containsCopper !== undefined
-                ? input.containsCopper
-                : existing[0].containsCopper,
-            containsOtherMetal:
-              input.containsOtherMetal !== undefined
-                ? input.containsOtherMetal
-                : existing[0].containsOtherMetal,
-            steelPercentage:
-              input.steelPercentage !== undefined
-                ? input.steelPercentage
-                : existing[0].steelPercentage,
-            aluminumPercentage:
-              input.aluminumPercentage !== undefined
-                ? input.aluminumPercentage
-                : existing[0].aluminumPercentage,
-            copperPercentage:
-              input.copperPercentage !== undefined
-                ? input.copperPercentage
-                : existing[0].copperPercentage,
-            materialCompositionVerified:
-              input.materialCompositionVerified !== undefined
-                ? input.materialCompositionVerified
-                : existing[0].materialCompositionVerified,
-            materialEvidenceSource:
-              input.materialEvidenceSource !== undefined
-                ? input.materialEvidenceSource
-                : existing[0].materialEvidenceSource,
-            metalWeight:
-              input.metalWeight !== undefined
-                ? input.metalWeight
-                : existing[0].metalWeight,
-            totalProductWeight:
-              input.totalProductWeight !== undefined
-                ? input.totalProductWeight
-                : existing[0].totalProductWeight,
-            applicableMetalValue:
-              input.applicableMetalValue !== undefined
-                ? input.applicableMetalValue
-                : existing[0].applicableMetalValue,
-            countryOfMeltAndPour:
-              input.countryOfMeltAndPour !== undefined
-                ? input.countryOfMeltAndPour
-                : existing[0].countryOfMeltAndPour,
-            countryOfSmeltAndCast:
-              input.countryOfSmeltAndCast !== undefined
-                ? input.countryOfSmeltAndCast
-                : existing[0].countryOfSmeltAndCast,
-          })
-          .where(eq(productMaterialProfiles.productId, productId));
-      } else {
-        await database.insert(productMaterialProfiles).values({
+      if (isPostgresProvider()) {
+        await productCompliancePg.upsertMaterialProfilePostgres(
           productId,
-          ...payload,
-        });
+          merged,
+          Boolean(existingPg),
+        );
+      } else {
+        const now = new Date();
+        if (existingSqlite) {
+          await database
+            .update(productMaterialProfiles)
+            .set({ ...merged, updatedAt: now })
+            .where(eq(productMaterialProfiles.productId, productId));
+        } else {
+          await database.insert(productMaterialProfiles).values({
+            productId,
+            ...merged,
+            updatedAt: now,
+          });
+        }
       }
 
       await screenProduct(productId);

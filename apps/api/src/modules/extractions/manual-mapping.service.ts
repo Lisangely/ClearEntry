@@ -29,6 +29,10 @@ import { createDocumentsService } from "../documents/documents.service";
 import { createTesseractOcr } from "./ocr/tesseract-ocr";
 import { mapExtraction } from "./extractions.mapper";
 import { findDocumentByIdPostgres } from "./extraction-jobs.postgres";
+import {
+  findExtractionRowPostgres,
+  updateExtractionPostgres,
+} from "./extractions.postgres";
 
 function parseJsonArray<T>(raw: string | null | undefined, fallback: T[]): T[] {
   if (!raw) return fallback;
@@ -159,6 +163,11 @@ export function createManualMappingService(database: Database = defaultDb) {
   const documentsService = createDocumentsService({ database });
 
   async function loadExtractionRow(extractionId: string) {
+    if (isPostgresProvider()) {
+      const row = await findExtractionRowPostgres(extractionId);
+      if (!row) throw new HttpError(404, "Extraction not found");
+      return row;
+    }
     const rows = await database
       .select({
         extraction: documentExtractions,
@@ -466,10 +475,14 @@ export function createManualMappingService(database: Database = defaultDb) {
         updates.transportJson = JSON.stringify(transport);
       }
 
-      await database
-        .update(documentExtractions)
-        .set(updates)
-        .where(eq(documentExtractions.id, extractionId));
+      if (isPostgresProvider()) {
+        await updateExtractionPostgres(extractionId, updates);
+      } else {
+        await database
+          .update(documentExtractions)
+          .set(updates)
+          .where(eq(documentExtractions.id, extractionId));
+      }
 
       const refreshed = await loadExtractionRow(extractionId);
       return {
@@ -542,10 +555,14 @@ export function createManualMappingService(database: Database = defaultDb) {
         updates.transportJson = JSON.stringify(transport);
       }
 
-      await database
-        .update(documentExtractions)
-        .set(updates)
-        .where(eq(documentExtractions.id, extractionId));
+      if (isPostgresProvider()) {
+        await updateExtractionPostgres(extractionId, updates);
+      } else {
+        await database
+          .update(documentExtractions)
+          .set(updates)
+          .where(eq(documentExtractions.id, extractionId));
+      }
 
       const refreshed = await loadExtractionRow(extractionId);
       return {

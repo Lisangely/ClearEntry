@@ -17,6 +17,10 @@ import {
 } from "../../database/client";
 import { createId } from "../../database/ids";
 import {
+  isPostgresProvider,
+  requireEpochMs,
+} from "../../database/postgres/pool";
+import {
   documentComparisonResults,
   documentComparisons,
   documentExtractions,
@@ -28,6 +32,18 @@ import {
   buildDocumentComparison,
   compareHeaderFields,
 } from "./matching-engine";
+import {
+  findActiveComparisonPostgres,
+  getComparisonByIdPostgres,
+  insertComparisonWithResultsPostgres,
+  listComparisonResultsPostgres,
+  listComparisonsForShipmentPostgres,
+  loadApprovedExtractionPostgres,
+  markPairComparisonsOutdatedPostgres,
+  requireShipmentPostgres,
+  getComparisonResultByIdPostgres,
+  updateComparisonResultPostgres,
+} from "./comparisons.postgres";
 
 function toIso(value: Date | number | string | null | undefined) {
   if (value == null) return null;
@@ -112,8 +128,26 @@ function mapComparison(
   };
 }
 
+type ExtractionLike = {
+  invoiceNumber: string | null;
+  invoiceDate: string | null;
+  supplier: string | null;
+  consignee: string | null;
+  currency: string | null;
+  countryOfOrigin: string | null;
+  invoiceTotalMinor: number | null;
+  linesJson: string;
+  packingListNumber: string | null;
+  packingListDate: string | null;
+  shipmentReference: string | null;
+  totalPackages: number | null;
+  totalGrossWeight: number | null;
+  totalNetWeight: number | null;
+  weightUnit: string | null;
+};
+
 function invoiceFromExtraction(
-  row: typeof documentExtractions.$inferSelect,
+  row: typeof documentExtractions.$inferSelect | ExtractionLike,
 ): ExtractedInvoice {
   return {
     invoiceNumber: row.invoiceNumber,
@@ -129,7 +163,7 @@ function invoiceFromExtraction(
 }
 
 function packingFromExtraction(
-  row: typeof documentExtractions.$inferSelect,
+  row: typeof documentExtractions.$inferSelect | ExtractionLike,
 ): ExtractedPackingList {
   return {
     packingListNumber: row.packingListNumber,
@@ -195,6 +229,10 @@ export function createComparisonsService(options?: { database?: Database }) {
 
   return {
     async listForShipment(shipmentId: string) {
+      if (isPostgresProvider()) {
+        return { data: await listComparisonsForShipmentPostgres(shipmentId) };
+      }
+
       await requireShipment(shipmentId);
       const rows = await database
         .select({
@@ -258,6 +296,10 @@ export function createComparisonsService(options?: { database?: Database }) {
     },
 
     async getById(id: string) {
+      if (isPostgresProvider()) {
+        return { data: await getComparisonByIdPostgres(id) };
+      }
+
       const rows = await database
         .select({
           comparison: documentComparisons,
@@ -315,6 +357,10 @@ export function createComparisonsService(options?: { database?: Database }) {
     },
 
     async listResults(comparisonId: string) {
+      if (isPostgresProvider()) {
+        return { data: await listComparisonResultsPostgres(comparisonId) };
+      }
+
       await this.getById(comparisonId);
       const results = await database
         .select()
@@ -324,8 +370,120 @@ export function createComparisonsService(options?: { database?: Database }) {
     },
 
     async create(shipmentId: string, input: CreateComparisonInput) {
-      await requireShipment(shipmentId);
       const parsed = createComparisonSchema.parse(input);
+
+      if (isPostgresProvider()) {
+        await requireShipmentPostgres(shipmentId);
+
+        if (parsed.invoiceDocumentId === parsed.packingListDocumentId) {
+          throw new HttpError(
+            400,
+            "Select different Commercial Invoice and Packing List documents",
+          );
+        }
+
+        const invoice = await loadApprovedExtractionPostgres(
+          parsed.invoiceDocumentId,
+          shipmentId,
+        );
+        const packing = await loadApprovedExtractionPostgres(
+          parsed.packingListDocumentId,
+          shipmentId,
+        );
+
+        if (invoice.document.documentType !== "commercial_invoice") {
+          throw new HttpError(
+            400,
+            "Invoice selection must be a Commercial Invoice",
+          );
+        }
+        if (packing.document.documentType !== "packing_list") {
+          throw new HttpError(400, "Packing list selection must be a Packing List");
+        }
+        if (invoice.extraction.extractionKind !== "commercial_invoice") {
+          throw new HttpError(400, "Invoice extraction kind is invalid");
+        }
+        if (packing.extraction.extractionKind !== "packing_list") {
+          throw new HttpError(400, "Packing list extraction kind is invalid");
+        }
+
+        const existingActiveId = await findActiveComparisonPostgres({
+          shipmentId,
+          invoiceDocumentId: parsed.invoiceDocumentId,
+          packingListDocumentId: parsed.packingListDocumentId,
+          invoiceExtractionId: invoice.extraction.id,
+          packingListExtractionId: packing.extraction.id,
+        });
+        if (existingActiveId) {
+          return this.getById(existingActiveId);
+        }
+
+        const nowMs = Date.now();
+        await markPairComparisonsOutdatedPostgres({
+          shipmentId,
+          invoiceDocumentId: parsed.invoiceDocumentId,
+          packingListDocumentId: parsed.packingListDocumentId,
+          nowMs,
+        });
+
+        const invoiceData = invoiceFromExtraction(invoice.extraction);
+        const packingData = packingFromExtraction(packing.extraction);
+        const built = buildDocumentComparison(invoiceData, packingData);
+        const headerRows = compareHeaderFields(invoiceData, packingData);
+        const allResults = [...headerRows, ...built.results];
+        const summary: ComparisonSummary = {
+          totalCompared: allResults.length,
+          matched: allResults.filter((row) => row.matchStatus === "matched")
+            .length,
+          discrepancies: allResults.filter(
+            (row) => row.matchStatus === "mismatch",
+          ).length,
+          missing: allResults.filter((row) => row.matchStatus === "missing")
+            .length,
+          unexpected: allResults.filter((row) => row.matchStatus === "unexpected")
+            .length,
+          requiresReview: allResults.filter(
+            (row) => row.matchStatus === "requires_review",
+          ).length,
+          notComparable: allResults.filter(
+            (row) => row.matchStatus === "not_comparable",
+          ).length,
+        };
+
+        const comparisonId = createId();
+        await insertComparisonWithResultsPostgres({
+          comparisonId,
+          shipmentId,
+          invoiceDocumentId: parsed.invoiceDocumentId,
+          packingListDocumentId: parsed.packingListDocumentId,
+          invoiceExtractionId: invoice.extraction.id,
+          packingListExtractionId: packing.extraction.id,
+          summaryJson: JSON.stringify(summary),
+          nowMs,
+          results: allResults.map((result) => ({
+            invoiceLineKey: result.invoiceLineKey,
+            packingListLineKey: result.packingListLineKey,
+            sku: result.sku,
+            productLabel: result.productLabel,
+            invoiceQuantity: result.invoiceQuantity,
+            packingListQuantity: result.packingListQuantity,
+            quantityDifference: result.quantityDifference,
+            invoiceUnitOfMeasure: result.invoiceUnitOfMeasure,
+            packingListUnitOfMeasure: result.packingListUnitOfMeasure,
+            invoiceDescription: result.invoiceDescription,
+            packingListDescription: result.packingListDescription,
+            invoiceCountryOfOrigin: result.invoiceCountryOfOrigin,
+            packingListCountryOfOrigin: result.packingListCountryOfOrigin,
+            matchStatus: result.matchStatus,
+            discrepancyCodes: result.discrepancyCodes,
+            details: result.details,
+          })),
+        });
+
+        return this.getById(comparisonId);
+      }
+
+      await requireShipment(shipmentId);
 
       if (parsed.invoiceDocumentId === parsed.packingListDocumentId) {
         throw new HttpError(
@@ -469,6 +627,28 @@ export function createComparisonsService(options?: { database?: Database }) {
 
     async updateResult(resultId: string, input: UpdateComparisonResultInput) {
       const parsed = updateComparisonResultSchema.parse(input);
+
+      if (isPostgresProvider()) {
+        const existing = await getComparisonResultByIdPostgres(resultId);
+        const nowMs = Date.now();
+        const nextStatus = parsed.reviewStatus ?? existing.review_status;
+        const data = await updateComparisonResultPostgres(resultId, {
+          reviewStatus: nextStatus,
+          reviewNotes:
+            parsed.reviewNotes !== undefined
+              ? parsed.reviewNotes
+              : existing.review_notes,
+          reviewedAt:
+            nextStatus === "open"
+              ? null
+              : (existing.reviewed_at == null
+                  ? nowMs
+                  : requireEpochMs(existing.reviewed_at)),
+          nowMs,
+        });
+        return { data };
+      }
+
       const rows = await database
         .select()
         .from(documentComparisonResults)

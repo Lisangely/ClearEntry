@@ -20,6 +20,7 @@ import {
   sqlite as defaultSqlite,
 } from "../../database/client";
 import { createId } from "../../database/ids";
+import { isPostgresProvider } from "../../database/postgres/pool";
 import {
   dutyEstimates,
   htsCodes,
@@ -31,6 +32,23 @@ import {
 } from "../../database/schema";
 import { HttpError } from "../../lib/http-error";
 import { runSqliteTransactionAsync } from "../../lib/sqlite-transaction";
+import {
+  findExactHtsCodePostgres,
+  getActiveOrLatestHtsEditionPostgres,
+  getHtsEditionPostgres,
+} from "../hts/hts.postgres";
+import {
+  getDutyEstimateByIdPostgres,
+  getLatestDutyEstimateForProductPostgres,
+  getProductWithShipmentPostgres,
+  insertDutyEstimateSupersedingPostgres,
+  listAdcvdReviewsForProductPostgres,
+  listProductsForShipmentPostgres,
+  listTariffReviewsForProductPostgres,
+  mapDutyEstimatePg,
+  requireShipmentPostgres,
+  updateDutyEstimatePostgres,
+} from "./duties.postgres";
 
 function toIso(value: Date | number | string | null | undefined) {
   if (value == null) return null;
@@ -160,6 +178,25 @@ export function createDutiesService(options?: {
 
   return {
     async getProductEstimate(productId: string) {
+      if (isPostgresProvider()) {
+        const row = await getProductWithShipmentPostgres(productId);
+        if (!row) {
+          throw new HttpError(404, "Product not found");
+        }
+        const latest = await getLatestDutyEstimateForProductPostgres(productId);
+        return {
+          data: latest ? mapDutyEstimatePg(latest) : null,
+          meta: {
+            productId: row.product.id,
+            shipmentId: row.shipment.id,
+            productHtsCode: row.product.htsCode,
+            originCountry: row.product.countryOfOrigin,
+            currency: row.shipment.currency,
+            disclaimer: DUTY_ESTIMATE_DISCLAIMER,
+          },
+        };
+      }
+
       const productRows = await database
         .select({
           product: products,
@@ -193,22 +230,41 @@ export function createDutiesService(options?: {
       input: CreateDutyEstimateInput,
     ) {
       const parsed = createDutyEstimateSchema.parse(input);
-      const productRows = await database
-        .select({
-          product: products,
-          shipment: shipments,
-        })
-        .from(products)
-        .innerJoin(shipments, eq(shipments.id, products.shipmentId))
-        .where(eq(products.id, productId))
-        .limit(1);
-      const row = productRows[0];
-      if (!row) {
-        throw new HttpError(404, "Product not found");
+
+      let productRow: {
+        id: string;
+        shipmentId: string;
+        htsCode: string | null;
+      };
+      let shipmentId: string;
+
+      if (isPostgresProvider()) {
+        const joined = await getProductWithShipmentPostgres(productId);
+        if (!joined) {
+          throw new HttpError(404, "Product not found");
+        }
+        productRow = joined.product;
+        shipmentId = joined.product.shipmentId;
+      } else {
+        const productRows = await database
+          .select({
+            product: products,
+            shipment: shipments,
+          })
+          .from(products)
+          .innerJoin(shipments, eq(shipments.id, products.shipmentId))
+          .where(eq(products.id, productId))
+          .limit(1);
+        const row = productRows[0];
+        if (!row) {
+          throw new HttpError(404, "Product not found");
+        }
+        productRow = row.product;
+        shipmentId = row.product.shipmentId;
       }
 
       const htsCode =
-        parsed.htsCode?.trim() || row.product.htsCode?.trim() || "";
+        parsed.htsCode?.trim() || productRow.htsCode?.trim() || "";
       if (!htsCode) {
         throw new HttpError(
           400,
@@ -221,24 +277,53 @@ export function createDutiesService(options?: {
         throw new HttpError(400, "Customs value must be greater than 0");
       }
 
-      const edition = parsed.htsEditionId
-        ? (
-            await database
-              .select()
-              .from(htsEditions)
-              .where(eq(htsEditions.id, parsed.htsEditionId))
-              .limit(1)
-          )[0] ?? null
-        : await activeOrLatestEdition();
+      type EditionRef = { id: string; editionLabel: string };
+      type HtsRef = { htsCode: string; generalRate: string | null };
+      let edition: EditionRef | null;
+      let reference: HtsRef | null;
 
-      if (!edition) {
-        throw new HttpError(
-          400,
-          "HTS reference data is unavailable. Import an official USITC edition first.",
-        );
+      if (isPostgresProvider()) {
+        edition = parsed.htsEditionId
+          ? await getHtsEditionPostgres(parsed.htsEditionId)
+          : await getActiveOrLatestHtsEditionPostgres();
+        if (!edition) {
+          throw new HttpError(
+            400,
+            "HTS reference data is unavailable. Import an official USITC edition first.",
+          );
+        }
+        const normalized = normalizeHtsCode(htsCode);
+        if (!normalized) {
+          throw new HttpError(
+            400,
+            `HTS code ${htsCode} was not found in edition ${edition.editionLabel}`,
+          );
+        }
+        const code = await findExactHtsCodePostgres(edition.id, normalized);
+        reference = code
+          ? { htsCode: code.htsCode, generalRate: code.generalRate }
+          : null;
+      } else {
+        edition = parsed.htsEditionId
+          ? (
+              await database
+                .select()
+                .from(htsEditions)
+                .where(eq(htsEditions.id, parsed.htsEditionId))
+                .limit(1)
+            )[0] ?? null
+          : await activeOrLatestEdition();
+
+        if (!edition) {
+          throw new HttpError(
+            400,
+            "HTS reference data is unavailable. Import an official USITC edition first.",
+          );
+        }
+
+        reference = await findReference(edition.id, htsCode);
       }
 
-      const reference = await findReference(edition.id, htsCode);
       if (!reference) {
         throw new HttpError(
           400,
@@ -324,44 +409,131 @@ export function createDutiesService(options?: {
         );
       }
 
-      const existing = await latestEstimateForProduct(productId);
+      type ExistingDutySnapshot = {
+        id: string;
+        isStale: boolean;
+        htsCode: string;
+        htsEditionId: string | null;
+        originCountry: string;
+        customsValue: number;
+        currency: string;
+        entryDate: string | null;
+        calculationStatus: string;
+        mapped: DutyEstimate;
+      };
+
+      let existingSnapshot: ExistingDutySnapshot | null = null;
+      let sqliteExistingRow: typeof dutyEstimates.$inferSelect | null = null;
+
+      if (isPostgresProvider()) {
+        const pgExisting =
+          await getLatestDutyEstimateForProductPostgres(productId);
+        if (pgExisting) {
+          existingSnapshot = {
+            id: pgExisting.id,
+            isStale: Boolean(Number(pgExisting.is_stale)),
+            htsCode: pgExisting.hts_code,
+            htsEditionId: pgExisting.hts_edition_id,
+            originCountry: pgExisting.origin_country,
+            customsValue: Number(pgExisting.customs_value),
+            currency: pgExisting.currency,
+            entryDate: pgExisting.entry_date,
+            calculationStatus: pgExisting.calculation_status,
+            mapped: mapDutyEstimatePg(pgExisting),
+          };
+        }
+      } else {
+        sqliteExistingRow = await latestEstimateForProduct(productId);
+        if (sqliteExistingRow) {
+          existingSnapshot = {
+            id: sqliteExistingRow.id,
+            isStale: Boolean(sqliteExistingRow.isStale),
+            htsCode: sqliteExistingRow.htsCode,
+            htsEditionId: sqliteExistingRow.htsEditionId,
+            originCountry: sqliteExistingRow.originCountry,
+            customsValue: sqliteExistingRow.customsValue,
+            currency: sqliteExistingRow.currency,
+            entryDate: sqliteExistingRow.entryDate,
+            calculationStatus: sqliteExistingRow.calculationStatus,
+            mapped: mapEstimate(sqliteExistingRow),
+          };
+        }
+      }
+
       if (
-        existing &&
-        !existing.isStale &&
-        existing.htsCode === reference.htsCode &&
-        existing.htsEditionId === edition.id &&
-        existing.originCountry === parsed.originCountry.trim() &&
-        existing.customsValue === customsValueMinor &&
-        existing.currency === parsed.currency &&
-        (existing.entryDate ?? null) === (parsed.entryDate ?? null) &&
-        existing.calculationStatus !== "approved_estimate"
+        existingSnapshot &&
+        !existingSnapshot.isStale &&
+        existingSnapshot.htsCode === reference.htsCode &&
+        existingSnapshot.htsEditionId === edition.id &&
+        existingSnapshot.originCountry === parsed.originCountry.trim() &&
+        existingSnapshot.customsValue === customsValueMinor &&
+        existingSnapshot.currency === parsed.currency &&
+        (existingSnapshot.entryDate ?? null) === (parsed.entryDate ?? null) &&
+        existingSnapshot.calculationStatus !== "approved_estimate"
       ) {
-        return { data: mapEstimate(existing) };
+        return { data: existingSnapshot.mapped };
       }
 
       const id = createId();
       const now = new Date();
+      const nowMs = now.getTime();
+
+      const estimateInsert = {
+        id,
+        shipmentId,
+        productId: productRow.id,
+        htsCode: reference.htsCode,
+        htsEditionId: edition.id,
+        htsEditionLabel: edition.editionLabel,
+        originCountry: parsed.originCountry.trim(),
+        customsValue: customsValueMinor,
+        currency: parsed.currency,
+        entryDate: parsed.entryDate ?? null,
+        generalRateRaw: reference.generalRate,
+        rateType: rate.type,
+        baseDutyAmount,
+        additionalDutyAmount,
+        estimatedTotalDuty,
+        calculationStatus,
+        calculationNotesJson: JSON.stringify(notes),
+        formula,
+        additionalDutyStatus,
+      };
+
+      if (isPostgresProvider()) {
+        await insertDutyEstimateSupersedingPostgres({
+          estimate: estimateInsert,
+          supersedeId:
+            existingSnapshot && !existingSnapshot.isStale
+              ? existingSnapshot.id
+              : null,
+          nowMs,
+        });
+        const created = await getDutyEstimateByIdPostgres(id);
+        return { data: mapDutyEstimatePg(created!) };
+      }
 
       await runSqliteTransactionAsync(sqliteHandle, async () => {
-        if (existing && !existing.isStale) {
+        const sqliteExisting = sqliteExistingRow;
+        if (sqliteExisting && !sqliteExisting.isStale) {
           await database
             .update(dutyEstimates)
             .set({
               isStale: true,
               calculationStatus:
-                existing.calculationStatus === "approved_estimate"
+                sqliteExisting.calculationStatus === "approved_estimate"
                   ? "stale"
-                  : existing.calculationStatus,
+                  : sqliteExisting.calculationStatus,
               supersededById: id,
               updatedAt: now,
             })
-            .where(eq(dutyEstimates.id, existing.id));
+            .where(eq(dutyEstimates.id, sqliteExisting.id));
         }
 
         await database.insert(dutyEstimates).values({
           id,
-          shipmentId: row.product.shipmentId,
-          productId: row.product.id,
+          shipmentId: productRow.shipmentId,
+          productId: productRow.id,
           htsCode: reference.htsCode,
           htsEditionId: edition.id,
           htsEditionLabel: edition.editionLabel,
@@ -397,6 +569,67 @@ export function createDutiesService(options?: {
 
     async reviewEstimate(estimateId: string, input: ReviewDutyEstimateInput) {
       const parsed = reviewDutyEstimateSchema.parse(input);
+
+      if (isPostgresProvider()) {
+        const existing = await getDutyEstimateByIdPostgres(estimateId);
+        if (!existing) {
+          throw new HttpError(404, "Duty estimate not found");
+        }
+        if (Boolean(Number(existing.is_stale))) {
+          throw new HttpError(400, "Cannot review a stale duty estimate");
+        }
+
+        if (
+          parsed.manualBaseDutyMajor != null &&
+          !parsed.overrideReason?.trim()
+        ) {
+          throw new HttpError(
+            400,
+            "Manual base-duty overrides require an override reason/reference",
+          );
+        }
+
+        const nextStatus =
+          parsed.calculationStatus ??
+          (parsed.manualBaseDutyMajor != null
+            ? "reviewed"
+            : existing.calculation_status);
+
+        let baseDutyAmount =
+          existing.base_duty_amount == null
+            ? null
+            : Number(existing.base_duty_amount);
+        if (parsed.manualBaseDutyMajor != null) {
+          baseDutyAmount = toMinorUnits(parsed.manualBaseDutyMajor);
+        }
+
+        const additionalDutyAmount =
+          existing.additional_duty_amount == null
+            ? null
+            : Number(existing.additional_duty_amount);
+
+        const data = await updateDutyEstimatePostgres(estimateId, {
+          calculationStatus: nextStatus,
+          reviewNotes:
+            parsed.reviewNotes !== undefined
+              ? parsed.reviewNotes
+              : existing.review_notes,
+          overrideReason:
+            parsed.overrideReason !== undefined
+              ? parsed.overrideReason
+              : existing.override_reason,
+          baseDutyAmount,
+          estimatedTotalDuty:
+            existing.additional_duty_status === "complete" &&
+            baseDutyAmount != null &&
+            additionalDutyAmount != null
+              ? baseDutyAmount + additionalDutyAmount
+              : null,
+          nowMs: Date.now(),
+        });
+        return { data };
+      }
+
       const rows = await database
         .select()
         .from(dutyEstimates)
@@ -445,7 +678,6 @@ export function createDutiesService(options?: {
               ? parsed.overrideReason
               : existing.overrideReason,
           baseDutyAmount,
-          // Manual override still does not invent a final total when additional duties are incomplete.
           estimatedTotalDuty:
             existing.additionalDutyStatus === "complete" &&
             baseDutyAmount != null &&
@@ -467,6 +699,117 @@ export function createDutiesService(options?: {
     async getShipmentSummary(shipmentId: string): Promise<{
       data: DutyShipmentSummary;
     }> {
+      if (isPostgresProvider()) {
+        const shipment = await requireShipmentPostgres(shipmentId);
+        const productRows = await listProductsForShipmentPostgres(shipmentId);
+
+        const estimates: DutyEstimate[] = [];
+        let totalCustomsValue = 0;
+        let estimatedBaseDuty = 0;
+        let hasBase = false;
+        let itemsRequiringDutyReview = 0;
+        let unresolvedAdditionalMeasures = 0;
+        let potentialAdcvdExposure = 0;
+
+        for (const product of productRows) {
+          const latest = await getLatestDutyEstimateForProductPostgres(
+            product.id,
+          );
+          if (!latest) {
+            itemsRequiringDutyReview += 1;
+          } else {
+            const mapped = mapDutyEstimatePg(latest);
+            estimates.push(mapped);
+            totalCustomsValue += mapped.customsValue;
+            if (mapped.baseDutyAmount != null) {
+              estimatedBaseDuty += mapped.baseDutyAmount;
+              hasBase = true;
+            }
+            if (
+              mapped.calculationStatus !== "approved_estimate" &&
+              mapped.calculationStatus !== "reviewed"
+            ) {
+              itemsRequiringDutyReview += 1;
+            }
+          }
+
+          const tariffReviews = await listTariffReviewsForProductPostgres(
+            product.id,
+          );
+          for (const review of tariffReviews) {
+            if (review.applicability_status === "applicable_verified") {
+              // verified only — no invented amounts
+            } else if (
+              review.applicability_status !== "not_applicable_verified"
+            ) {
+              unresolvedAdditionalMeasures += 1;
+            }
+          }
+
+          const adcvdReviews = await listAdcvdReviewsForProductPostgres(
+            product.id,
+          );
+          if (
+            adcvdReviews.some(
+              (review) =>
+                review.scope_review_status === "potential_exposure" ||
+                review.scope_review_status === "requires_manual_review" ||
+                review.scope_review_status === "insufficient_information" ||
+                review.scope_review_status === "in_scope_confirmed",
+            )
+          ) {
+            potentialAdcvdExposure += 1;
+          }
+        }
+
+        const unresolved =
+          unresolvedAdditionalMeasures > 0 ||
+          potentialAdcvdExposure > 0 ||
+          itemsRequiringDutyReview > 0 ||
+          estimates.some(
+            (item) =>
+              item.additionalDutyStatus !== "complete" ||
+              item.estimatedTotalDuty == null,
+          );
+
+        const allApproved =
+          estimates.length > 0 &&
+          estimates.every(
+            (item) =>
+              item.calculationStatus === "approved_estimate" &&
+              item.additionalDutyStatus === "complete" &&
+              item.estimatedTotalDuty != null,
+          ) &&
+          unresolvedAdditionalMeasures === 0 &&
+          potentialAdcvdExposure === 0;
+
+        return {
+          data: {
+            totalCustomsValue,
+            estimatedBaseDuty: hasBase ? estimatedBaseDuty : null,
+            identifiedAdditionalDuties: null,
+            verifiedAdditionalDuties: null,
+            unresolvedAdditionalMeasures,
+            potentialAdcvdExposure,
+            partialEstimatedDutyTotal: hasBase ? estimatedBaseDuty : null,
+            estimateLabel: unresolved
+              ? "Partial Estimate — Additional Review Required"
+              : allApproved
+                ? "Verified Estimate"
+                : "Partial Estimate",
+            itemsRequiringDutyReview,
+            calculationCompleteness: allApproved
+              ? "complete"
+              : estimates.length > 0
+                ? "partial"
+                : "unavailable",
+            currency: shipment.currency,
+            estimates,
+            disclaimer: DUTY_ESTIMATE_DISCLAIMER,
+          },
+        };
+      }
+
       const shipmentRows = await database
         .select()
         .from(shipments)
