@@ -272,6 +272,23 @@ export async function insertDutyEstimateSupersedingPostgres(input: {
   });
 }
 
+/** Mark all active duty estimates for a product stale (e.g. after HTS change). */
+export async function markDutyEstimatesStaleForProductPostgres(
+  productId: string,
+  nowMs: number,
+) {
+  const pool = getAppPostgresPool();
+  await pool.query(
+    `UPDATE duty_estimates
+     SET is_stale = 1,
+         calculation_status = 'stale',
+         updated_at = $2
+     WHERE product_id = $1
+       AND COALESCE(is_stale, 0) = 0`,
+    [productId, nowMs],
+  );
+}
+
 export async function updateDutyEstimatePostgres(
   estimateId: string,
   input: {
