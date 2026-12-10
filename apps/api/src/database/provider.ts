@@ -1,16 +1,20 @@
 import { env } from "../config";
 import {
+  DatabaseConfigurationError,
+  missingDatabaseUrlMessage,
+} from "./configuration-error";
+import {
   checkDatabase as checkSqliteDatabase,
   createDatabase as createSqliteDatabase,
-  db as defaultSqliteDb,
   type Database as SqliteDatabase,
 } from "./client";
 import {
   checkPostgresDatabase,
   createPostgresDatabase,
-  type PostgresConnection,
   type PostgresDatabase,
 } from "./postgres/client";
+import { getAppPostgresPool, isPostgresProvider } from "./postgres/pool";
+import { drizzle } from "drizzle-orm/node-postgres";
 
 export type DatabaseProvider = "sqlite" | "postgres";
 
@@ -29,33 +33,29 @@ export interface DatabaseHandle {
 
 /**
  * Dual-path factory: local default remains SQLite; beta uses Postgres via env.
- * Cut-over services (companies, shipments, documents, audit, dashboard,
- * bug-reports, memberships, products, extraction-jobs, extractions,
- * transport-apply) branch on DATABASE_PROVIDER and use the shared Postgres pool.
- * Remaining modules (HTS reference, duties, comparisons, compliance, trade
- * remedies, etc.) still import the SQLite `db` export for local/tests until
- * cut over.
+ * When DATABASE_PROVIDER=postgres this never opens SQLite. Cut-over services use
+ * the shared Postgres pool; remaining modules must dual-path or fail closed.
  */
 export function getDatabaseProvider(): DatabaseProvider {
   return env.databaseProvider;
 }
 
 export function createDatabaseHandle(): DatabaseHandle {
-  if (env.databaseProvider === "postgres") {
+  if (isPostgresProvider()) {
     if (!env.databaseUrl) {
-      throw new Error(
-        "DATABASE_URL is required when DATABASE_PROVIDER=postgres",
-      );
+      throw new DatabaseConfigurationError(missingDatabaseUrlMessage());
     }
-    const connection: PostgresConnection = createPostgresDatabase(
-      env.databaseUrl,
-    );
+    // Reuse the process-wide pool — do not open a second pool per handle.
+    const pool = getAppPostgresPool();
+    const postgresDb = drizzle(pool) as PostgresDatabase;
     return {
       provider: "postgres",
       sqliteDb: null,
-      postgresDb: connection.db,
-      active: connection.db,
-      close: () => connection.close(),
+      postgresDb,
+      active: postgresDb,
+      close: async () => {
+        // Shared pool lifetime is process-scoped; callers must not end it.
+      },
     };
   }
 
@@ -70,21 +70,59 @@ export function createDatabaseHandle(): DatabaseHandle {
 }
 
 export async function checkActiveDatabase(handle?: DatabaseHandle) {
-  const resolved = handle ?? createDatabaseHandle();
-  try {
-    if (resolved.provider === "postgres") {
-      if (!env.databaseUrl) return false;
-      const connection = createPostgresDatabase(env.databaseUrl);
-      try {
-        return await checkPostgresDatabase(connection.pool);
-      } finally {
-        await connection.close();
-      }
-    }
-    return checkSqliteDatabase(resolved.sqliteDb ?? defaultSqliteDb);
-  } finally {
-    if (!handle && resolved.provider === "sqlite") {
-      // default sqlite singleton stays open
-    }
+  if (isPostgresProvider()) {
+    return checkPostgresDatabase(getAppPostgresPool());
   }
+
+  if (handle?.sqliteDb) {
+    return checkSqliteDatabase(handle.sqliteDb);
+  }
+
+  return checkSqliteDatabase();
+}
+
+/**
+ * Fail closed at process boot when postgres is selected.
+ * Never logs DATABASE_URL or other secrets.
+ */
+export async function assertProductionDatabaseReady() {
+  if (!isPostgresProvider()) {
+    return;
+  }
+
+  if (!env.databaseUrl) {
+    throw new DatabaseConfigurationError(missingDatabaseUrlMessage());
+  }
+
+  try {
+    const ok = await checkPostgresDatabase(getAppPostgresPool());
+    if (!ok) {
+      throw new DatabaseConfigurationError(
+        "Postgres health check failed (SELECT 1). Refusing to start with DATABASE_PROVIDER=postgres.",
+      );
+    }
+  } catch (error) {
+    if (error instanceof DatabaseConfigurationError) {
+      throw error;
+    }
+    const detail =
+      error instanceof Error ? error.message.split("\n")[0] : "unknown error";
+    // Strip accidental URL-looking substrings from driver messages.
+    const safeDetail = detail.replace(/postgres(?:ql)?:\/\/\S+/gi, "[redacted]");
+    throw new DatabaseConfigurationError(
+      `Postgres is unreachable with DATABASE_PROVIDER=postgres (${safeDetail}). Refusing to start.`,
+    );
+  }
+}
+
+/** @deprecated Prefer createDatabaseHandle + shared pool; kept for older call sites. */
+export function createPostgresHandleFromUrl(databaseUrl: string) {
+  const connection = createPostgresDatabase(databaseUrl);
+  return {
+    provider: "postgres" as const,
+    sqliteDb: null,
+    postgresDb: connection.db,
+    active: connection.db,
+    close: () => connection.close(),
+  };
 }

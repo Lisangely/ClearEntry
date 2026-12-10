@@ -18,7 +18,8 @@
     "db:migrate:postgres": "npm run db:migrate:postgres -w @clearentry/api",
     "db:migrate:sqlite-to-pg": "npm run db:migrate:sqlite-to-pg -w @clearentry/api",
     "db:init": "npm run db:init -w @clearentry/api",
-    "db:seed": "npm run db:seed -w @clearentry/api"
+    "db:seed": "npm run db:seed -w @clearentry/api",
+    "check:production-persistence": "node ./scripts/check-production-persistence.mjs"
   },
   "devDependencies": {
     "concurrently": "^10.0.7"

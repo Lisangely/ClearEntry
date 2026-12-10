@@ -1,5 +1,9 @@
 import type { Pool } from "pg";
 import { env } from "../../config";
+import {
+  DatabaseConfigurationError,
+  missingDatabaseUrlMessage,
+} from "../configuration-error";
 import { createPostgresPool } from "./client";
 
 /**
@@ -15,7 +19,7 @@ export function isPostgresProvider() {
 
 export function getAppPostgresPool(): Pool {
   if (!env.databaseUrl) {
-    throw new Error("DATABASE_URL is required when DATABASE_PROVIDER=postgres");
+    throw new DatabaseConfigurationError(missingDatabaseUrlMessage());
   }
   if (!appPool) {
     appPool = createPostgresPool(env.databaseUrl);
