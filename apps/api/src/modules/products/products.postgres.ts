@@ -345,6 +345,7 @@ export async function updateProductPostgres(
     data: mapProduct(updated.product, updated.currency),
     meta,
     product: updated.product,
+    previous: existing.product,
     shouldScreen:
       input.productName !== undefined ||
       input.description !== undefined ||

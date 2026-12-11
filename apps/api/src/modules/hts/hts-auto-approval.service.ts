@@ -743,6 +743,10 @@ export const htsAutoApprovalService = createHtsAutoApprovalService();
 
 export function scheduleHtsAutoApprovalRecheck(productId: string) {
   queueMicrotask(() => {
-    void htsAutoApprovalService.recheckAfterProductChange(productId);
+    void import("./hts-import-classification").then((mod) =>
+      mod.scheduleProductClassificationAfterSave(productId, undefined, {
+        force: true,
+      }),
+    );
   });
 }

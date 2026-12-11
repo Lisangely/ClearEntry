@@ -327,6 +327,34 @@ export function createHtsRoutes(
     },
   );
 
+  routes.get("/hts-auto-approvals/backfill-preview", async (context) => {
+    const { previewHtsClassificationBackfill } = await import(
+      "./hts-import-classification"
+    );
+    const preview = await previewHtsClassificationBackfill();
+    return context.json({ data: preview });
+  });
+
+  routes.post("/hts-auto-approvals/backfill", async (context) => {
+    const body = (await context.req.json().catch(() => ({}))) as {
+      confirm?: boolean;
+    };
+    if (body.confirm !== true) {
+      return context.json(
+        {
+          error:
+            "Backfill requires confirm: true. Preview the affected product count first.",
+        },
+        400,
+      );
+    }
+    const { runHtsClassificationBackfill } = await import(
+      "./hts-import-classification"
+    );
+    const preview = await runHtsClassificationBackfill();
+    return context.json({ data: preview });
+  });
+
   routes.post(
     "/products/:productId/hts-auto-approval/reopen",
     async (context) => {

@@ -12,7 +12,10 @@ import { HttpError } from "../../lib/http-error";
 import { createProductComplianceScreeningService } from "../product-compliance/product-compliance.service";
 import { createProductWebResearchService } from "../hts/product-web-research.service";
 import { createHtsAssignedValidationService } from "../hts/hts-assigned-validation.service";
-import { scheduleHtsAutoApprovalRecheck } from "../hts/hts-auto-approval.service";
+import {
+  classificationFieldsChanged,
+  scheduleProductClassificationAfterSave,
+} from "../hts/hts-import-classification";
 import { mapProduct } from "./products.mapper";
 import {
   createProductPostgres,
@@ -161,6 +164,7 @@ export function createProductsService(database: Database = defaultDb) {
         if (created.htsCode?.trim()) {
           assignedHtsValidation.scheduleValidationBackground(created.productId);
         }
+        await scheduleProductClassificationAfterSave(created.productId, database);
         return { data: created.data, meta: created.meta };
       }
 
@@ -213,6 +217,8 @@ export function createProductsService(database: Database = defaultDb) {
         assignedHtsValidation.scheduleValidationBackground(id);
       }
 
+      await scheduleProductClassificationAfterSave(id, database);
+
       const meta = await getShipmentProductTotals(
         database,
         shipmentId,
@@ -241,13 +247,10 @@ export function createProductsService(database: Database = defaultDb) {
         if (updated.shouldValidateHts) {
           assignedHtsValidation.scheduleValidationBackground(id);
         }
-        if (
-          input.productName !== undefined ||
-          input.description !== undefined ||
-          input.htsCode !== undefined ||
-          input.notes !== undefined
-        ) {
-          scheduleHtsAutoApprovalRecheck(id);
+        if (classificationFieldsChanged(input, updated.previous)) {
+          await scheduleProductClassificationAfterSave(id, database, {
+            force: true,
+          });
         }
         return { data: updated.data, meta: updated.meta };
       }
@@ -343,13 +346,10 @@ export function createProductsService(database: Database = defaultDb) {
       ) {
         assignedHtsValidation.scheduleValidationBackground(id);
       }
-      if (
-        input.htsCode !== undefined ||
-        input.productName !== undefined ||
-        input.description !== undefined ||
-        input.notes !== undefined
-      ) {
-        scheduleHtsAutoApprovalRecheck(id);
+      if (classificationFieldsChanged(input, existing.product)) {
+        await scheduleProductClassificationAfterSave(id, database, {
+          force: true,
+        });
       }
 
       const meta = await getShipmentProductTotals(
