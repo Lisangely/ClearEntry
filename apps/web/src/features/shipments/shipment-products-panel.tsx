@@ -32,6 +32,7 @@ import {
   listShipmentAssignedHtsValidations,
   listShipmentHtsAutoApprovals,
   overrideProductHtsAutoApproval,
+  prepareShipmentHtsClassification,
   reopenProductHtsAutoApproval,
 } from "@/services/hts";
 import { getShipmentComplianceSummary } from "@/services/product-compliance";
@@ -226,7 +227,12 @@ export function ShipmentProductsPanel({
         setValidationsByProduct({});
       }
       try {
-        const approvals = await listShipmentHtsAutoApprovals(shipment.id);
+        let approvals: HtsAutoApprovalRecord[] = [];
+        try {
+          approvals = await prepareShipmentHtsClassification(shipment.id);
+        } catch {
+          approvals = await listShipmentHtsAutoApprovals(shipment.id);
+        }
         const byProduct: Record<string, HtsAutoApprovalRecord> = {};
         for (const row of approvals) byProduct[row.productId] = row;
         setAutoApprovalsByProduct(byProduct);
@@ -524,14 +530,16 @@ export function ShipmentProductsPanel({
               </div>
             );
           }
-          if (approval && approval.validationStatus !== "manual_preserved") {
+          if (approval) {
             return (
               <div className="space-y-1">
                 <StatusBadge
                   tone={
                     approval.validationStatus === "validation_error"
                       ? "danger"
-                      : "warning"
+                      : approval.validationStatus === "manual_preserved"
+                        ? "info"
+                        : "warning"
                   }
                   title={approval.explanation}
                 >
@@ -539,6 +547,11 @@ export function ShipmentProductsPanel({
                     ? "Needs Review"
                     : htsAutoApprovalStatusLabel(approval.validationStatus)}
                 </StatusBadge>
+                {approval.evidence.includes("recommendation_generation_failed") ? (
+                  <p className="max-w-[220px] text-[11px] text-muted-foreground">
+                    {approval.explanation}
+                  </p>
+                ) : null}
                 {approval.validationStatus === "needs_review" ? (
                   <p className="max-w-[220px] text-[11px] text-muted-foreground">
                     Original: {approval.originalHtsCode ?? "—"}
@@ -553,14 +566,21 @@ export function ShipmentProductsPanel({
               </div>
             );
           }
-          if (!row.htsCode?.trim() && !validation) {
-            return <span className="text-muted-foreground">—</span>;
+          if (!validation) {
+            return (
+              <StatusBadge
+                tone="warning"
+                title="This product still needs HTS validation."
+              >
+                Needs Review
+              </StatusBadge>
+            );
           }
-          const status = validation?.status ?? "not_yet_validated";
+          const status = validation.status;
           return (
             <StatusBadge
               tone={validationTone(status)}
-              title={validation?.explanation ?? "Not yet validated"}
+              title={validation.explanation}
             >
               {htsAssignedValidationStatusLabel(status)}
             </StatusBadge>

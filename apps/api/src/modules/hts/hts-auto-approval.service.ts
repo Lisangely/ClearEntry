@@ -616,6 +616,14 @@ export function createHtsAutoApprovalService(options?: { database?: Database }) 
     },
 
     async listForShipment(shipmentId: string) {
+      const { ensurePendingStatusesForShipment } = await import(
+        "./hts-import-classification"
+      );
+      try {
+        await ensurePendingStatusesForShipment(shipmentId, database);
+      } catch {
+        // Listing must still return whatever status was already stored.
+      }
       const rows = await listAutoApprovalsForShipment(shipmentId, database);
       return { data: rows.map(mapAutoApproval) };
     },
