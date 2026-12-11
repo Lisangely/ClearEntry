@@ -565,6 +565,14 @@ export async function listShipmentHtsAutoApprovals(shipmentId: string) {
   return response.data;
 }
 
+export async function prepareShipmentHtsClassification(shipmentId: string) {
+  const response = await apiRequest<{ data: HtsAutoApprovalRecord[] }>(
+    `/api/shipments/${shipmentId}/hts-auto-approvals/prepare`,
+    { method: "POST" },
+  );
+  return response.data;
+}
+
 export async function getProductHtsAutoApproval(productId: string) {
   return apiRequest<{
     data: HtsAutoApprovalRecord | null;

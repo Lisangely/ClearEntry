@@ -42,6 +42,7 @@ import {
 } from "../../database/schema";
 import { HttpError } from "../../lib/http-error";
 import { lookupHtsCode } from "./parsers/decimal-divide";
+import { prepareImportedProductClassification } from "../hts/hts-import-classification";
 import { runSqliteTransactionAsync } from "../../lib/sqlite-transaction";
 import {
   createDocumentStorage,
@@ -1232,6 +1233,8 @@ export function createExtractionsService(options?: {
         existing.extraction.documentId,
       ]);
 
+      await prepareImportedProductClassification(importedProductIds, database);
+
       schedulePostImportBackground(importedProductIds, {
         screenProductsByIds: (ids) => compliance.screenProductsByIds(ids),
         scheduleResearch: (productId) =>
@@ -1624,6 +1627,8 @@ export function createExtractionsService(options?: {
       await markComparisonsOutdatedForDocuments(database, [
         existing.extraction.documentId,
       ]);
+
+      await prepareImportedProductClassification(importedProductIds, database);
 
       schedulePostImportBackground(importedProductIds, {
         screenProductsByIds: (ids) => compliance.screenProductsByIds(ids),

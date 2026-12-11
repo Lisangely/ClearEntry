@@ -311,6 +311,23 @@ export function createHtsRoutes(
   });
 
   routes.post(
+    "/shipments/:shipmentId/hts-auto-approvals/prepare",
+    async (context) => {
+      const shipmentId = context.req.param("shipmentId");
+      const { classifyShipmentProducts } = await import(
+        "./hts-import-classification"
+      );
+      try {
+        await classifyShipmentProducts(shipmentId);
+      } catch {
+        // Product load must still show the persisted status if generation fails.
+      }
+      const result = await autoApprovalService.listForShipment(shipmentId);
+      return context.json(result);
+    },
+  );
+
+  routes.post(
     "/products/:productId/hts-auto-approval/reopen",
     async (context) => {
       const result = await autoApprovalService.reopen(
