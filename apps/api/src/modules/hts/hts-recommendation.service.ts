@@ -1367,7 +1367,12 @@ export function createHtsRecommendationService(options?: {
         productClassificationAttributesSchema.safeParse(rawInput ?? {}),
       );
       const saved = await saveAttributes(productId, attributes);
-      await autoApprovalService.recheckAfterProductChange(productId);
+      const { scheduleProductClassificationAfterSave } = await import(
+        "./hts-import-classification"
+      );
+      await scheduleProductClassificationAfterSave(productId, database, {
+        force: true,
+      });
       try {
         await createProductComplianceScreeningService({
           database,

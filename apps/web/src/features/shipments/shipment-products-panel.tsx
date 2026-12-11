@@ -111,6 +111,7 @@ export function ShipmentProductsPanel({
     validationErrors: number;
   } | null>(null);
   const [loadState, setLoadState] = useState<LoadState>("loading");
+  const classificationPollRef = useRef<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [formOpen, setFormOpen] = useState(false);
@@ -186,6 +187,20 @@ export function ShipmentProductsPanel({
   const [submitting, setSubmitting] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Product | null>(null);
 
+  function approvalIsProcessing(rows: HtsAutoApprovalRecord[]) {
+    return rows.some(
+      (row) =>
+        row.validationStatus === "pending_hts_validation" ||
+        row.validationStatus === "checking_hts",
+    );
+  }
+
+  function validationLabel(status: string) {
+    if (status === "missing_original_hts") return "Needs Review";
+    if (status === "needs_review") return "Needs Review";
+    return htsAutoApprovalStatusLabel(status);
+  }
+
   const loadProducts = useCallback(async () => {
     setLoadState("loading");
     setError(null);
@@ -236,6 +251,28 @@ export function ShipmentProductsPanel({
         const byProduct: Record<string, HtsAutoApprovalRecord> = {};
         for (const row of approvals) byProduct[row.productId] = row;
         setAutoApprovalsByProduct(byProduct);
+        if (classificationPollRef.current != null) {
+          window.clearInterval(classificationPollRef.current);
+          classificationPollRef.current = null;
+        }
+        if (approvalIsProcessing(approvals)) {
+          classificationPollRef.current = window.setInterval(() => {
+            void listShipmentHtsAutoApprovals(shipment.id)
+              .then((next) => {
+                const mapped: Record<string, HtsAutoApprovalRecord> = {};
+                for (const row of next) mapped[row.productId] = row;
+                setAutoApprovalsByProduct(mapped);
+                if (
+                  !approvalIsProcessing(next) &&
+                  classificationPollRef.current != null
+                ) {
+                  window.clearInterval(classificationPollRef.current);
+                  classificationPollRef.current = null;
+                }
+              })
+              .catch(() => undefined);
+          }, 1200);
+        }
       } catch {
         setAutoApprovalsByProduct({});
       }
@@ -252,7 +289,13 @@ export function ShipmentProductsPanel({
     const handle = window.setTimeout(() => {
       void loadProducts();
     }, 250);
-    return () => window.clearTimeout(handle);
+    return () => {
+      window.clearTimeout(handle);
+      if (classificationPollRef.current != null) {
+        window.clearInterval(classificationPollRef.current);
+        classificationPollRef.current = null;
+      }
+    };
   }, [loadProducts]);
 
   useEffect(() => {
@@ -535,19 +578,21 @@ export function ShipmentProductsPanel({
               <div className="space-y-1">
                 <StatusBadge
                   tone={
-                    approval.validationStatus === "validation_error"
+                    approval.validationStatus === "validation_error" ||
+                    approval.validationStatus === "hts_check_failed"
                       ? "danger"
-                      : approval.validationStatus === "manual_preserved"
+                      : approval.validationStatus === "manual_preserved" ||
+                          approval.validationStatus === "pending_hts_validation" ||
+                          approval.validationStatus === "checking_hts"
                         ? "info"
                         : "warning"
                   }
                   title={approval.explanation}
                 >
-                  {approval.validationStatus === "needs_review"
-                    ? "Needs Review"
-                    : htsAutoApprovalStatusLabel(approval.validationStatus)}
+                  {validationLabel(approval.validationStatus)}
                 </StatusBadge>
-                {approval.evidence.includes("recommendation_generation_failed") ? (
+                {approval.validationStatus === "hts_check_failed" ||
+                approval.evidence.includes("recommendation_generation_failed") ? (
                   <p className="max-w-[220px] text-[11px] text-muted-foreground">
                     {approval.explanation}
                   </p>
@@ -572,7 +617,7 @@ export function ShipmentProductsPanel({
                 tone="warning"
                 title="This product still needs HTS validation."
               >
-                Needs Review
+                Pending HTS Validation
               </StatusBadge>
             );
           }

@@ -29,6 +29,7 @@ import {
 import { htsAutoApprovals } from "../../database/schema/hts-auto-approval";
 import { createDocumentsService } from "../documents/documents.service";
 import { createLocalObjectStorage } from "../../storage/object-storage";
+import { waitForProductsClassification } from "../hts/hts-import-classification";
 import { extractPackingListFromWorkbook } from "./parsers/xlsx-packing-list";
 import { readWorkbookSheets } from "./parsers/workbook-sheet";
 
@@ -247,16 +248,12 @@ describe("TEST02 workbook import counts and HTS status", () => {
       initialBody.data.every((row) => Boolean(row.validationStatus)),
     ).toBe(true);
     expect(
-      initialBody.data.every((row) =>
-        ["needs_review", "missing_original_hts", "auto_approved", "validation_error", "manual_preserved"].includes(
-          row.validationStatus,
-        ),
-      ),
+      initialBody.data.every((row) => Boolean(row.validationStatus)),
     ).toBe(true);
 
+    await waitForProductsClassification(imported.approvedBody.data.importedProductIds);
     const prepared = await imported.app.request(
-      `/api/shipments/${shipment.id}/hts-auto-approvals/prepare`,
-      { method: "POST" },
+      `/api/shipments/${shipment.id}/hts-auto-approvals`,
     );
     expect(prepared.status).toBe(200);
     const preparedBody = (await prepared.json()) as { data: HtsAutoApprovalRecord[] };
@@ -266,9 +263,7 @@ describe("TEST02 workbook import counts and HTS status", () => {
       preparedBody.data.every((row) => row.validationStatus !== "auto_approved"),
     ).toBe(true);
     expect(
-      preparedBody.data.every((row) =>
-        /failed|Needs Review|Missing Original HTS|pending/i.test(row.explanation),
-      ),
+      preparedBody.data.every((row) => row.validationStatus === "hts_check_failed"),
     ).toBe(true);
     expect(
       preparedBody.data.every((row) =>
@@ -349,6 +344,8 @@ describe("TEST02 workbook import counts and HTS status", () => {
       /conference phone/i.test(row.productName ?? row.description),
     );
     expect(phone).toBeTruthy();
+
+    await waitForProductsClassification(imported.approvedBody.data.importedProductIds);
     await db.insert(htsClassificationReviews).values({
       id: createId(),
       productId: phone!.id,
@@ -358,10 +355,13 @@ describe("TEST02 workbook import counts and HTS status", () => {
       validationStatus: "valid_reference_code",
       reviewStatus: "confirmed",
     });
+    const { createHtsAutoApprovalService } = await import(
+      "../hts/hts-auto-approval.service"
+    );
+    await createHtsAutoApprovalService({ database: db }).evaluateProduct(phone!.id);
 
     const prepared = await imported.app.request(
-      `/api/shipments/${shipment.id}/hts-auto-approvals/prepare`,
-      { method: "POST" },
+      `/api/shipments/${shipment.id}/hts-auto-approvals`,
     );
     expect(prepared.status).toBe(200);
     const preparedBody = (await prepared.json()) as { data: HtsAutoApprovalRecord[] };

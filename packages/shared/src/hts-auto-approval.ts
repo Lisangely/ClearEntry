@@ -9,6 +9,14 @@ export const HTS_AUTO_APPROVAL_STATUSES = [
   "missing_original_hts",
   "validation_error",
   "manual_preserved",
+  "pending_hts_validation",
+  "checking_hts",
+  "hts_check_failed",
+] as const;
+
+export const HTS_CLASSIFICATION_IN_PROGRESS_STATUSES = [
+  "pending_hts_validation",
+  "checking_hts",
 ] as const;
 export type HtsAutoApprovalStatus = (typeof HTS_AUTO_APPROVAL_STATUSES)[number];
 
@@ -67,6 +75,12 @@ export function htsAutoApprovalStatusLabel(
       return "Validation Error";
     case "manual_preserved":
       return "Manually Approved";
+    case "pending_hts_validation":
+      return "Pending HTS Validation";
+    case "checking_hts":
+      return "Checking HTS";
+    case "hts_check_failed":
+      return "HTS Check Failed";
     default:
       return status;
   }

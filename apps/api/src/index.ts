@@ -36,6 +36,9 @@ async function start() {
       );
       // Fail mid-flight OCR zombies left by Free restarts; resume pending only.
       void extractionJobsService.reclaimOrphanedJobsOnBoot();
+      void import("./modules/hts/hts-import-classification")
+        .then((mod) => mod.resumeInterruptedClassificationJobs())
+        .catch(() => undefined);
     },
   );
 

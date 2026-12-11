@@ -38,6 +38,7 @@ export {
   htsAutoApprovalHistory,
   htsAutoApprovals,
 } from "./schema/hts-auto-approval";
+export { htsClassificationJobs } from "./schema/hts-classification-jobs";
 export {
   cbpRulingRelationships,
   cbpRulings,

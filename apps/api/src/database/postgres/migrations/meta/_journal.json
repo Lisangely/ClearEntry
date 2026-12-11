@@ -50,6 +50,13 @@
       "when": 1765500000000,
       "tag": "0007_document_hts_lookup",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1765600000000,
+      "tag": "0008_hts_classification_jobs",
+      "breakpoints": true
     }
   ]
 }
