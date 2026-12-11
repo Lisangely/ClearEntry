@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -31,8 +32,14 @@ import { createLocalObjectStorage } from "../../storage/object-storage";
 import { extractPackingListFromWorkbook } from "./parsers/xlsx-packing-list";
 import { readWorkbookSheets } from "./parsers/workbook-sheet";
 
-const workbookPath =
+const workbookPath = path.join(
+  import.meta.dirname,
+  "fixtures/tdsynnex-3rd-batch-live.xlsx",
+);
+const uploadedWorkbookPath =
   "/cursor/stores/self/uploads/Copy_of_3rd_Batch_TDSynnex_Oct26_EXPORT_COPY_SENT (2).xlsx";
+const workbookSha256 =
+  "81c2b6bf0a7b4ab0afd89e2a5340bbee66195b492faa30df547e250552502319";
 
 const createdCompanyIds: string[] = [];
 const createdShipmentIds: string[] = [];
@@ -62,7 +69,14 @@ afterEach(async () => {
 });
 
 function workbookBuffer() {
-  return fs.readFileSync(workbookPath);
+  const buffer = fs.readFileSync(workbookPath);
+  expect(createHash("sha256").update(buffer).digest("hex")).toBe(workbookSha256);
+  if (fs.existsSync(uploadedWorkbookPath)) {
+    const uploaded = fs.readFileSync(uploadedWorkbookPath);
+    expect(createHash("sha256").update(uploaded).digest("hex")).toBe(workbookSha256);
+    expect(uploaded.equals(buffer)).toBe(true);
+  }
+  return buffer;
 }
 
 function nameOf(line: { productName?: string | null; description?: string | null }) {
