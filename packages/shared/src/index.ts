@@ -23,6 +23,7 @@ export * from "./hts";
 export * from "./hts-assigned-validation";
 export * from "./hts-recommendations";
 export * from "./hts-auto-approval";
+export * from "./client-hts-references";
 export * from "./cbp-rulings";
 export * from "./classification-research";
 export * from "./classification-clarification";

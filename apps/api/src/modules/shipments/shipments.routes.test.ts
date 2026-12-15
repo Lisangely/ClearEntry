@@ -70,11 +70,44 @@ async function createShipment(
 }
 
 describe("shipments API", () => {
+  it("creates a shipment from the simplified create payload with USD and defaults", async () => {
+    const company = await createCompany();
+    const app = createApp();
+    const reference = `PO-${createId().replaceAll("-", "").slice(0, 8).toUpperCase()}`;
+    const response = await app.request("/api/shipments", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        reference,
+        companyId: company.id,
+        description: "Simplified create",
+        docketNumber: "DKT-MIN",
+      }),
+    });
+    const body = (await response.json()) as ShipmentResponse & { error?: string };
+    expect(response.status).toBe(201);
+    expect(body.data).toMatchObject({
+      reference,
+      companyId: company.id,
+      description: "Simplified create",
+      docketNumber: "DKT-MIN",
+      currency: "USD",
+      originCountry: "TBD",
+      destinationCountry: "US",
+      transportationMode: "ocean",
+      status: "draft",
+    });
+    if (body.data?.id) {
+      createdShipmentIds.push(body.data.id);
+    }
+  });
+
   it("creates a shipment for an existing company", async () => {
     const company = await createCompany();
     const { response, body, reference } = await createShipment(company.id, {
       supplier: "Shanghai Exports",
       estimatedArrival: "2026-12-01",
+      docketNumber: "DKT-1001",
     });
 
     expect(response.status).toBe(201);
@@ -86,6 +119,7 @@ describe("shipments API", () => {
         name: company.name,
         code: company.code,
       },
+      docketNumber: "DKT-1001",
       originCountry: "China",
       destinationCountry: "United States",
       transportationMode: "ocean",

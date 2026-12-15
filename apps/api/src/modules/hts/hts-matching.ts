@@ -3,6 +3,7 @@ import type {
   HtsClassificationQuestion,
   ProductClassificationAttributes,
 } from "@clearentry/shared";
+import { scoreClientHtsHintBoost } from "./client-hts-references";
 import {
   understandProduct,
   type ProductUnderstanding,
@@ -790,6 +791,7 @@ function scoreCandidateV3(input: {
   capacityLiters: number | null;
   hierarchicalDescription: string;
   documentHtsHint: string | null;
+  clientHtsHint?: string | null;
   understanding: ProductUnderstanding;
 }): ScoredHtsCandidate {
   const {
@@ -994,6 +996,13 @@ function scoreCandidateV3(input: {
 
   const hint = documentHintBoost(row, input.documentHtsHint);
   if (hint.matched) matchingAttributes.push("document_hts_hint");
+  const clientHint = scoreClientHtsHintBoost(
+    row.normalizedCode,
+    input.clientHtsHint ?? null,
+  );
+  if (clientHint.matched) {
+    matchingAttributes.push("client_hts_reference");
+  }
 
   if (capacityLiters != null) {
     matchingAttributes.push("capacity_provided");
@@ -1037,6 +1046,7 @@ function scoreCandidateV3(input: {
     intendedUseScore +
     textSimilarity +
     hint.boost +
+    clientHint.boost +
     level;
 
   if (!semantic.compatible) {
@@ -1054,6 +1064,7 @@ function scoreCandidateV3(input: {
     identity.score === 0 &&
     headingPreference === 0 &&
     !hint.matched &&
+    !clientHint.matched &&
     materialScore === 0;
   if (onlyGenericText) {
     score = Math.min(score, 32);
@@ -1061,7 +1072,8 @@ function scoreCandidateV3(input: {
 
   score = Math.max(0, Math.min(100, Math.round(score)));
 
-  const identitySupported = identity.matched || headingPreference > 0 || hint.matched;
+  const identitySupported =
+    identity.matched || headingPreference > 0 || hint.matched || clientHint.matched;
 
   let candidateLabel: HtsCandidateLabel = "possible_candidate";
   if (!semantic.compatible || semantic.weakOnly) {
@@ -1233,6 +1245,8 @@ export function rankHtsCandidates(input: {
   attributes: ProductClassificationAttributes;
   limit: number;
   documentHtsHint?: string | null;
+  /** Client/broker reference HTS digits — ranking aid only, not legal verification. */
+  clientHtsHint?: string | null;
 }): {
   candidates: ScoredHtsCandidate[];
   recommended: ScoredHtsCandidate[];
@@ -1266,6 +1280,7 @@ export function rankHtsCandidates(input: {
   );
   const documentHtsHint =
     input.documentHtsHint ?? extractDocumentHtsHint(input.attributes);
+  const clientHtsHint = input.clientHtsHint ?? null;
 
   const scored: ScoredHtsCandidate[] = [];
 
@@ -1296,16 +1311,29 @@ export function rankHtsCandidates(input: {
       (row.descriptionLower.includes(queryLower) ||
         false);
     const hintHit = documentHintBoost(row, documentHtsHint).matched;
+    const clientHintHit = scoreClientHtsHintBoost(
+      row.normalizedCode,
+      clientHtsHint,
+    ).matched;
     const preferredHeading = understanding.preferHeadingPrefixes.some(
       (prefix) =>
         row.normalizedCode.startsWith(prefix.replace(/\./g, "")),
     );
 
     // Hierarchical retrieval: admit preferred heading branches even without token overlap.
-    if (!phraseHit && !hintHit && !preferredHeading && overlap === 0) continue;
     if (
       !phraseHit &&
       !hintHit &&
+      !clientHintHit &&
+      !preferredHeading &&
+      overlap === 0
+    ) {
+      continue;
+    }
+    if (
+      !phraseHit &&
+      !hintHit &&
+      !clientHintHit &&
       !preferredHeading &&
       distinctiveTokens.length > 0 &&
       distinctiveOverlap === 0
@@ -1315,6 +1343,7 @@ export function rankHtsCandidates(input: {
     if (
       !phraseHit &&
       !hintHit &&
+      !clientHintHit &&
       !preferredHeading &&
       distinctiveTokens.length === 0 &&
       weightedOverlap < 0.7
@@ -1335,12 +1364,14 @@ export function rankHtsCandidates(input: {
       capacityLiters,
       hierarchicalDescription,
       documentHtsHint,
+      clientHtsHint,
       understanding,
     });
     if (
       scoredParts.searchRelevanceScore < 16 &&
       !phraseHit &&
       !hintHit &&
+      !clientHintHit &&
       scoredParts.candidateLabel === "weak_unrelated"
     ) {
       continue;

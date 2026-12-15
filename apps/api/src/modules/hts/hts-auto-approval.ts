@@ -1,4 +1,5 @@
 import {
+  HTS_AUTO_APPROVAL_CLIENT_REF_EXPLANATION,
   HTS_AUTO_APPROVAL_EXPLANATION,
   isValidHtsFormat,
   type HtsAutoApprovalStatus,
@@ -64,6 +65,12 @@ export interface AutoApprovalEvaluationInput {
   editionId?: string | null;
   editionLabel?: string | null;
   recommendationRunId?: string | null;
+  /**
+   * Client/broker reference HTS (not legally verified). When present and it
+   * conflicts with the original document HTS, auto-approval is withheld.
+   */
+  clientReferenceHtsCode?: string | null;
+  clientReferenceHasInternalConflict?: boolean;
 }
 
 export interface AutoApprovalEvaluation {
@@ -385,22 +392,67 @@ export function evaluateHtsAutoApproval(
         ...(base.alternativeHtsCode
           ? [`alternative:${base.alternativeHtsCode}`]
           : []),
+        ...(input.clientReferenceHtsCode
+          ? [`client_reference:${input.clientReferenceHtsCode}`]
+          : []),
       ],
     };
   }
+
+  const clientRef = input.clientReferenceHtsCode?.trim() || null;
+  if (clientRef) {
+    if (input.clientReferenceHasInternalConflict) {
+      return {
+        ...base,
+        status: "needs_review",
+        approved: false,
+        explanation:
+          "The client HTS reference workbook has an internal code conflict for this product. Manual review is required. Client references are not legally verified.",
+        evidence: [
+          `original:${original}`,
+          `top:${top.htsCode}`,
+          `client_reference:${clientRef}`,
+          "client_reference_internal_conflict",
+        ],
+      };
+    }
+    if (!htsCodesMatchAtSameLevel(clientRef, original)) {
+      return {
+        ...base,
+        status: "needs_review",
+        approved: false,
+        explanation:
+          "The client HTS reference differs from the original document HTS. Manual review is required. Client references are ranking aids only and are not legally verified.",
+        evidence: [
+          `original:${original}`,
+          `top:${top.htsCode}`,
+          `client_reference:${clientRef}`,
+          "client_reference_conflict",
+        ],
+      };
+    }
+  }
+
+  const clientAgrees =
+    Boolean(clientRef) && htsCodesMatchAtSameLevel(clientRef, top.htsCode);
 
   return {
     ...base,
     status: "auto_approved",
     approved: true,
     approvalMethod: "automatic_top_match",
-    explanation: HTS_AUTO_APPROVAL_EXPLANATION,
+    explanation: clientAgrees
+      ? HTS_AUTO_APPROVAL_CLIENT_REF_EXPLANATION
+      : HTS_AUTO_APPROVAL_EXPLANATION,
     evidence: [
       `original:${original}`,
       `top:${top.htsCode}`,
       `confidence:${confidence ?? "unavailable"}`,
       `edition:${input.editionLabel ?? input.editionId ?? "active"}`,
       "mandatory_checks_passed",
+      ...(clientAgrees
+        ? [`client_reference:${clientRef}`, "client_reference_agreement"]
+        : []),
     ],
   };
 }

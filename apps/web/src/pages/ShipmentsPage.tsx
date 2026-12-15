@@ -230,7 +230,7 @@ export function ShipmentsPage() {
     () => [
       {
         id: "reference",
-        header: "Reference",
+        header: "PO Number",
         cell: (row) => (
           <Link
             to={`/shipments/${row.id}`}

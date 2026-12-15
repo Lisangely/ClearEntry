@@ -106,7 +106,7 @@ export function ShipmentOverviewTab({
           description="Core commercial details for this import operation."
         >
           <dl className="mt-4 grid gap-4 sm:grid-cols-2">
-            <DetailItem label="Reference" value={shipment.reference} />
+            <DetailItem label="PO Number" value={shipment.reference} />
             <DetailItem
               label="Company"
               value={
@@ -123,6 +123,8 @@ export function ShipmentOverviewTab({
               value={shipment.description}
               className="sm:col-span-2"
             />
+            <DetailItem label="Docket Number" value={shipment.docketNumber} />
+            <DetailItem label="Currency" value={shipment.currency} />
             <DetailItem label="Supplier / Shipper" value={shipment.supplier} />
             <DetailItem label="Consignee" value={shipment.consignee} />
             <DetailItem label="Origin Country" value={shipment.originCountry} />
@@ -134,7 +136,6 @@ export function ShipmentOverviewTab({
               label="Transportation Mode"
               value={transportationModeLabel(shipment.transportationMode)}
             />
-            <DetailItem label="Currency" value={shipment.currency} />
           </dl>
         </DetailSection>
 

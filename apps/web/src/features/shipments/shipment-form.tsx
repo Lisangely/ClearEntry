@@ -30,6 +30,7 @@ export type ShipmentFormValues = {
   reference: string;
   companyId: string;
   description: string;
+  docketNumber: string;
   originCountry: string;
   destinationCountry: string;
   supplier: string;
@@ -47,8 +48,9 @@ const emptyValues: ShipmentFormValues = {
   reference: "",
   companyId: "",
   description: "",
-  originCountry: "",
-  destinationCountry: "",
+  docketNumber: "",
+  originCountry: "TBD",
+  destinationCountry: "US",
   supplier: "",
   consignee: "",
   transportationMode: "ocean",
@@ -75,6 +77,7 @@ function toFormValues(
     reference: shipment.reference,
     companyId: shipment.companyId,
     description: shipment.description ?? "",
+    docketNumber: shipment.docketNumber ?? "",
     originCountry: shipment.originCountry,
     destinationCountry: shipment.destinationCountry,
     supplier: shipment.supplier ?? "",
@@ -112,6 +115,7 @@ export function ShipmentFormDialog({
 }: ShipmentFormDialogProps) {
   const [values, setValues] = useState<ShipmentFormValues>(emptyValues);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const isCreate = mode === "create";
 
   useEffect(() => {
     if (open) {
@@ -149,25 +153,33 @@ export function ShipmentFormDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl">
+      <DialogContent
+        className={
+          isCreate
+            ? "max-h-[90vh] overflow-y-auto sm:max-w-lg"
+            : "max-h-[90vh] overflow-y-auto sm:max-w-3xl"
+        }
+      >
         <DialogHeader>
           <DialogTitle>
-            {mode === "create" ? "Create shipment" : "Edit shipment"}
+            {isCreate ? "Create shipment" : "Edit shipment"}
           </DialogTitle>
           <DialogDescription>
-            Link this import operation to an existing company. References must
-            be unique.
+            {isCreate
+              ? "Enter the PO Number and company. Advanced logistics fields can be completed later when editing."
+              : "Update shipment details. PO Number must remain unique."}
           </DialogDescription>
         </DialogHeader>
 
         <form className="space-y-4" onSubmit={handleSubmit}>
           <div className="grid gap-4 sm:grid-cols-2">
-            <FormField label="Shipment Reference" htmlFor="reference">
+            <FormField label="PO Number" htmlFor="reference">
               <Input
                 id="reference"
                 value={values.reference}
                 onChange={(event) => updateField("reference", event.target.value)}
                 aria-invalid={Boolean(fieldErrors.reference)}
+                placeholder="PO or shipment reference"
               />
               {fieldErrors.reference ? (
                 <p className="text-xs text-red-600">{fieldErrors.reference}</p>
@@ -204,74 +216,19 @@ export function ShipmentFormDialog({
                 onChange={(event) =>
                   updateField("description", event.target.value)
                 }
+                placeholder="Optional"
               />
             </FormField>
 
-            <FormField label="Origin Country" htmlFor="originCountry">
+            <FormField label="Docket Number" htmlFor="docketNumber">
               <Input
-                id="originCountry"
-                value={values.originCountry}
+                id="docketNumber"
+                value={values.docketNumber}
                 onChange={(event) =>
-                  updateField("originCountry", event.target.value)
+                  updateField("docketNumber", event.target.value)
                 }
-                aria-invalid={Boolean(fieldErrors.originCountry)}
+                placeholder="Optional"
               />
-              {fieldErrors.originCountry ? (
-                <p className="text-xs text-red-600">{fieldErrors.originCountry}</p>
-              ) : null}
-            </FormField>
-
-            <FormField label="Destination Country" htmlFor="destinationCountry">
-              <Input
-                id="destinationCountry"
-                value={values.destinationCountry}
-                onChange={(event) =>
-                  updateField("destinationCountry", event.target.value)
-                }
-                aria-invalid={Boolean(fieldErrors.destinationCountry)}
-              />
-              {fieldErrors.destinationCountry ? (
-                <p className="text-xs text-red-600">
-                  {fieldErrors.destinationCountry}
-                </p>
-              ) : null}
-            </FormField>
-
-            <FormField label="Supplier / Shipper" htmlFor="supplier">
-              <Input
-                id="supplier"
-                value={values.supplier}
-                onChange={(event) => updateField("supplier", event.target.value)}
-              />
-            </FormField>
-
-            <FormField label="Consignee" htmlFor="consignee">
-              <Input
-                id="consignee"
-                value={values.consignee}
-                onChange={(event) =>
-                  updateField("consignee", event.target.value)
-                }
-              />
-            </FormField>
-
-            <FormField label="Transportation Mode" htmlFor="transportationMode">
-              <Select
-                id="transportationMode"
-                value={values.transportationMode}
-                onChange={(event) =>
-                  updateField(
-                    "transportationMode",
-                    event.target.value as TransportationMode,
-                  )
-                }
-              >
-                {TRANSPORTATION_MODES.map((mode) => (
-                  <option key={mode} value={mode}>
-                    {transportationModeLabel(mode)}
-                  </option>
-                ))}
-              </Select>
             </FormField>
 
             <FormField label="Currency" htmlFor="currency">
@@ -280,72 +237,163 @@ export function ShipmentFormDialog({
                 value={values.currency}
                 onChange={(event) => updateField("currency", event.target.value)}
                 aria-invalid={Boolean(fieldErrors.currency)}
+                readOnly={isCreate}
+                className={isCreate ? "bg-muted/40" : undefined}
               />
               {fieldErrors.currency ? (
                 <p className="text-xs text-red-600">{fieldErrors.currency}</p>
               ) : null}
+              {isCreate ? (
+                <p className="text-[11px] text-muted-foreground">
+                  Defaults to USD. Change later in Edit shipment if needed.
+                </p>
+              ) : null}
             </FormField>
 
-            <FormField
-              label="Bill of Lading / Air Waybill"
-              htmlFor="billOfLadingNumber"
-            >
-              <Input
-                id="billOfLadingNumber"
-                value={values.billOfLadingNumber}
-                onChange={(event) =>
-                  updateField("billOfLadingNumber", event.target.value)
-                }
-              />
-            </FormField>
+            {!isCreate ? (
+              <>
+                <FormField label="Origin Country" htmlFor="originCountry">
+                  <Input
+                    id="originCountry"
+                    value={values.originCountry}
+                    onChange={(event) =>
+                      updateField("originCountry", event.target.value)
+                    }
+                    aria-invalid={Boolean(fieldErrors.originCountry)}
+                  />
+                  {fieldErrors.originCountry ? (
+                    <p className="text-xs text-red-600">
+                      {fieldErrors.originCountry}
+                    </p>
+                  ) : null}
+                </FormField>
 
-            <FormField label="Container Number" htmlFor="containerNumber">
-              <Input
-                id="containerNumber"
-                value={values.containerNumber}
-                onChange={(event) =>
-                  updateField("containerNumber", event.target.value)
-                }
-              />
-            </FormField>
+                <FormField
+                  label="Destination Country"
+                  htmlFor="destinationCountry"
+                >
+                  <Input
+                    id="destinationCountry"
+                    value={values.destinationCountry}
+                    onChange={(event) =>
+                      updateField("destinationCountry", event.target.value)
+                    }
+                    aria-invalid={Boolean(fieldErrors.destinationCountry)}
+                  />
+                  {fieldErrors.destinationCountry ? (
+                    <p className="text-xs text-red-600">
+                      {fieldErrors.destinationCountry}
+                    </p>
+                  ) : null}
+                </FormField>
 
-            <FormField label="Estimated Departure" htmlFor="estimatedDeparture">
-              <Input
-                id="estimatedDeparture"
-                type="date"
-                value={values.estimatedDeparture}
-                onChange={(event) =>
-                  updateField("estimatedDeparture", event.target.value)
-                }
-              />
-            </FormField>
+                <FormField label="Supplier / Shipper" htmlFor="supplier">
+                  <Input
+                    id="supplier"
+                    value={values.supplier}
+                    onChange={(event) =>
+                      updateField("supplier", event.target.value)
+                    }
+                  />
+                </FormField>
 
-            <FormField label="Estimated Arrival" htmlFor="estimatedArrival">
-              <Input
-                id="estimatedArrival"
-                type="date"
-                value={values.estimatedArrival}
-                onChange={(event) =>
-                  updateField("estimatedArrival", event.target.value)
-                }
-              />
-            </FormField>
+                <FormField label="Consignee" htmlFor="consignee">
+                  <Input
+                    id="consignee"
+                    value={values.consignee}
+                    onChange={(event) =>
+                      updateField("consignee", event.target.value)
+                    }
+                  />
+                </FormField>
 
-            <FormField label="Status" htmlFor="status">
-              <Select
-                id="status"
-                value={values.status}
-                onChange={(event) =>
-                  updateField("status", event.target.value as ShipmentStatus)
-                }
-              >
-                {SHIPMENT_STATUSES.map((status) => (
-                  <option key={status} value={status}>
-                    {shipmentStatusLabel(status)}
-                  </option>
-                ))}
-              </Select>
-            </FormField>
+                <FormField
+                  label="Transportation Mode"
+                  htmlFor="transportationMode"
+                >
+                  <Select
+                    id="transportationMode"
+                    value={values.transportationMode}
+                    onChange={(event) =>
+                      updateField(
+                        "transportationMode",
+                        event.target.value as TransportationMode,
+                      )
+                    }
+                  >
+                    {TRANSPORTATION_MODES.map((mode) => (
+                      <option key={mode} value={mode}>
+                        {transportationModeLabel(mode)}
+                      </option>
+                    ))}
+                  </Select>
+                </FormField>
+
+                <FormField
+                  label="Bill of Lading / Air Waybill"
+                  htmlFor="billOfLadingNumber"
+                >
+                  <Input
+                    id="billOfLadingNumber"
+                    value={values.billOfLadingNumber}
+                    onChange={(event) =>
+                      updateField("billOfLadingNumber", event.target.value)
+                    }
+                  />
+                </FormField>
+
+                <FormField label="Container Number" htmlFor="containerNumber">
+                  <Input
+                    id="containerNumber"
+                    value={values.containerNumber}
+                    onChange={(event) =>
+                      updateField("containerNumber", event.target.value)
+                    }
+                  />
+                </FormField>
+
+                <FormField
+                  label="Estimated Departure"
+                  htmlFor="estimatedDeparture"
+                >
+                  <Input
+                    id="estimatedDeparture"
+                    type="date"
+                    value={values.estimatedDeparture}
+                    onChange={(event) =>
+                      updateField("estimatedDeparture", event.target.value)
+                    }
+                  />
+                </FormField>
+
+                <FormField label="Estimated Arrival" htmlFor="estimatedArrival">
+                  <Input
+                    id="estimatedArrival"
+                    type="date"
+                    value={values.estimatedArrival}
+                    onChange={(event) =>
+                      updateField("estimatedArrival", event.target.value)
+                    }
+                  />
+                </FormField>
+
+                <FormField label="Status" htmlFor="status">
+                  <Select
+                    id="status"
+                    value={values.status}
+                    onChange={(event) =>
+                      updateField("status", event.target.value as ShipmentStatus)
+                    }
+                  >
+                    {SHIPMENT_STATUSES.map((status) => (
+                      <option key={status} value={status}>
+                        {shipmentStatusLabel(status)}
+                      </option>
+                    ))}
+                  </Select>
+                </FormField>
+              </>
+            ) : null}
           </div>
 
           <DialogFooter>
@@ -360,7 +408,7 @@ export function ShipmentFormDialog({
             <Button type="submit" disabled={submitting}>
               {submitting
                 ? "Saving..."
-                : mode === "create"
+                : isCreate
                   ? "Create shipment"
                   : "Save changes"}
             </Button>

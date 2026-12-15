@@ -469,74 +469,81 @@ export function ShipmentProductsPanel({
   const columns = useMemo<DataTableColumn<Product>[]>(
     () => [
       {
-        id: "sku",
-        header: "SKU",
+        id: "product",
+        header: "Product",
+        className: "min-w-[12rem] max-w-[18rem]",
+        cell: (row) => {
+          const title = row.productName?.trim() || row.description;
+          const showDescription =
+            Boolean(row.productName?.trim()) &&
+            row.description.trim().toLowerCase() !==
+              row.productName!.trim().toLowerCase();
+          return (
+            <div className="space-y-0.5">
+              <p className="font-medium leading-snug text-foreground">{title}</p>
+              <p className="font-mono text-[11px] tracking-wide text-muted-foreground">
+                {row.sku}
+                {row.skuGenerated ? " · generated key" : ""}
+              </p>
+              {showDescription ? (
+                <p className="line-clamp-2 text-[11px] text-muted-foreground">
+                  {row.description}
+                </p>
+              ) : null}
+            </div>
+          );
+        },
+      },
+      {
+        id: "origin",
+        header: "Origin",
+        className: "w-[4.5rem]",
         cell: (row) => (
-          <span className="font-mono text-xs tracking-wide">
-            {row.sku}
-            {row.skuGenerated ? (
-              <span className="mt-1 block font-sans text-[11px] text-muted-foreground">
-                Generated import key
-              </span>
-            ) : null}
+          <span className="text-xs font-medium uppercase tracking-wide">
+            {row.countryOfOrigin}
           </span>
         ),
       },
       {
-        id: "productName",
-        header: "Product Name",
-        cell: (row) => row.productName || "—",
-      },
-      {
-        id: "description",
-        header: "Description",
-        cell: (row) => row.description,
-      },
-      {
-        id: "origin",
-        header: "Country of Origin",
-        cell: (row) => row.countryOfOrigin,
-      },
-      {
         id: "hts",
-        header: "Approved HTS",
-        cell: (row) => row.htsCode || "—",
-      },
-      {
-        id: "documentHts",
-        header: "Original Document HTS",
-        cell: (row) => (
-          <span className="font-mono text-xs">{row.documentHtsCode || "—"}</span>
-        ),
-      },
-      {
-        id: "sourceTariff",
-        header: "Source Tariff",
-        cell: (row) => (
-          <span className="font-mono text-xs">{row.sourceTariffCode || "—"}</span>
-        ),
-      },
-      {
-        id: "sourceRow",
-        header: "Excel Row",
-        cell: (row) =>
-          row.sourceRowNumber == null
-            ? "—"
-            : `${row.sourceWorksheetName ?? "Sheet"} ${row.sourceRowNumber}`,
+        header: "HTS",
+        className: "min-w-[9rem]",
+        cell: (row) => {
+          const documentHts = row.documentHtsCode || row.sourceTariffCode;
+          return (
+            <div className="space-y-0.5 font-mono text-xs">
+              <p>
+                <span className="font-sans text-[10px] uppercase tracking-wide text-muted-foreground">
+                  Approved{" "}
+                </span>
+                {row.htsCode || "—"}
+              </p>
+              <p className="text-muted-foreground">
+                <span className="font-sans text-[10px] uppercase tracking-wide">
+                  Doc{" "}
+                </span>
+                {documentHts || "—"}
+              </p>
+              {row.sourceRowNumber != null ? (
+                <p className="font-sans text-[10px] text-muted-foreground">
+                  {row.sourceWorksheetName ?? "Sheet"} {row.sourceRowNumber}
+                </p>
+              ) : null}
+            </div>
+          );
+        },
       },
       {
         id: "htsValidation",
-        header: "HTS Validation",
+        header: "Status",
+        className: "min-w-[10rem]",
         cell: (row) => {
           const approval = autoApprovalsByProduct[row.id];
           const validation = validationsByProduct[row.id];
           if (approval?.validationStatus === "auto_approved") {
             return (
               <div className="space-y-1">
-                <StatusBadge
-                  tone="success"
-                  title={approval.explanation}
-                >
+                <StatusBadge tone="success" title={approval.explanation}>
                   Auto-Approved
                 </StatusBadge>
                 <button
@@ -551,7 +558,7 @@ export function ShipmentProductsPanel({
                   Details
                 </button>
                 {autoApprovalDetailId === row.id ? (
-                  <div className="max-w-[280px] rounded-md border border-emerald-100 bg-emerald-50/60 p-2 text-[11px] text-foreground">
+                  <div className="max-w-[240px] rounded-md border border-emerald-100 bg-emerald-50/60 p-2 text-[11px] text-foreground">
                     <p>{approval.explanation}</p>
                     <p>Original HTS: {approval.originalHtsCode ?? "—"}</p>
                     <p>Top recommendation: {approval.recommendedHtsCode ?? "—"}</p>
@@ -606,28 +613,31 @@ export function ShipmentProductsPanel({
               approval.evidence.includes("RECOMMENDATION_FAILED") ||
               approval.evidence.includes("HTS_CODE_OBSOLETE") ||
               approval.evidence.includes("HTS_CODE_NOT_FOUND");
+            const detailTitle = [
+              approval.explanation,
+              approval.originalHtsCode
+                ? `Original: ${approval.originalHtsCode}`
+                : null,
+              approval.recommendedHtsCode
+                ? `Top: ${approval.recommendedHtsCode}`
+                : null,
+              approval.confidence != null
+                ? `Confidence: ${approval.confidence}%`
+                : null,
+            ]
+              .filter(Boolean)
+              .join(" · ");
             return (
               <div className="space-y-1">
                 <StatusBadge
                   tone={approvalTone(approval.validationStatus)}
-                  title={approval.explanation}
+                  title={detailTitle}
                 >
                   {validationLabel(approval.validationStatus)}
                 </StatusBadge>
                 {showExplanation ? (
-                  <p className="max-w-[220px] text-[11px] text-muted-foreground">
+                  <p className="max-w-[200px] text-[11px] leading-snug text-muted-foreground">
                     {approval.explanation}
-                  </p>
-                ) : null}
-                {approval.validationStatus === "needs_review" ? (
-                  <p className="max-w-[220px] text-[11px] text-muted-foreground">
-                    Original: {approval.originalHtsCode ?? "—"}
-                    {approval.recommendedHtsCode
-                      ? ` · Top: ${approval.recommendedHtsCode}`
-                      : ""}
-                    {approval.confidence != null
-                      ? ` · Confidence: ${approval.confidence}%`
-                      : ""}
                   </p>
                 ) : null}
               </div>
@@ -656,14 +666,15 @@ export function ShipmentProductsPanel({
       },
       {
         id: "compliance",
-        header: "Compliance Warnings",
+        header: "Flags",
+        className: "min-w-[6rem]",
         cell: (row) => {
           const warnings = warningsByProduct[row.id] ?? [];
           if (warnings.length === 0) {
             return <span className="text-muted-foreground">—</span>;
           }
           return (
-            <div className="flex max-w-[260px] flex-wrap gap-1">
+            <div className="flex max-w-[140px] flex-wrap gap-1">
               {warnings.map((warning) => {
                 const materials = Array.isArray(warning.details?.detectedMaterials)
                   ? (warning.details.detectedMaterials as string[]).join(", ")
@@ -682,6 +693,14 @@ export function ShipmentProductsPanel({
                 ]
                   .filter(Boolean)
                   .join("\n");
+                const shortLabel =
+                  warning.warningType === "metal_worksheet"
+                    ? "Steel"
+                    : warning.warningType === "usmca_origin"
+                      ? "USMCA"
+                      : warning.warningType === "fda_review"
+                        ? "FDA"
+                        : warning.title;
                 return (
                   <StatusBadge
                     key={warning.id}
@@ -694,9 +713,7 @@ export function ShipmentProductsPanel({
                     }
                     title={tooltip}
                   >
-                    {warning.warningType === "metal_worksheet"
-                      ? `⚠ ${warning.title}`
-                      : warning.title}
+                    {shortLabel}
                   </StatusBadge>
                 );
               })}
@@ -705,31 +722,18 @@ export function ShipmentProductsPanel({
         },
       },
       {
-        id: "quantity",
-        header: "Quantity",
-        cell: (row) => `${row.quantity} ${row.unitOfMeasure}`,
-      },
-      {
-        id: "unitPrice",
-        header: "Unit Price",
+        id: "value",
+        header: "Qty / Value",
+        className: "min-w-[7rem] whitespace-nowrap",
         cell: (row) => (
-          <span>
-            {formatMinorAsCurrency(row.unitPrice, row.currency)}
-            {row.unitPriceDerived ? (
-              <span className="mt-1 block text-[11px] text-muted-foreground">
-                Calculated
-              </span>
-            ) : null}
-          </span>
-        ),
-      },
-      {
-        id: "total",
-        header: "Total Value",
-        cell: (row) => (
-          <span className="font-medium">
-            {formatMinorAsCurrency(row.lineTotal, row.currency)}
-          </span>
+          <div className="space-y-0.5 text-xs">
+            <p>
+              {row.quantity} {row.unitOfMeasure}
+            </p>
+            <p className="font-medium">
+              {formatMinorAsCurrency(row.lineTotal, row.currency)}
+            </p>
+          </div>
         ),
       },
       {
@@ -740,15 +744,15 @@ export function ShipmentProductsPanel({
           <div className="flex flex-wrap items-center gap-1">
             <Link
               to={`/shipments/${shipment.id}/products/${row.id}/hts-matches`}
-              className="inline-flex h-7 items-center rounded-lg px-2.5 text-[0.8rem] font-medium text-foreground hover:bg-muted"
+              className="inline-flex h-7 items-center rounded-lg px-2 text-[0.75rem] font-medium text-foreground hover:bg-muted"
             >
-              Find HTS Matches
+              Find HTS
             </Link>
             <Link
               to={`/shipments/${shipment.id}/products/${row.id}/hts-review`}
-              className="inline-flex h-7 items-center rounded-lg px-2.5 text-[0.8rem] font-medium text-foreground hover:bg-muted"
+              className="inline-flex h-7 items-center rounded-lg px-2 text-[0.75rem] font-medium text-foreground hover:bg-muted"
             >
-              Review HTS Classification
+              Review
             </Link>
             <Button
               type="button"

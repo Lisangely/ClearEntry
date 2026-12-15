@@ -54,6 +54,7 @@ export function mapShipment(
     companyId: row.companyId,
     company: companySummary,
     description: row.description,
+    docketNumber: row.docketNumber ?? null,
     originCountry: row.originCountry,
     destinationCountry: row.destinationCountry,
     supplier: row.supplier,

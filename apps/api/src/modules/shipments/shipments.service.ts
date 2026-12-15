@@ -259,6 +259,7 @@ export function createShipmentsService(
           companyId: input.companyId,
           reference: input.reference,
           description: normalizeOptional(input.description),
+          docketNumber: normalizeOptional(input.docketNumber),
           originCountry: input.originCountry,
           destinationCountry: input.destinationCountry,
           supplier: normalizeOptional(input.supplier),
@@ -335,6 +336,9 @@ export function createShipmentsService(
         ...(input.reference !== undefined ? { reference: input.reference } : {}),
         ...(input.description !== undefined
           ? { description: normalizeOptional(input.description) }
+          : {}),
+        ...(input.docketNumber !== undefined
+          ? { docketNumber: normalizeOptional(input.docketNumber) }
           : {}),
         ...(input.originCountry !== undefined
           ? { originCountry: input.originCountry }

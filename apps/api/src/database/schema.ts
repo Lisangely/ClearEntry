@@ -14,6 +14,7 @@ export type {
 export { companies } from "./schema/companies";
 export { bugReports } from "./schema/bug-reports";
 export { shipments } from "./schema/shipments";
+export { clientHtsReferences } from "./schema/client-hts-references";
 export { products } from "./schema/products";
 export { documents } from "./schema/documents";
 export { documentExtractions } from "./schema/document-extractions";
