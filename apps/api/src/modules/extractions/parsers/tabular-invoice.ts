@@ -11,6 +11,10 @@ import {
   preserveHtsCode,
 } from "./decimal-divide";
 import { consolidateExtractedLines } from "./consolidate-source-rows";
+import {
+  classifyProductTableRows,
+  type ProductTableColumnIndexes,
+} from "./product-table-rows";
 
 export interface TabularParseContext {
   rowNumbers?: number[];
@@ -112,6 +116,7 @@ const HEADER_ALIASES: Record<string, string[]> = {
   unitPrice: ["unit price", "price", "unit cost", "rate"],
   lineTotal: [
     "line total",
+    "total price",
     "amount",
     "extended",
     "ext price",
@@ -120,6 +125,7 @@ const HEADER_ALIASES: Record<string, string[]> = {
     "line amount",
     "net cost",
   ],
+  contents: ["contents", "content", "kit contents", "package contents"],
   countryOfOrigin: [
     "country of origin",
     "origin country",
@@ -230,15 +236,26 @@ function normalizeHeader(value: string) {
     .trim();
 }
 
-/** TD Synnex packing/bid-export columns on a commercial-invoice upload. */
-function isPackingBidExportLayout(
-  indexes: ReturnType<typeof mapHeaderIndexes>,
-): boolean {
-  return (
-    indexes.description != null &&
-    indexes.quantity != null &&
-    (indexes.lineTotal != null || indexes.documentHtsCode != null)
+/**
+ * TD Synnex packing/bid-export columns on a commercial-invoice upload.
+ * Require RCVD/Ext.Bid-style headers — a plain HS Tariff column is not enough.
+ */
+function isPackingBidExportLayout(headers: string[]): boolean {
+  const normalized = headers.map(normalizeHeader);
+  const hasRcvd = normalized.some(
+    (header) =>
+      header.includes("rcvd qty") ||
+      header.includes("received qty") ||
+      header === "rcvd. qty." ||
+      header.includes("rcvd"),
   );
+  const hasExtBid = normalized.some(
+    (header) =>
+      header.includes("ext bid") ||
+      header.includes("extended bid") ||
+      header.includes("ext.bid"),
+  );
+  return hasRcvd && hasExtBid;
 }
 
 function cell(
@@ -304,7 +321,10 @@ export function parseTabularInvoice(
     });
   }
 
-  const packingBidLayout = isPackingBidExportLayout(indexes);
+  const headerRowValues = (rows[foundHeader.index] ?? []).map((value) =>
+    String(value ?? ""),
+  );
+  const packingBidLayout = isPackingBidExportLayout(headerRowValues);
   if (packingBidLayout) {
     warnings.push({
       code: "packing_columns_on_invoice",
@@ -315,9 +335,7 @@ export function parseTabularInvoice(
   }
 
   const preamble = extractPartiesFromPreamble(rows.slice(0, foundHeader.index));
-  const headerLabels = (rows[foundHeader.index] ?? []).map((value) =>
-    normalizeHeader(String(value ?? "")),
-  );
+  const headerLabels = headerRowValues.map((value) => normalizeHeader(value));
   const dataRows: Array<{ row: unknown[]; absoluteIndex: number }> = [];
   for (let absoluteIndex = foundHeader.index + 1; absoluteIndex < rows.length; absoluteIndex += 1) {
     const row = rows[absoluteIndex] ?? [];
@@ -334,6 +352,68 @@ export function parseTabularInvoice(
       continue;
     }
     dataRows.push({ row, absoluteIndex });
+  }
+
+  const columnIndexes: ProductTableColumnIndexes = {
+    description: indexes.description,
+    productName: indexes.productName,
+    commoditySpecification: indexes.commoditySpecification,
+    sku: indexes.sku,
+    quantity: indexes.quantity,
+    unitPrice: indexes.unitPrice,
+    lineTotal: indexes.lineTotal,
+    countryOfOrigin: indexes.countryOfOrigin,
+    documentHtsCode: indexes.documentHtsCode,
+    unitOfMeasure: indexes.unitOfMeasure,
+    contents: indexes.contents,
+  };
+  const tableClassification = classifyProductTableRows(
+    dataRows.map((entry) => ({
+      absoluteIndex: entry.absoluteIndex,
+      sourceRowNumber:
+        context.rowNumbers?.[entry.absoluteIndex] ?? entry.absoluteIndex + 1,
+      cells: entry.row,
+    })),
+    columnIndexes,
+    { headerCells: headerRowValues },
+  );
+  const productAbsoluteSet = new Set(tableClassification.productAbsoluteIndexes);
+  if (tableClassification.boundaryAbsoluteIndex != null) {
+    const boundaryRow =
+      context.rowNumbers?.[tableClassification.boundaryAbsoluteIndex] ??
+      tableClassification.boundaryAbsoluteIndex + 1;
+    const skipped = tableClassification.classifications.filter(
+      (row) => row.kind !== "PRODUCT_DETAIL",
+    ).length;
+    warnings.push({
+      code: "product_table_boundary",
+      message: `Product table ended before spreadsheet row ${boundaryRow}; skipped ${skipped} totals/summary/skid rows as non-products.`,
+      severity: "warning",
+    });
+  }
+  if (
+    tableClassification.totals.totalAmount != null ||
+    tableClassification.totals.totalBoxes != null ||
+    tableClassification.totals.totalWeight != null
+  ) {
+    const parts: string[] = [];
+    if (tableClassification.totals.totalBoxes != null) {
+      parts.push(`boxes ${tableClassification.totals.totalBoxes}`);
+    }
+    if (tableClassification.totals.totalAmount != null) {
+      parts.push(`amount ${tableClassification.totals.totalAmount}`);
+    }
+    if (tableClassification.totals.totalWeight != null) {
+      const unit = tableClassification.totals.weightUnit
+        ? ` ${tableClassification.totals.weightUnit}`
+        : "";
+      parts.push(`weight ${tableClassification.totals.totalWeight}${unit}`);
+    }
+    warnings.push({
+      code: "document_totals_detected",
+      message: `Document totals detected (${parts.join(", ")}) and not imported as products.`,
+      severity: "warning",
+    });
   }
 
   /** USMCA / COO grids: goods + HS + origin/net cost, no classic qty/unit price. */
@@ -361,9 +441,16 @@ export function parseTabularInvoice(
   let countryOfOrigin: string | null = null;
   let goodsLineNumber = 0;
 
+  if (invoiceTotal == null && tableClassification.totals.totalAmount != null) {
+    invoiceTotal = tableClassification.totals.totalAmount;
+  }
+
   for (let index = 0; index < dataRows.length; index += 1) {
     const row = dataRows[index]?.row ?? [];
     const absoluteIndex = dataRows[index]?.absoluteIndex ?? index;
+    if (!productAbsoluteSet.has(absoluteIndex)) {
+      continue;
+    }
     const sourceRowNumber =
       context.rowNumbers?.[absoluteIndex] ?? absoluteIndex + 1;
     let sku = cell(row, indexes.sku);

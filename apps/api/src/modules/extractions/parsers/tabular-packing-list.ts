@@ -14,6 +14,10 @@ import {
 import type { TabularParseContext } from "./tabular-invoice";
 import { REPEATED_PRODUCT_NAME_NOTE } from "./tabular-invoice";
 import { consolidateExtractedLines } from "./consolidate-source-rows";
+import {
+  classifyProductTableRows,
+  type ProductTableColumnIndexes,
+} from "./product-table-rows";
 
 const HEADER_ALIASES: Record<string, string[]> = {
   packingListNumber: [
@@ -108,6 +112,7 @@ const HEADER_ALIASES: Record<string, string[]> = {
   // Bid-export / liquidation sheets expose Ext.Bid as extended line value.
   lineTotal: [
     "line total",
+    "total price",
     "amount",
     "extended",
     "ext price",
@@ -116,6 +121,7 @@ const HEADER_ALIASES: Record<string, string[]> = {
     "line amount",
     "net cost",
   ],
+  contents: ["contents", "content", "kit contents", "package contents"],
   packages: [
     "packages",
     "cartons",
@@ -374,6 +380,43 @@ export function parseTabularPackingList(
     dataRows.push({ row, absoluteIndex });
   }
 
+  const columnIndexes: ProductTableColumnIndexes = {
+    description: indexes.description,
+    sku: indexes.sku,
+    quantity: indexes.quantity,
+    unitPrice: indexes.unitPrice,
+    lineTotal: indexes.lineTotal,
+    countryOfOrigin: indexes.countryOfOrigin,
+    documentHtsCode: indexes.documentHtsCode,
+    unitOfMeasure: indexes.unitOfMeasure,
+    packages: indexes.packages,
+    contents: indexes.contents,
+  };
+  const tableClassification = classifyProductTableRows(
+    dataRows.map((entry) => ({
+      absoluteIndex: entry.absoluteIndex,
+      sourceRowNumber:
+        context.rowNumbers?.[entry.absoluteIndex] ?? entry.absoluteIndex + 1,
+      cells: entry.row,
+    })),
+    columnIndexes,
+    { headerCells: rows[foundHeader.index] ?? [] },
+  );
+  const productAbsoluteSet = new Set(tableClassification.productAbsoluteIndexes);
+  if (tableClassification.boundaryAbsoluteIndex != null) {
+    const boundaryRow =
+      context.rowNumbers?.[tableClassification.boundaryAbsoluteIndex] ??
+      tableClassification.boundaryAbsoluteIndex + 1;
+    const skipped = tableClassification.classifications.filter(
+      (row) => row.kind !== "PRODUCT_DETAIL",
+    ).length;
+    warnings.push({
+      code: "product_table_boundary",
+      message: `Product table ended before spreadsheet row ${boundaryRow}; skipped ${skipped} totals/summary/skid rows as non-products.`,
+      severity: "warning",
+    });
+  }
+
   const lines: PackingLine[] = [];
   let packingListNumber: string | null = null;
   let packingListDate: string | null = null;
@@ -382,13 +425,19 @@ export function parseTabularPackingList(
   let shipmentReference: string | null =
     titleText.trim() !== "" ? titleText.slice(0, 200) : null;
   let countryOfOrigin: string | null = null;
-  let totalPackages: number | null = null;
-  let totalGrossWeight: number | null = null;
+  let totalPackages: number | null =
+    tableClassification.totals.totalBoxes ?? null;
+  let totalGrossWeight: number | null =
+    tableClassification.totals.totalWeight ?? null;
   let totalNetWeight: number | null = null;
-  let weightUnit: string | null = null;
+  let weightUnit: string | null =
+    tableClassification.totals.weightUnit ?? null;
 
   dataRows.forEach((entry, index) => {
     const row = entry.row;
+    if (!productAbsoluteSet.has(entry.absoluteIndex)) {
+      return;
+    }
     const lineNumber = index + 1;
     const sourceRowNumber =
       context.rowNumbers?.[entry.absoluteIndex] ?? entry.absoluteIndex + 1;
