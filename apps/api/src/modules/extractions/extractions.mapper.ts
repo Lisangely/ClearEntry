@@ -56,7 +56,7 @@ function normalizeInvoice(
     invoiceDate: value?.invoiceDate ?? null,
     supplier: value?.supplier ?? null,
     consignee: value?.consignee ?? null,
-    currency: value?.currency ?? null,
+    currency: value?.currency?.trim() || "USD",
     countryOfOrigin: value?.countryOfOrigin ?? null,
     invoiceTotal: value?.invoiceTotal ?? null,
     lines: (value?.lines ?? []).map((line) => ({

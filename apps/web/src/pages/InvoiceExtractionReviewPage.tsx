@@ -141,7 +141,7 @@ export function InvoiceExtractionReviewPage() {
     setInvoiceDate(data.invoice.invoiceDate ?? "");
     setSupplier(data.invoice.supplier ?? "");
     setConsignee(data.invoice.consignee ?? "");
-    setCurrency(data.invoice.currency ?? "");
+    setCurrency(data.invoice.currency?.trim() || "USD");
     setCountryOfOrigin(data.invoice.countryOfOrigin ?? "");
     setInvoiceTotal(
       data.invoice.invoiceTotal == null ? "" : String(data.invoice.invoiceTotal),
@@ -242,7 +242,7 @@ export function InvoiceExtractionReviewPage() {
       invoiceDate: invoiceDate.trim() || null,
       supplier: supplier.trim() || null,
       consignee: consignee.trim() || null,
-      currency: currency.trim() ? currency.trim().toUpperCase() : null,
+      currency: currency.trim() ? currency.trim().toUpperCase() : "USD",
       countryOfOrigin: countryOfOrigin.trim() || null,
       invoiceTotal: invoiceTotal.trim() === "" ? null : Number(invoiceTotal),
       lines,
@@ -367,7 +367,7 @@ export function InvoiceExtractionReviewPage() {
       invoiceDate: invoiceDate.trim() || null,
       supplier: supplier.trim() || null,
       consignee: consignee.trim() || null,
-      currency: currency.trim() ? currency.trim().toUpperCase() : null,
+      currency: currency.trim() ? currency.trim().toUpperCase() : "USD",
       countryOfOrigin: countryOfOrigin.trim() || null,
       invoiceTotal: invoiceTotal.trim() === "" ? null : Number(invoiceTotal),
       lines,
