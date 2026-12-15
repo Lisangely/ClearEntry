@@ -100,6 +100,9 @@ export function HtsClassificationPanel({
         row.validationStatus === "invalid_format" ||
         row.validationStatus === "code_not_found" ||
         approval?.validationStatus === "validation_error" ||
+        approval?.validationStatus === "obsolete_hts" ||
+        approval?.validationStatus === "invalid_hts" ||
+        approval?.validationStatus === "hts_check_failed" ||
         approval?.validationStatus === "missing_original_hts"
       ) {
         return 0;
@@ -129,7 +132,10 @@ export function HtsClassificationPanel({
           row.reviewStatus === "flagged" ||
           approval?.validationStatus === "needs_review" ||
           approval?.validationStatus === "missing_original_hts" ||
-          approval?.validationStatus === "validation_error"
+          approval?.validationStatus === "validation_error" ||
+          approval?.validationStatus === "obsolete_hts" ||
+          approval?.validationStatus === "invalid_hts" ||
+          approval?.validationStatus === "hts_check_failed"
         );
       }
       if (approvalsByProduct[row.productId]?.validationStatus === "auto_approved") {
@@ -267,9 +273,16 @@ export function HtsClassificationPanel({
                               .validationStatus === "auto_approved"
                               ? "success"
                               : approvalsByProduct[row.productId]!
-                                    .validationStatus === "validation_error"
+                                      .validationStatus === "validation_error" ||
+                                  approvalsByProduct[row.productId]!
+                                    .validationStatus === "invalid_hts" ||
+                                  approvalsByProduct[row.productId]!
+                                    .validationStatus === "hts_check_failed"
                                 ? "danger"
-                                : "warning"
+                                : approvalsByProduct[row.productId]!
+                                      .validationStatus === "obsolete_hts"
+                                  ? "warning"
+                                  : "warning"
                           }
                           title={
                             approvalsByProduct[row.productId]!.explanation

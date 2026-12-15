@@ -12,6 +12,8 @@ export const HTS_AUTO_APPROVAL_STATUSES = [
   "pending_hts_validation",
   "checking_hts",
   "hts_check_failed",
+  "obsolete_hts",
+  "invalid_hts",
 ] as const;
 
 export const HTS_CLASSIFICATION_IN_PROGRESS_STATUSES = [
@@ -19,6 +21,23 @@ export const HTS_CLASSIFICATION_IN_PROGRESS_STATUSES = [
   "checking_hts",
 ] as const;
 export type HtsAutoApprovalStatus = (typeof HTS_AUTO_APPROVAL_STATUSES)[number];
+
+/** Structured validation/error categories for logs and UI evidence. */
+export const HTS_VALIDATION_ERROR_CATEGORIES = [
+  "DATABASE_CONNECTION_ERROR",
+  "HTS_CATALOG_UNAVAILABLE",
+  "HTS_CODE_NOT_FOUND",
+  "HTS_CODE_OBSOLETE",
+  "INVALID_HTS_FORMAT",
+  "INCOMPLETE_HTS_CODE",
+  "CLASSIFICATION_AMBIGUOUS",
+  "MATCHING_TIMEOUT",
+  "RECOMMENDATION_FAILED",
+  "JOB_INTERRUPTED",
+  "UNKNOWN_VALIDATION_ERROR",
+] as const;
+export type HtsValidationErrorCategory =
+  (typeof HTS_VALIDATION_ERROR_CATEGORIES)[number];
 
 export interface HtsAutoApprovalRecord {
   id: string;
@@ -81,7 +100,42 @@ export function htsAutoApprovalStatusLabel(
       return "Checking HTS";
     case "hts_check_failed":
       return "HTS Check Failed";
+    case "obsolete_hts":
+      return "Obsolete HTS";
+    case "invalid_hts":
+      return "Invalid HTS";
     default:
       return status;
+  }
+}
+
+export function htsValidationErrorCategoryLabel(
+  category: HtsValidationErrorCategory | string,
+): string {
+  switch (category) {
+    case "DATABASE_CONNECTION_ERROR":
+      return "HTS validation could not be completed. Please retry.";
+    case "HTS_CATALOG_UNAVAILABLE":
+      return "The official HTS catalog is unavailable. Please retry.";
+    case "HTS_CODE_NOT_FOUND":
+      return "This HTS code was not found in the active edition.";
+    case "HTS_CODE_OBSOLETE":
+      return "This HTS code was not found in the active edition. Review historical classification information.";
+    case "INVALID_HTS_FORMAT":
+      return "The original HTS code format is invalid.";
+    case "INCOMPLETE_HTS_CODE":
+      return "The original HTS code is incomplete for the required statistical level.";
+    case "CLASSIFICATION_AMBIGUOUS":
+      return "The highest-ranked recommendation is tied or ambiguous. Manual review is required.";
+    case "MATCHING_TIMEOUT":
+      return "Automatic HTS matching timed out. Retry available.";
+    case "RECOMMENDATION_FAILED":
+      return "Automatic HTS matching failed. Retry available.";
+    case "JOB_INTERRUPTED":
+      return "HTS validation was interrupted. Retry available.";
+    case "UNKNOWN_VALIDATION_ERROR":
+      return "HTS validation could not be completed. Please retry.";
+    default:
+      return "HTS validation requires review.";
   }
 }

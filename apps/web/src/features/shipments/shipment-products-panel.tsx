@@ -201,6 +201,29 @@ export function ShipmentProductsPanel({
     return htsAutoApprovalStatusLabel(status);
   }
 
+  function approvalTone(
+    status: string,
+  ): "success" | "info" | "warning" | "danger" | "neutral" {
+    if (status === "auto_approved" || status === "manual_preserved") {
+      return "success";
+    }
+    if (
+      status === "validation_error" ||
+      status === "hts_check_failed" ||
+      status === "invalid_hts"
+    ) {
+      return "danger";
+    }
+    if (status === "obsolete_hts") return "warning";
+    if (
+      status === "pending_hts_validation" ||
+      status === "checking_hts"
+    ) {
+      return "info";
+    }
+    return "warning";
+  }
+
   const loadProducts = useCallback(async () => {
     setLoadState("loading");
     setError(null);
@@ -574,25 +597,24 @@ export function ShipmentProductsPanel({
             );
           }
           if (approval) {
+            const showExplanation =
+              approval.validationStatus === "hts_check_failed" ||
+              approval.validationStatus === "obsolete_hts" ||
+              approval.validationStatus === "invalid_hts" ||
+              approval.validationStatus === "validation_error" ||
+              approval.evidence.includes("recommendation_generation_failed") ||
+              approval.evidence.includes("RECOMMENDATION_FAILED") ||
+              approval.evidence.includes("HTS_CODE_OBSOLETE") ||
+              approval.evidence.includes("HTS_CODE_NOT_FOUND");
             return (
               <div className="space-y-1">
                 <StatusBadge
-                  tone={
-                    approval.validationStatus === "validation_error" ||
-                    approval.validationStatus === "hts_check_failed"
-                      ? "danger"
-                      : approval.validationStatus === "manual_preserved" ||
-                          approval.validationStatus === "pending_hts_validation" ||
-                          approval.validationStatus === "checking_hts"
-                        ? "info"
-                        : "warning"
-                  }
+                  tone={approvalTone(approval.validationStatus)}
                   title={approval.explanation}
                 >
                   {validationLabel(approval.validationStatus)}
                 </StatusBadge>
-                {approval.validationStatus === "hts_check_failed" ||
-                approval.evidence.includes("recommendation_generation_failed") ? (
+                {showExplanation ? (
                   <p className="max-w-[220px] text-[11px] text-muted-foreground">
                     {approval.explanation}
                   </p>

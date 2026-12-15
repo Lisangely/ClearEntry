@@ -282,12 +282,57 @@ function pump() {
   }
 }
 
+const MAX_TRANSIENT_ATTEMPTS = 3;
+const pendingRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+function isTransientClassificationError(message: string) {
+  const text = message.toLowerCase();
+  if (
+    text.includes("unique constraint") ||
+    text.includes("foreign key") ||
+    text.includes("constraint failed") ||
+    text.includes("not null") ||
+    text.includes("product not found")
+  ) {
+    return false;
+  }
+  return (
+    text.includes("timeout") ||
+    text.includes("timed out") ||
+    text.includes("econnrefused") ||
+    text.includes("econnreset") ||
+    text.includes("econnaborted") ||
+    text.includes("etimedout") ||
+    text.includes("socket hang up") ||
+    text.includes("network") ||
+    text.includes("temporarily unavailable") ||
+    text.includes("service unavailable") ||
+    text.includes("too many requests") ||
+    /\b503\b/.test(text) ||
+    /\b502\b/.test(text) ||
+    /\b429\b/.test(text)
+  );
+}
+
+function backoffMs(attempt: number) {
+  return Math.min(8_000, 250 * 2 ** Math.max(0, attempt - 1));
+}
+
+function clearRetryTimer(productId: string) {
+  const timer = pendingRetryTimers.get(productId);
+  if (timer) {
+    clearTimeout(timer);
+    pendingRetryTimers.delete(productId);
+  }
+}
+
 async function runQueuedJob(item: QueuedJob) {
   const job = await getClassificationJob(item.jobId, item.database);
   if (!job || job.status === "completed") return;
+  const attempt = job.attempts + 1;
   await updateClassificationJob(
     job.id,
-    { status: "checking", attempts: job.attempts + 1 },
+    { status: "checking", attempts: attempt },
     item.database,
   );
   const [product] = await loadProductsByIds([item.productId], item.database);
@@ -335,11 +380,16 @@ async function runQueuedJob(item: QueuedJob) {
           status: "hts_check_failed",
           explanation:
             "HTS Check Failed. Classification finished without a stored validation result.",
-          evidence: [FAILED_EVIDENCE, "Classification finished without a stored result."],
+          evidence: [
+            "UNKNOWN_VALIDATION_ERROR",
+            FAILED_EVIDENCE,
+            "Classification finished without a stored result.",
+          ],
         },
         item.database,
       );
     }
+    clearRetryTimer(product.id);
     await updateClassificationJob(
       job.id,
       { status: "completed", lastError: null, forceReclassify: false },
@@ -350,6 +400,55 @@ async function runQueuedJob(item: QueuedJob) {
       error instanceof Error && error.message.trim()
         ? error.message.trim()
         : "Recommendation generation failed.";
+    const transient =
+      isTransientClassificationError(message) && attempt < MAX_TRANSIENT_ATTEMPTS;
+    if (transient) {
+      await updateClassificationJob(
+        job.id,
+        {
+          status: "pending",
+          lastError: message,
+          forceReclassify: job.forceReclassify,
+        },
+        item.database,
+      );
+      try {
+        await writeStatus(
+          product,
+          {
+            force: true,
+            status: "pending_hts_validation",
+            explanation:
+              "Pending HTS Validation. A transient matching failure will be retried automatically.",
+            evidence: [
+              message.toLowerCase().includes("timeout")
+                ? "MATCHING_TIMEOUT"
+                : "DATABASE_CONNECTION_ERROR",
+              PENDING_EVIDENCE,
+              message.slice(0, 500),
+            ],
+          },
+          item.database,
+        );
+      } catch {
+        // Status persistence failure must not stop the retry schedule.
+      }
+      const delay = backoffMs(attempt);
+      clearRetryTimer(product.id);
+      const timer = setTimeout(() => {
+        pendingRetryTimers.delete(product.id);
+        if (queuedOrRunning.has(product.id)) return;
+        queuedOrRunning.add(product.id);
+        memoryQueue.push({
+          jobId: job.id,
+          productId: product.id,
+          database: item.database,
+        });
+        pump();
+      }, delay);
+      pendingRetryTimers.set(product.id, timer);
+      return;
+    }
     try {
       await writeStatus(
         product,
@@ -357,16 +456,17 @@ async function runQueuedJob(item: QueuedJob) {
           force: true,
           status: "hts_check_failed",
           explanation: `HTS Check Failed. Recommendation generation failed: ${message}`,
-          evidence: [FAILED_EVIDENCE, message],
+          evidence: ["RECOMMENDATION_FAILED", FAILED_EVIDENCE, message],
         },
         item.database,
       );
     } catch {
       // Status persistence failure must not stop the queue.
     }
+    clearRetryTimer(product.id);
     await updateClassificationJob(
       job.id,
-      { status: "failed", lastError: message },
+      { status: "failed", lastError: message.slice(0, 1000) },
       item.database,
     );
   }
@@ -516,6 +616,17 @@ export async function classifyShipmentProducts(
   database: Database = defaultDb,
 ) {
   await ensurePendingStatusesForShipment(shipmentId, database);
+  const approvals = await listAutoApprovalsForShipment(shipmentId, database);
+  const unfinished = approvals
+    .filter(
+      (row) =>
+        row.validationStatus === "pending_hts_validation" ||
+        row.validationStatus === "checking_hts",
+    )
+    .map((row) => row.productId);
+  if (unfinished.length > 0) {
+    await enqueueProductClassification(unfinished, database);
+  }
   await resumeShipmentClassificationJobs(shipmentId, database);
 }
 
@@ -688,6 +799,8 @@ async function listBackfillCandidates(
       approval.validationStatus === "hts_check_failed" ||
       approval.evidence.includes(PENDING_EVIDENCE) ||
       approval.evidence.includes(FAILED_EVIDENCE) ||
+      (approval.validationStatus === "validation_error" &&
+        approval.evidence.includes("invalid_or_not_found")) ||
       (approval.validationStatus === "needs_review" &&
         !approval.recommendationRunId);
     if (!incomplete) continue;
