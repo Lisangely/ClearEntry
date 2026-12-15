@@ -574,42 +574,32 @@ export function buildExtractionValidation(input: {
     input.documentType === "usmca_certificate_of_origin" ||
     looksLikeCertificateOfOriginInvoice(invoice);
 
+  // Invoice number / supplier are optional header fields — soft warnings only.
+  // Missing values must not block approve/import.
   if (!invoice.invoiceNumber?.trim()) {
-    if (isCertificateOfOrigin) {
-      issues.push({
-        code: "missing_invoice_number",
-        message:
-          "Invoice number is missing (expected for certificates of origin; optional for review).",
-        field: "invoiceNumber",
-        severity: "warning",
-      });
-    } else {
-      issues.push({
-        code: "missing_invoice_number",
-        message: "Invoice number is missing",
-        field: "invoiceNumber",
-        severity: "missing",
-      });
-    }
+    issues.push({
+      code: "missing_invoice_number",
+      message: isCertificateOfOrigin
+        ? "Invoice number is missing (expected for certificates of origin; optional for review)."
+        : "Invoice number is missing (optional — approval can continue).",
+      field: "invoiceNumber",
+      severity: "warning",
+    });
   }
 
   if (!invoice.supplier?.trim()) {
     issues.push({
       code: "missing_supplier",
-      message: "Supplier is missing",
+      message:
+        "Supplier is missing (optional — products can still be imported).",
       field: "supplier",
-      severity: "missing",
+      severity: "warning",
     });
   }
 
-  if (!invoice.currency?.trim()) {
-    issues.push({
-      code: "missing_currency",
-      message: "Currency is missing",
-      field: "currency",
-      severity: "error",
-    });
-  } else if (!/^[A-Z]{3}$/i.test(invoice.currency.trim())) {
+  // Absent/empty currency defaults to USD for validation; extracted values stay editable.
+  const effectiveCurrency = invoice.currency?.trim() || "USD";
+  if (!/^[A-Z]{3}$/i.test(effectiveCurrency)) {
     issues.push({
       code: "invalid_currency",
       message: "Currency must be a 3-letter code",
@@ -618,11 +608,11 @@ export function buildExtractionValidation(input: {
     });
   } else if (
     input.shipmentCurrency &&
-    invoice.currency.toUpperCase() !== input.shipmentCurrency.toUpperCase()
+    effectiveCurrency.toUpperCase() !== input.shipmentCurrency.toUpperCase()
   ) {
     issues.push({
       code: "currency_mismatch",
-      message: `Invoice currency (${invoice.currency}) does not match shipment currency (${input.shipmentCurrency})`,
+      message: `Invoice currency (${effectiveCurrency}) does not match shipment currency (${input.shipmentCurrency})`,
       field: "currency",
       severity: "error",
     });

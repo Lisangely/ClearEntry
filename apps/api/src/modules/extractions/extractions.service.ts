@@ -90,6 +90,12 @@ function normalizeOptional(value: string | null | undefined) {
   return trimmed === "" ? null : trimmed;
 }
 
+/** Invoice currency defaults to USD when absent/empty. */
+function normalizeInvoiceCurrency(value: string | null | undefined) {
+  const trimmed = normalizeOptional(value);
+  return trimmed ? trimmed.toUpperCase() : "USD";
+}
+
 function withRecalculatedLines(lines: ExtractedLine[]): ExtractedLine[] {
   return lines.map((line) => {
     const amounts = resolveExtractedLineAmounts(line);
@@ -823,10 +829,11 @@ export function createExtractionsService(options?: {
             invoiceInput.consignee !== undefined
               ? normalizeOptional(invoiceInput.consignee)
               : existing.extraction.consignee,
-          currency:
+          currency: normalizeInvoiceCurrency(
             invoiceInput.currency !== undefined
               ? invoiceInput.currency
               : existing.extraction.currency,
+          ),
           countryOfOrigin:
             invoiceInput.countryOfOrigin !== undefined
               ? normalizeOptional(invoiceInput.countryOfOrigin)
@@ -978,7 +985,7 @@ export function createExtractionsService(options?: {
         invoiceDate: existing.extraction.invoiceDate,
         supplier: existing.extraction.supplier,
         consignee: existing.extraction.consignee,
-        currency: existing.extraction.currency,
+        currency: normalizeInvoiceCurrency(existing.extraction.currency),
         countryOfOrigin: existing.extraction.countryOfOrigin,
         invoiceTotal:
           existing.extraction.invoiceTotalMinor == null
@@ -1216,6 +1223,7 @@ export function createExtractionsService(options?: {
         await insertProductsInBatches(database, productRows, attributeRows);
         await writeExtraction(id, {
           status: "approved",
+          currency: invoice.currency,
           warningsAcknowledged: true,
           importedProductIdsJson: JSON.stringify(importedProductIds),
           importedAt: now,

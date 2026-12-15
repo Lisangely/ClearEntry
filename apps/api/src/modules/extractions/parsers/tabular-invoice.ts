@@ -780,8 +780,8 @@ function extractPartiesFromPreamble(rows: unknown[][]): {
 
 export function requiredMissing(invoice: ExtractedInvoice) {
   const missing: string[] = [];
-  if (!invoice.currency) missing.push("currency");
-  if (!invoice.supplier) missing.push("supplier");
+  // Invoice number, supplier, and currency are optional header fields.
+  // Currency defaults to USD when absent; they must not block approve/import.
   if (invoice.lines.length === 0) {
     missing.push("lines");
   } else {

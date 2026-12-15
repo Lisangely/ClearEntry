@@ -82,7 +82,7 @@ describe("extraction validation rules", () => {
     ],
   };
 
-  it("flags missing extracted fields", () => {
+  it("flags missing line fields as blocking; header invoice#/supplier as warnings; currency defaults to USD", () => {
     const issues = buildExtractionValidation({
       invoice: {
         ...baseInvoice,
@@ -106,7 +106,6 @@ describe("extraction validation rules", () => {
       expect.arrayContaining([
         "missing_invoice_number",
         "missing_supplier",
-        "missing_currency",
         "missing_description",
         "missing_quantity",
         "missing_unit_price",
@@ -114,7 +113,39 @@ describe("extraction validation rules", () => {
         "missing_sku",
       ]),
     );
+    expect(issues.some((issue) => issue.code === "missing_currency")).toBe(
+      false,
+    );
+    expect(
+      issues.find((issue) => issue.code === "missing_invoice_number")?.severity,
+    ).toBe("warning");
+    expect(
+      issues.find((issue) => issue.code === "missing_supplier")?.severity,
+    ).toBe("warning");
+    // Line-level required fields still block; optional headers do not.
     expect(hasBlockingValidationErrors(issues)).toBe(true);
+  });
+
+  it("allows approval when only optional invoice header fields are missing", () => {
+    const issues = buildExtractionValidation({
+      invoice: {
+        ...baseInvoice,
+        invoiceNumber: null,
+        supplier: null,
+        currency: null,
+      },
+    });
+
+    expect(
+      issues.find((issue) => issue.code === "missing_invoice_number")?.severity,
+    ).toBe("warning");
+    expect(
+      issues.find((issue) => issue.code === "missing_supplier")?.severity,
+    ).toBe("warning");
+    expect(issues.some((issue) => issue.code === "missing_currency")).toBe(
+      false,
+    );
+    expect(hasBlockingValidationErrors(issues)).toBe(false);
   });
 
   it("treats invoice total mismatch as a warning", () => {
