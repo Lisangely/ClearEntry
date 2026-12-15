@@ -33,6 +33,7 @@ import { createDocumentsService } from "../documents/documents.service";
 import { createLocalObjectStorage } from "../../storage/object-storage";
 import {
   evaluateHtsAutoApproval,
+  relatedActiveHtsBranchExists,
   type AutoApprovalEditionCode,
 } from "./hts-auto-approval";
 import { createHtsAutoApprovalService } from "./hts-auto-approval.service";
@@ -275,6 +276,8 @@ describe("automatic HTS classification lifecycle", () => {
           "validation_error",
           "hts_check_failed",
           "manual_preserved",
+          "obsolete_hts",
+          "invalid_hts",
         ].includes(row.validationStatus),
       ),
     ).toBe(true);
@@ -673,6 +676,96 @@ describe("automatic HTS classification lifecycle", () => {
 
     const localPreview = await previewHtsClassificationBackfill(db);
     expect(localPreview.productIds).toContain(product.id);
+  });
+
+  it("classifies Network Camera 8525.80.3050 as Obsolete HTS, not Validation Error", async () => {
+    await db.update(htsEditions).set({ isActive: false });
+    const editionId = createId();
+    await db.insert(htsEditions).values({
+      id: editionId,
+      editionLabel: "HTS camera obsolete edition",
+      source: "USITC Harmonized Tariff Schedule",
+      isActive: true,
+      importStatus: "completed",
+    });
+    const cameraEdition: AutoApprovalEditionCode[] = [
+      {
+        htsCode: "8525",
+        normalizedCode: "8525",
+        classificationLevel: "heading",
+      },
+      {
+        htsCode: "8525.89",
+        normalizedCode: "852589",
+        classificationLevel: "subheading",
+      },
+      {
+        htsCode: "8525.89.3000",
+        normalizedCode: "8525893000",
+        classificationLevel: "statistical",
+      },
+      {
+        htsCode: "8471.30.0100",
+        normalizedCode: "8471300100",
+        classificationLevel: "statistical",
+      },
+    ];
+    for (const row of cameraEdition) {
+      await db.insert(htsCodes).values({
+        id: createId(),
+        editionId,
+        htsCode: row.htsCode,
+        normalizedCode: row.normalizedCode,
+        description:
+          row.normalizedCode === "8525893000"
+            ? "Other television cameras"
+            : row.htsCode,
+        classificationLevel: row.classificationLevel,
+      });
+    }
+
+    expect(
+      relatedActiveHtsBranchExists("8525803050", cameraEdition),
+    ).toBe(true);
+
+    const decision = evaluateHtsAutoApproval({
+      originalHtsCode: "8525.80.3050",
+      recommendationCompleted: true,
+      candidates: [
+        {
+          htsCode: "8525",
+          searchRelevanceScore: 33,
+          candidateLabel: "weak_unrelated",
+        },
+      ],
+      editionCodes: cameraEdition,
+      editionId,
+      editionLabel: "HTS camera obsolete edition",
+    });
+    expect(decision.status).toBe("obsolete_hts");
+    expect(decision.approved).toBe(false);
+    expect(decision.evidence).toContain("HTS_CODE_OBSOLETE");
+    expect(decision.explanation).not.toMatch(/Validation Error/i);
+
+    const { app, shipment } = await seedShipment();
+    const product = await createProduct(app, shipment.id, {
+      sku: "Network_Camera",
+      productName: "Network Camera",
+      description: "Network Camera",
+      htsCode: "8525.80.3050",
+      notes: "Document HTS: 8525.80.3050",
+    });
+    await waitForProductsClassification([product.id]);
+    const approval = await getAutoApprovalForProduct(product.id, db);
+    expect(approval?.originalHtsCode).toBe("8525.80.3050");
+    expect(approval?.validationStatus).toBe("obsolete_hts");
+    expect(approval?.validationStatus).not.toBe("validation_error");
+    expect(approval?.evidence).toContain("HTS_CODE_OBSOLETE");
+    expect(approval?.explanation).toContain("active edition");
+
+    const listed = await listApprovals(app, shipment.id);
+    expect(listed).toHaveLength(1);
+    expect(listed[0]?.validationStatus).toBe("obsolete_hts");
   });
 
   it("records a failed check when classification cannot run, without blocking other products", async () => {

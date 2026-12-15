@@ -148,6 +148,27 @@ function isIncomplete(
   return children && normalized.length < 10;
 }
 
+/**
+ * A valid-format code absent from the active edition is treated as obsolete when
+ * a related heading, subheading, or tariff line still exists. That covers deleted
+ * statistical numbers (for example 8525.80.3050 after the 2021 camera rewrite)
+ * without inventing a replacement code.
+ */
+export function relatedActiveHtsBranchExists(
+  normalized: string,
+  editionCodes: AutoApprovalEditionCode[],
+): boolean {
+  if (!normalized) return false;
+  const prefixes = [4, 6, 8]
+    .filter((length) => normalized.length >= length)
+    .map((length) => normalized.slice(0, length));
+  return editionCodes.some((row) => {
+    const code = row.normalizedCode;
+    if (!code) return false;
+    return prefixes.some((prefix) => code === prefix || code.startsWith(prefix));
+  });
+}
+
 export function evaluateHtsAutoApproval(
   input: AutoApprovalEvaluationInput,
 ): AutoApprovalEvaluation {
@@ -198,7 +219,94 @@ export function evaluateHtsAutoApproval(
     };
   }
 
-  if (input.recommendationFailed || !input.recommendationCompleted) {
+  const normalizedOriginal = normalizeHtsForApproval(original);
+  const editionRow = normalizedOriginal
+    ? findEditionCode(normalizedOriginal, input.editionCodes)
+    : null;
+  const hardErrors = [...(input.hardValidationErrors ?? [])];
+
+  if (!normalizedOriginal || !isValidHtsFormat(original.replace(/\s+/g, ""))) {
+    return {
+      ...base,
+      status: "invalid_hts",
+      approved: false,
+      explanation:
+        "The original HTS code format is invalid and was not auto-approved.",
+      evidence: ["INVALID_HTS_FORMAT", "invalid_format", ...hardErrors],
+    };
+  }
+
+  const retained = new Set(
+    (input.retainedEditionCodes ?? []).map(
+      (code) => normalizeHtsForApproval(code) ?? code,
+    ),
+  );
+  if (!editionRow && retained.has(normalizedOriginal)) {
+    return {
+      ...base,
+      status: "obsolete_hts",
+      approved: false,
+      explanation:
+        "This HTS code was not found in the active edition. Review historical classification information.",
+      evidence: ["HTS_CODE_OBSOLETE", "obsolete_code"],
+    };
+  }
+
+  if (!editionRow) {
+    if (relatedActiveHtsBranchExists(normalizedOriginal, input.editionCodes)) {
+      return {
+        ...base,
+        status: "obsolete_hts",
+        approved: false,
+        explanation:
+          "This HTS code was not found in the active edition. Review historical classification information.",
+        evidence: ["HTS_CODE_OBSOLETE", "obsolete_code", "invalid_or_not_found"],
+      };
+    }
+    return {
+      ...base,
+      status: "invalid_hts",
+      approved: false,
+      explanation:
+        "This HTS code was not found in the active edition and was not auto-approved.",
+      evidence: ["HTS_CODE_NOT_FOUND", "invalid_or_not_found"],
+    };
+  }
+
+  if (isIncomplete(normalizedOriginal, editionRow, input.editionCodes)) {
+    return {
+      ...base,
+      status: "invalid_hts",
+      approved: false,
+      explanation:
+        "The original HTS code is incomplete for the required statistical level and was not auto-approved.",
+      evidence: ["INCOMPLETE_HTS_CODE", "incomplete_code"],
+    };
+  }
+
+  if (hardErrors.length > 0) {
+    return {
+      ...base,
+      status: "validation_error",
+      approved: false,
+      explanation:
+        "Mandatory validation errors prevent automatic approval of the original HTS code.",
+      evidence: ["UNKNOWN_VALIDATION_ERROR", ...hardErrors],
+    };
+  }
+
+  if (input.recommendationFailed) {
+    return {
+      ...base,
+      status: "hts_check_failed",
+      approved: false,
+      explanation:
+        "Automatic HTS matching failed. Retry available. The original HTS was not auto-approved.",
+      evidence: ["RECOMMENDATION_FAILED", "recommendation_incomplete_or_failed"],
+    };
+  }
+
+  if (!input.recommendationCompleted) {
     return {
       ...base,
       status: "needs_review",
@@ -220,11 +328,6 @@ export function evaluateHtsAutoApproval(
     };
   }
 
-  const normalizedOriginal = normalizeHtsForApproval(original);
-  const editionRow = normalizedOriginal
-    ? findEditionCode(normalizedOriginal, input.editionCodes)
-    : null;
-  const hardErrors = [...(input.hardValidationErrors ?? [])];
   const conflicts = [
     ...(input.classificationConflicts ?? []),
     ...(top.conflictFlags ?? []),
@@ -236,66 +339,6 @@ export function evaluateHtsAutoApproval(
       : []),
   ].filter(Boolean);
 
-  if (!normalizedOriginal || !isValidHtsFormat(original.replace(/\s+/g, ""))) {
-    return {
-      ...base,
-      status: "validation_error",
-      approved: false,
-      explanation:
-        "The original HTS code format is invalid and was not auto-approved.",
-      evidence: ["invalid_format", ...hardErrors],
-    };
-  }
-
-  const retained = new Set(
-    (input.retainedEditionCodes ?? []).map(
-      (code) => normalizeHtsForApproval(code) ?? code,
-    ),
-  );
-  if (!editionRow && retained.has(normalizedOriginal)) {
-    return {
-      ...base,
-      status: "validation_error",
-      approved: false,
-      explanation:
-        "The original HTS code is obsolete in the applicable official HTS edition and was not auto-approved.",
-      evidence: ["obsolete_code"],
-    };
-  }
-
-  if (!editionRow) {
-    return {
-      ...base,
-      status: "validation_error",
-      approved: false,
-      explanation:
-        "The original HTS code is not valid in the applicable official HTS edition and was not auto-approved.",
-      evidence: ["invalid_or_not_found"],
-    };
-  }
-
-  if (isIncomplete(normalizedOriginal, editionRow, input.editionCodes)) {
-    return {
-      ...base,
-      status: "validation_error",
-      approved: false,
-      explanation:
-        "The original HTS code is incomplete for the required statistical level and was not auto-approved.",
-      evidence: ["incomplete_code"],
-    };
-  }
-
-  if (hardErrors.length > 0) {
-    return {
-      ...base,
-      status: "validation_error",
-      approved: false,
-      explanation:
-        "Mandatory validation errors prevent automatic approval of the original HTS code.",
-      evidence: hardErrors,
-    };
-  }
-
   if (!topInfo.unique) {
     return {
       ...base,
@@ -303,7 +346,7 @@ export function evaluateHtsAutoApproval(
       approved: false,
       explanation:
         "The highest-ranked recommendation is tied or ambiguous. Manual review is required.",
-      evidence: ["ambiguous_top_rank"],
+      evidence: ["CLASSIFICATION_AMBIGUOUS", "ambiguous_top_rank"],
     };
   }
 
@@ -379,8 +422,14 @@ export function summarizeAutoApprovalBatch(
   for (const status of statuses) {
     if (status === "auto_approved") summary.autoApproved += 1;
     else if (status === "missing_original_hts") summary.missingOriginalHts += 1;
-    else if (status === "validation_error") summary.validationErrors += 1;
-    else summary.needsReview += 1;
+    else if (
+      status === "validation_error" ||
+      status === "obsolete_hts" ||
+      status === "invalid_hts" ||
+      status === "hts_check_failed"
+    ) {
+      summary.validationErrors += 1;
+    } else summary.needsReview += 1;
   }
   return summary;
 }

@@ -992,7 +992,14 @@ export function createHtsRecommendationService(options?: {
 
       const summary: HtsBulkRecommendationSummaryRow[] = [];
       const batchStatuses: Array<
-        "auto_approved" | "needs_review" | "missing_original_hts" | "validation_error" | "manual_preserved"
+        | "auto_approved"
+        | "needs_review"
+        | "missing_original_hts"
+        | "validation_error"
+        | "manual_preserved"
+        | "obsolete_hts"
+        | "invalid_hts"
+        | "hts_check_failed"
       > = [];
       for (const product of selected) {
         try {
@@ -1007,7 +1014,10 @@ export function createHtsRecommendationService(options?: {
               approvalStatus === "missing_original_hts" ||
               approvalStatus === "validation_error" ||
               approvalStatus === "manual_preserved" ||
-              approvalStatus === "needs_review"
+              approvalStatus === "needs_review" ||
+              approvalStatus === "obsolete_hts" ||
+              approvalStatus === "invalid_hts" ||
+              approvalStatus === "hts_check_failed"
               ? approvalStatus
               : "needs_review",
           );

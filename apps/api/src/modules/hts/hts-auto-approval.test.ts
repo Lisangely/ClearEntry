@@ -115,7 +115,7 @@ describe("HTS auto-approval rules", () => {
     const result = evaluateHtsAutoApproval(
       baseInput({ originalHtsCode: "8471.60" }),
     );
-    expect(result.status).toBe("validation_error");
+    expect(result.status).toBe("invalid_hts");
     expect(result.approved).toBe(false);
   });
 
@@ -141,8 +141,18 @@ describe("HTS auto-approval rules", () => {
     const result = evaluateHtsAutoApproval(
       baseInput({ originalHtsCode: "8471.60.1111" }),
     );
-    expect(result.status).toBe("validation_error");
+    expect(result.status).toBe("obsolete_hts");
     expect(result.approved).toBe(false);
+    expect(result.evidence).toContain("HTS_CODE_OBSOLETE");
+  });
+
+  it("marks codes with no related active branch as Invalid HTS", () => {
+    const result = evaluateHtsAutoApproval(
+      baseInput({ originalHtsCode: "9999.99.9999" }),
+    );
+    expect(result.status).toBe("invalid_hts");
+    expect(result.approved).toBe(false);
+    expect(result.evidence).toContain("HTS_CODE_NOT_FOUND");
   });
 
   it("does not auto-approve an obsolete code", () => {
@@ -159,8 +169,46 @@ describe("HTS auto-approval rules", () => {
         ],
       }),
     );
-    expect(result.status).toBe("validation_error");
+    expect(result.status).toBe("obsolete_hts");
     expect(result.evidence).toContain("obsolete_code");
+    expect(result.evidence).toContain("HTS_CODE_OBSOLETE");
+  });
+
+  it("classifies Network Camera 8525.80.3050 as Obsolete HTS", () => {
+    const result = evaluateHtsAutoApproval(
+      baseInput({
+        originalHtsCode: "8525.80.3050",
+        editionCodes: [
+          {
+            normalizedCode: "8525",
+            htsCode: "8525",
+            classificationLevel: "heading",
+          },
+          {
+            normalizedCode: "852589",
+            htsCode: "8525.89",
+            classificationLevel: "subheading",
+          },
+          {
+            normalizedCode: "8525893000",
+            htsCode: "8525.89.3000",
+            classificationLevel: "statistical",
+          },
+        ],
+        candidates: [
+          {
+            htsCode: "8525",
+            searchRelevanceScore: 33,
+            candidateLabel: "weak_unrelated",
+          },
+        ],
+      }),
+    );
+    expect(result.status).toBe("obsolete_hts");
+    expect(result.approved).toBe(false);
+    expect(result.originalHtsCode).toBe("8525.80.3050");
+    expect(result.evidence).toContain("HTS_CODE_OBSOLETE");
+    expect(result.explanation).toContain("active edition");
   });
 
   it("does not auto-approve an incomplete code", () => {
@@ -181,8 +229,9 @@ describe("HTS auto-approval rules", () => {
     const result = evaluateHtsAutoApproval(
       baseInput({ recommendationFailed: true, recommendationCompleted: false }),
     );
-    expect(result.status).toBe("needs_review");
+    expect(result.status).toBe("hts_check_failed");
     expect(result.approved).toBe(false);
+    expect(result.evidence).toContain("RECOMMENDATION_FAILED");
   });
 
   it("does not auto-approve an ambiguous top rank", () => {
@@ -460,7 +509,8 @@ describe("HTS auto-approval persistence", () => {
     await seedEdition("HTS Revision 25", true, ["8471.60.9000"]);
     await service.recheckAfterEditionChange();
     const stored = await getAutoApprovalForProduct(productId, db);
-    expect(stored?.validationStatus).toBe("validation_error");
+    expect(stored?.validationStatus).toBe("obsolete_hts");
+    expect(stored?.evidence).toContain("HTS_CODE_OBSOLETE");
     const history = await db
       .select()
       .from(htsAutoApprovalHistory)
