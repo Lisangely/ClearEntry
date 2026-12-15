@@ -31,6 +31,7 @@ import {
 } from "../../database/schema";
 import { HttpError } from "../../lib/http-error";
 import { parseOrThrow } from "../../lib/parse";
+import { createClientHtsReferencesService } from "./client-hts-references.service";
 import {
   buildHtsIndexRow,
   buildHtsSearchQuery,
@@ -524,6 +525,17 @@ export function createHtsRecommendationService(options?: {
         const digits = String(source ?? "").replace(/\D/g, "");
         return digits.length >= 4 ? digits : null;
       })();
+    const clientRefService = createClientHtsReferencesService({ database });
+    const clientReference = await clientRefService.findBestMatch({
+      companyId: shipment.companyId,
+      productName:
+        productName ||
+        product.productName ||
+        product.description ||
+        product.sku,
+      countryOfOrigin: product.countryOfOrigin,
+    });
+    const clientHtsHint = clientReference?.normalizedReferenceHts ?? null;
     const ranked = rankHtsCandidates({
       rows: index.rows,
       byNormalized: index.byNormalized,
@@ -534,6 +546,7 @@ export function createHtsRecommendationService(options?: {
       },
       limit: input.limit ?? 15,
       documentHtsHint,
+      clientHtsHint,
     });
     const { recommended, otherSearchResults, questions, understanding } =
       ranked;

@@ -1,0 +1,96 @@
+{
+  "sourceLabel": "JT COMPUTERS HS CODE.xlsx",
+  "disclaimer": "Client/broker historical codes for ranking aids only. Not legally verified.",
+  "examples": [
+    {
+      "caseId": "conference_phone_agree",
+      "productName": "Conference Phone",
+      "countryOfOrigin": "CN",
+      "documentHtsCode": "8517.18.0020",
+      "modifiedHtsCode": "8517.18.0020",
+      "referenceHtsCode": "8517.18.0020",
+      "expectInternalConflict": false,
+      "sourceRowNumber": 3
+    },
+    {
+      "caseId": "docking_station_agree",
+      "productName": "Docking Station",
+      "countryOfOrigin": "CN",
+      "documentHtsCode": "8473.30.2000",
+      "modifiedHtsCode": "8473.30.2000",
+      "referenceHtsCode": "8473.30.2000",
+      "expectInternalConflict": false,
+      "sourceRowNumber": 4
+    },
+    {
+      "caseId": "ink_cartridge_jp_agree",
+      "productName": "Ink Cartridge",
+      "countryOfOrigin": "JP",
+      "documentHtsCode": "8443.99.2010",
+      "modifiedHtsCode": "8443.99.2010",
+      "referenceHtsCode": "8443.99.2010",
+      "expectInternalConflict": false,
+      "sourceRowNumber": 14
+    },
+    {
+      "caseId": "laptop_cn_agree",
+      "productName": "Laptop",
+      "countryOfOrigin": "CN",
+      "documentHtsCode": "8471.30.0100",
+      "modifiedHtsCode": "8471.30.0100",
+      "referenceHtsCode": "8471.30.0100",
+      "expectInternalConflict": false,
+      "sourceRowNumber": 20
+    },
+    {
+      "caseId": "ethernet_switch_israel_conflict",
+      "productName": "Ethernet Switch",
+      "countryOfOrigin": "ISRAEL",
+      "documentHtsCode": "8517.62.0020",
+      "modifiedHtsCode": "8517.62.0020",
+      "referenceHtsCode": "8517.62.0010",
+      "expectInternalConflict": true,
+      "sourceRowNumber": 5
+    },
+    {
+      "caseId": "ethernet_switch_my_conflict",
+      "productName": "Ethernet Switch",
+      "countryOfOrigin": "MY",
+      "documentHtsCode": "8517.62.0020",
+      "modifiedHtsCode": "8517.62.0020",
+      "referenceHtsCode": "8517.62.0010",
+      "expectInternalConflict": true,
+      "sourceRowNumber": 6
+    },
+    {
+      "caseId": "ethernet_switch_sweden_conflict",
+      "productName": "Ethernet Switch",
+      "countryOfOrigin": "SWEDEN",
+      "documentHtsCode": "8517.62.0020",
+      "modifiedHtsCode": "8517.62.0020",
+      "referenceHtsCode": "8517.62.0010",
+      "expectInternalConflict": true,
+      "sourceRowNumber": 7
+    },
+    {
+      "caseId": "ethernet_switch_tw_agree",
+      "productName": "Ethernet Switch",
+      "countryOfOrigin": "TW",
+      "documentHtsCode": "8517.62.0010",
+      "modifiedHtsCode": "8517.62.0010",
+      "referenceHtsCode": "8517.62.0010",
+      "expectInternalConflict": false,
+      "sourceRowNumber": 10
+    },
+    {
+      "caseId": "lcd_accessory_discrepancy",
+      "productName": "LCD Accessory",
+      "countryOfOrigin": "KR",
+      "documentHtsCode": "8473.30.5100",
+      "modifiedHtsCode": "8529.90.9760",
+      "referenceHtsCode": "8529.90.9760",
+      "expectInternalConflict": true,
+      "sourceRowNumber": 24
+    }
+  ]
+}

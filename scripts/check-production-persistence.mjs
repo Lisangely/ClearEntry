@@ -112,6 +112,21 @@ mustContain(
   "verified-classifications must dual-path Postgres",
 );
 mustContain(
+  "apps/api/src/modules/hts/client-hts-references.service.ts",
+  /isPostgresProvider/,
+  "client HTS references must dual-path Postgres (no silent SQLite on beta)",
+);
+mustContain(
+  "apps/api/src/database/postgres/migrations/0009_client_hts_references.sql",
+  /CREATE TABLE IF NOT EXISTS "client_hts_references"/,
+  "Postgres migration must create client_hts_references",
+);
+mustContain(
+  "apps/api/src/database/postgres/migrations/0009_client_hts_references.sql",
+  /docket_number/,
+  "Postgres migration must add shipments.docket_number",
+);
+mustContain(
   "apps/api/src/modules/hts/hts-legal-notes.service.ts",
   /isPostgresProvider/,
   "hts-legal-notes must dual-path Postgres",

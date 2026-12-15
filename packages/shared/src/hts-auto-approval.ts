@@ -3,6 +3,9 @@ export const HTS_AUTO_APPROVAL_METHOD = "automatic_top_match" as const;
 export const HTS_AUTO_APPROVAL_EXPLANATION =
   "Original HTS code matches ClearEntry's top recommendation and passed mandatory validation checks.";
 
+export const HTS_AUTO_APPROVAL_CLIENT_REF_EXPLANATION =
+  "Original HTS code matches ClearEntry's top recommendation and the client HTS reference. Client references are ranking aids only and are not legally verified.";
+
 export const HTS_AUTO_APPROVAL_STATUSES = [
   "auto_approved",
   "needs_review",

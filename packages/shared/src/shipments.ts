@@ -64,20 +64,29 @@ export const createShipmentSchema = z.object({
   reference: z
     .string()
     .trim()
-    .min(1, "Shipment reference is required")
+    .min(1, "PO Number is required")
     .max(64)
     .transform((value) => value.toUpperCase()),
   companyId: z.string().trim().min(1, "Company is required"),
   description: optionalText,
-  originCountry: z.string().trim().min(1, "Origin country is required").max(100),
+  docketNumber: optionalText,
+  /** Advanced field — create UI may omit and default to TBD. */
+  originCountry: z
+    .string()
+    .trim()
+    .max(100)
+    .transform((value) => (value === "" ? "TBD" : value))
+    .default("TBD"),
+  /** Advanced field — create UI may omit and default to US. */
   destinationCountry: z
     .string()
     .trim()
-    .min(1, "Destination country is required")
-    .max(100),
+    .max(100)
+    .transform((value) => (value === "" ? "US" : value))
+    .default("US"),
   supplier: optionalText,
   consignee: optionalText,
-  transportationMode: transportationModeSchema,
+  transportationMode: transportationModeSchema.default("ocean"),
   billOfLadingNumber: optionalText,
   containerNumber: optionalText,
   estimatedDeparture: optionalDateInput,
@@ -120,6 +129,7 @@ export interface Shipment {
   companyId: string;
   company: ShipmentCompanySummary;
   description: string | null;
+  docketNumber: string | null;
   originCountry: string;
   destinationCountry: string;
   supplier: string | null;

@@ -21,6 +21,7 @@ export const shipments = sqliteTable(
       }),
     reference: text("reference").notNull(),
     description: text("description"),
+    docketNumber: text("docket_number"),
     originCountry: text("origin_country").notNull(),
     destinationCountry: text("destination_country").notNull(),
     supplier: text("supplier"),

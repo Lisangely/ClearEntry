@@ -19,8 +19,10 @@ import {
   htsRecommendationRuns,
   productClassificationAttributes,
   products,
+  shipments,
 } from "../../database/schema";
 import { HttpError } from "../../lib/http-error";
+import { createClientHtsReferencesService } from "./client-hts-references.service";
 import {
   evaluateHtsAutoApproval,
   normalizeHtsForApproval,
@@ -101,15 +103,25 @@ export function createHtsAutoApprovalService(options?: { database?: Database }) 
   async function loadProduct(productId: string) {
     if (isPostgresProvider()) {
       const loaded = await loadProductWithShipmentPostgres(productId);
-      return loaded.product;
+      return {
+        ...loaded.product,
+        companyId: loaded.shipment.companyId,
+      };
     }
     const rows = await database
-      .select()
+      .select({
+        product: products,
+        companyId: shipments.companyId,
+      })
       .from(products)
+      .innerJoin(shipments, eq(shipments.id, products.shipmentId))
       .where(eq(products.id, productId))
       .limit(1);
     if (!rows[0]) throw new HttpError(404, "Product not found");
-    return rows[0];
+    return {
+      ...rows[0].product,
+      companyId: rows[0].companyId,
+    };
   }
 
   async function loadAttributes(
@@ -501,6 +513,15 @@ export function createHtsAutoApprovalService(options?: { database?: Database }) 
           ? (top.missingAttributes ?? [])
           : [];
 
+    const clientReference = await createClientHtsReferencesService({
+      database,
+    }).findBestMatch({
+      companyId: product.companyId,
+      productName:
+        product.productName || product.description || product.sku,
+      countryOfOrigin: product.countryOfOrigin,
+    });
+
     const decision = evaluateHtsAutoApproval({
       originalHtsCode: original,
       recommendationCompleted: completed,
@@ -517,6 +538,10 @@ export function createHtsAutoApprovalService(options?: { database?: Database }) 
       editionId: edition?.id ?? null,
       editionLabel: edition?.editionLabel ?? null,
       recommendationRunId: runId,
+      clientReferenceHtsCode: clientReference?.referenceHtsCode ?? null,
+      clientReferenceHasInternalConflict: Boolean(
+        clientReference?.hasInternalConflict,
+      ),
     });
 
     // Manual approval must not be overwritten. Still record preservation once.

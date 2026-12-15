@@ -23,6 +23,7 @@ type ShipmentRow = {
   company_id: string;
   reference: string;
   description: string | null;
+  docket_number?: string | null;
   origin_country: string;
   destination_country: string;
   supplier: string | null;
@@ -56,6 +57,7 @@ function toShipmentShape(row: ShipmentRow) {
     companyId: row.company_id,
     reference: row.reference,
     description: row.description,
+    docketNumber: row.docket_number ?? null,
     originCountry: row.origin_country,
     destinationCountry: row.destination_country,
     supplier: row.supplier,
@@ -238,17 +240,18 @@ export async function createShipmentPostgres(
   try {
     await pool.query(
       `INSERT INTO shipments (
-         id, company_id, reference, description, origin_country, destination_country,
+         id, company_id, reference, description, docket_number, origin_country, destination_country,
          supplier, consignee, transportation_mode, bill_of_lading_number, container_number,
          estimated_departure, estimated_arrival, currency, status, created_at, updated_at
        ) VALUES (
-         $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$16
+         $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$17
        )`,
       [
         id,
         input.companyId,
         input.reference,
         normalizeOptional(input.description),
+        normalizeOptional(input.docketNumber),
         input.originCountry,
         input.destinationCountry,
         normalizeOptional(input.supplier),
@@ -322,18 +325,19 @@ export async function updateShipmentPostgres(
          company_id = COALESCE($2, company_id),
          reference = COALESCE($3, reference),
          description = CASE WHEN $4::boolean THEN $5 ELSE description END,
-         origin_country = COALESCE($6, origin_country),
-         destination_country = COALESCE($7, destination_country),
-         supplier = CASE WHEN $8::boolean THEN $9 ELSE supplier END,
-         consignee = CASE WHEN $10::boolean THEN $11 ELSE consignee END,
-         transportation_mode = COALESCE($12, transportation_mode),
-         bill_of_lading_number = CASE WHEN $13::boolean THEN $14 ELSE bill_of_lading_number END,
-         container_number = CASE WHEN $15::boolean THEN $16 ELSE container_number END,
-         estimated_departure = CASE WHEN $17::boolean THEN $18 ELSE estimated_departure END,
-         estimated_arrival = CASE WHEN $19::boolean THEN $20 ELSE estimated_arrival END,
-         currency = COALESCE($21, currency),
-         status = COALESCE($22, status),
-         updated_at = $23
+         docket_number = CASE WHEN $6::boolean THEN $7 ELSE docket_number END,
+         origin_country = COALESCE($8, origin_country),
+         destination_country = COALESCE($9, destination_country),
+         supplier = CASE WHEN $10::boolean THEN $11 ELSE supplier END,
+         consignee = CASE WHEN $12::boolean THEN $13 ELSE consignee END,
+         transportation_mode = COALESCE($14, transportation_mode),
+         bill_of_lading_number = CASE WHEN $15::boolean THEN $16 ELSE bill_of_lading_number END,
+         container_number = CASE WHEN $17::boolean THEN $18 ELSE container_number END,
+         estimated_departure = CASE WHEN $19::boolean THEN $20 ELSE estimated_departure END,
+         estimated_arrival = CASE WHEN $21::boolean THEN $22 ELSE estimated_arrival END,
+         currency = COALESCE($23, currency),
+         status = COALESCE($24, status),
+         updated_at = $25
        WHERE id = $1`,
       [
         id,
@@ -342,6 +346,10 @@ export async function updateShipmentPostgres(
         input.description !== undefined,
         input.description !== undefined
           ? normalizeOptional(input.description)
+          : null,
+        input.docketNumber !== undefined,
+        input.docketNumber !== undefined
+          ? normalizeOptional(input.docketNumber)
           : null,
         input.originCountry ?? null,
         input.destinationCountry ?? null,
