@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { HTS_AUTO_APPROVAL_RULE_VERSION } from "@clearentry/shared";
 import { evaluateHtsAutoApproval } from "./hts-auto-approval";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 describe("HTS auto-approval reconciliation policy", () => {
   it("exposes a stable rule version for soft-signal exact matches", () => {
@@ -42,5 +45,27 @@ describe("HTS auto-approval reconciliation policy", () => {
       expect(result.status, sku).toBe("auto_approved");
       expect(result.approvalMethod, sku).toBe("automatic_top_match");
     }
+  });
+
+  it("keeps prepare and shipment refresh from awaiting full reevaluation", () => {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const routes = readFileSync(path.join(here, "hts.routes.ts"), "utf8");
+    const lifecycle = readFileSync(
+      path.join(here, "hts-import-classification.ts"),
+      "utf8",
+    );
+    const refresh = readFileSync(
+      path.join(here, "hts-auto-approval-reconciliation.ts"),
+      "utf8",
+    );
+    expect(routes).toContain("Always return persisted statuses first");
+    expect(routes).toMatch(/void import\("\.\/hts-import-classification"\)/);
+    expect(lifecycle).toMatch(
+      /void import\("\.\/hts-auto-approval-reconciliation"\)/,
+    );
+    expect(refresh).toContain(
+      "if (approval?.validationStatus === \"auto_approved\")",
+    );
+    expect(refresh).toContain("loadProducts(database, shipmentId)");
   });
 });

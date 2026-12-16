@@ -629,17 +629,13 @@ export async function classifyShipmentProducts(
     await enqueueProductClassification(unfinished, database);
   }
   await resumeShipmentClassificationJobs(shipmentId, database);
-  // Re-apply the current centralized auto-approval rule to completed
-  // recommendations that are still Needs Review under a stale rule version.
-  // This does not regenerate HTS matches or invent codes.
-  try {
-    const { reevaluateStaleApprovalsForShipment } = await import(
-      "./hts-auto-approval-reconciliation"
-    );
-    await reevaluateStaleApprovalsForShipment(shipmentId, database);
-  } catch {
-    // Product table load must still succeed if reconciliation refresh fails.
-  }
+  // Stale-rule refresh is background-only and must never block product list /
+  // prepare responses. Authorized bulk reconciliation remains the primary path.
+  void import("./hts-auto-approval-reconciliation")
+    .then(({ reevaluateStaleApprovalsForShipment }) =>
+      reevaluateStaleApprovalsForShipment(shipmentId, database),
+    )
+    .catch(() => undefined);
 }
 
 export async function resumeShipmentClassificationJobs(

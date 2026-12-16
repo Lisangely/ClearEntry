@@ -137,9 +137,25 @@ type CandidateRow = {
   conflict_flags_json: string | null;
 };
 
-async function loadProducts(database: Database): Promise<ProductScanRow[]> {
+async function loadProducts(
+  database: Database,
+  shipmentId?: string,
+): Promise<ProductScanRow[]> {
   if (isPostgresProvider()) {
-    const result = await getAppPostgresPool().query<ProductScanRow>(
+    const pool = getAppPostgresPool();
+    if (shipmentId) {
+      const result = await pool.query<ProductScanRow>(
+        `SELECT p.id, p.shipment_id, s.company_id, p.sku, p.product_name,
+                p.source_row_number, p.hts_code, p.document_hts_code, p.source_tariff_code
+         FROM products p
+         INNER JOIN shipments s ON s.id = p.shipment_id
+         WHERE p.shipment_id = $1
+         ORDER BY p.sku ASC`,
+        [shipmentId],
+      );
+      return result.rows;
+    }
+    const result = await pool.query<ProductScanRow>(
       `SELECT p.id, p.shipment_id, s.company_id, p.sku, p.product_name,
               p.source_row_number, p.hts_code, p.document_hts_code, p.source_tariff_code
        FROM products p
@@ -164,7 +180,8 @@ async function loadProducts(database: Database): Promise<ProductScanRow[]> {
     })
     .from(products)
     .innerJoin(shipments, eq(shipments.id, products.shipmentId));
-  return rows;
+  if (!shipmentId) return rows;
+  return rows.filter((row) => row.shipment_id === shipmentId);
 }
 
 async function loadLatestCompletedCandidates(
@@ -475,17 +492,16 @@ export async function reevaluateStaleApprovalsForShipment(
   shipmentId: string,
   database: Database = defaultDb,
 ) {
-  const products = (await loadProducts(database)).filter(
-    (row) => row.shipment_id === shipmentId,
-  );
+  // Shipment-scoped only — never scan the full product catalog on page load.
+  const products = await loadProducts(database, shipmentId);
   const toRun: string[] = [];
   for (const product of products) {
     const approval = await getAutoApprovalForProduct(product.id, database);
     if (isProtected(approval)) continue;
-    if (
-      approval?.validationStatus === "auto_approved" &&
-      hasCurrentRuleVersion(approval)
-    ) {
+    // Already Auto-Approved decisions stay as persisted status on ordinary
+    // page views. Do not reload the full HTS edition catalog just to stamp
+    // rule_version — that blocked Products for ~90s+ on beta.
+    if (approval?.validationStatus === "auto_approved") {
       continue;
     }
     const original = originalFromProduct(product);
