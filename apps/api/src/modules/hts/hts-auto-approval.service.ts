@@ -43,10 +43,8 @@ import {
   type StoredAutoApproval,
 } from "./hts-auto-approval.store";
 import { extractDocumentHtsHint } from "./hts-matching";
-import {
-  getActiveHtsEditionPostgres,
-  listHtsCodeIndexRowsPostgres,
-} from "./hts.postgres";
+import { getActiveHtsEditionPostgres } from "./hts.postgres";
+import { getHtsEditionIndex } from "./hts-edition-index-cache";
 import {
   loadClassificationAttributesPostgres,
   loadProductWithShipmentPostgres,
@@ -189,23 +187,10 @@ export function createHtsAutoApprovalService(options?: { database?: Database }) 
   async function loadEditionCodes(
     editionId: string,
   ): Promise<AutoApprovalEditionCode[]> {
-    if (isPostgresProvider()) {
-      const rows = await listHtsCodeIndexRowsPostgres(editionId);
-      return rows.map((row) => ({
-        normalizedCode: row.normalizedCode,
-        htsCode: row.htsCode,
-        classificationLevel: row.classificationLevel,
-      }));
-    }
-    const rows = await database
-      .select({
-        normalizedCode: htsCodes.normalizedCode,
-        htsCode: htsCodes.htsCode,
-        classificationLevel: htsCodes.classificationLevel,
-      })
-      .from(htsCodes)
-      .where(eq(htsCodes.editionId, editionId));
-    return rows;
+    // Reuse the process-wide Find Matches index so evaluateAfterRecommendation
+    // does not allocate a second full-edition catalog in memory on Free tier.
+    const index = await getHtsEditionIndex(editionId, { database });
+    return index.editionCodes;
   }
 
   async function loadRetainedCodes(normalized: string | null): Promise<string[]> {

@@ -34,11 +34,9 @@ import { HttpError } from "../../lib/http-error";
 import { parseOrThrow } from "../../lib/parse";
 import { createClientHtsReferencesService } from "./client-hts-references.service";
 import {
-  buildHtsIndexRow,
   buildHtsSearchQuery,
   extractDocumentHtsHint,
   rankHtsCandidates,
-  type HtsIndexRow,
 } from "./hts-matching";
 import {
   assertShipmentExistsPostgres,
@@ -60,7 +58,6 @@ import {
   getActiveHtsEditionPostgres,
   getHtsCodeByIdPostgres,
   getHtsEditionPostgres,
-  listHtsCodeIndexRowsPostgres,
   listHtsCodesByIdsPostgres,
 } from "./hts.postgres";
 import { markDutyEstimatesStaleForProductPostgres } from "../duties/duties.postgres";
@@ -82,16 +79,11 @@ import { attributesFromProvisionalProfile } from "./product-web-research.auto";
 import { createHtsAssignedValidationService } from "./hts-assigned-validation.service";
 import { createHtsAutoApprovalService } from "./hts-auto-approval.service";
 import { summarizeAutoApprovalBatch } from "./hts-auto-approval";
+import {
+  clearHtsEditionIndexCache,
+  getHtsEditionIndex,
+} from "./hts-edition-index-cache";
 import { env } from "../../config";
-
-const editionIndexCache = new Map<
-  string,
-  {
-    rows: HtsIndexRow[];
-    byNormalized: Map<string, HtsIndexRow>;
-    builtAt: number;
-  }
->();
 
 function parseJsonObject<T extends Record<string, unknown>>(
   raw: string | null | undefined,
@@ -176,41 +168,14 @@ export function createHtsRecommendationService(options?: {
   }
 
   async function loadEditionIndex(editionId: string) {
-    const cached = editionIndexCache.get(editionId);
-    if (cached && Date.now() - cached.builtAt < 10 * 60_000) {
-      return cached;
-    }
-    const codeRows = isPostgresProvider()
-      ? await listHtsCodeIndexRowsPostgres(editionId)
-      : await database
-          .select()
-          .from(htsCodes)
-          .where(eq(htsCodes.editionId, editionId));
-    if (codeRows.length === 0) {
+    const index = await getHtsEditionIndex(editionId, { database });
+    if (index.rows.length === 0) {
       throw new HttpError(
         409,
         "Selected HTS edition has no imported codes.",
       );
     }
-    const rows = codeRows.map((row) =>
-      buildHtsIndexRow({
-        id: row.id,
-        htsCode: row.htsCode,
-        normalizedCode: row.normalizedCode,
-        parentCode: row.parentCode ?? null,
-        description: row.description,
-        classificationLevel: row.classificationLevel,
-        generalRate: row.generalRate,
-        specialRate: row.specialRate,
-      }),
-    );
-    const byNormalized = new Map<string, HtsIndexRow>();
-    for (const row of rows) {
-      byNormalized.set(row.normalizedCode, row);
-    }
-    const built = { rows, byNormalized, builtAt: Date.now() };
-    editionIndexCache.set(editionId, built);
-    return built;
+    return index;
   }
 
   async function loadProduct(productId: string) {
@@ -1421,7 +1386,7 @@ export function createHtsRecommendationService(options?: {
 
     /** Test helper */
     clearIndexCache() {
-      editionIndexCache.clear();
+      clearHtsEditionIndexCache();
     },
   };
 }

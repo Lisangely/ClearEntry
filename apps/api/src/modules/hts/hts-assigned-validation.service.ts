@@ -16,7 +16,6 @@ import { isPostgresProvider } from "../../database/postgres/pool";
 import {
   dutyEstimates,
   htsAssignedCodeValidations,
-  htsCodes,
   htsEditions,
   productClassificationAttributes,
   productEnrichedProfiles,
@@ -28,17 +27,14 @@ import { parseOrThrow } from "../../lib/parse";
 import { refineAssignedValidationWithTopCandidate } from "./hts-assigned-confirmation";
 import { evaluateAssignedHtsCompatibility } from "./hts-assigned-compatibility";
 import {
-  buildHtsIndexRow,
   buildHtsSearchQuery,
   extractDocumentHtsHint,
   rankHtsCandidates,
   reconstructHierarchy,
-  type HtsIndexRow,
 } from "./hts-matching";
 import {
   getActiveHtsEditionPostgres,
   getHtsEditionPostgres,
-  listHtsCodeIndexRowsPostgres,
 } from "./hts.postgres";
 import {
   getAssignedValidationForProductPostgres,
@@ -46,15 +42,10 @@ import {
   loadProductWithShipmentPostgres,
   upsertAssignedValidationPostgres,
 } from "./hts-recommendation.postgres";
-
-const editionIndexCache = new Map<
-  string,
-  {
-    rows: HtsIndexRow[];
-    byNormalized: Map<string, HtsIndexRow>;
-    builtAt: number;
-  }
->();
+import {
+  clearHtsEditionIndexCache,
+  getHtsEditionIndex,
+} from "./hts-edition-index-cache";
 
 function parseJsonArray(raw: string | null | undefined): string[] {
   if (!raw) return [];
@@ -179,30 +170,7 @@ export function createHtsAssignedValidationService(options?: {
   }
 
   async function loadEditionIndex(editionId: string) {
-    const cached = editionIndexCache.get(editionId);
-    if (cached && Date.now() - cached.builtAt < 10 * 60_000) return cached;
-    const codeRows = isPostgresProvider()
-      ? await listHtsCodeIndexRowsPostgres(editionId)
-      : await database
-          .select()
-          .from(htsCodes)
-          .where(eq(htsCodes.editionId, editionId));
-    const rows = codeRows.map((row) =>
-      buildHtsIndexRow({
-        id: row.id,
-        htsCode: row.htsCode,
-        normalizedCode: row.normalizedCode,
-        parentCode: row.parentCode ?? null,
-        description: row.description,
-        classificationLevel: row.classificationLevel,
-        generalRate: row.generalRate,
-        specialRate: row.specialRate,
-      }),
-    );
-    const byNormalized = new Map(rows.map((row) => [row.normalizedCode, row]));
-    const packed = { rows, byNormalized, builtAt: Date.now() };
-    editionIndexCache.set(editionId, packed);
-    return packed;
+    return getHtsEditionIndex(editionId, { database });
   }
 
   async function loadAttributes(productId: string) {
@@ -800,7 +768,7 @@ export function createHtsAssignedValidationService(options?: {
     },
 
     clearIndexCache() {
-      editionIndexCache.clear();
+      clearHtsEditionIndexCache();
     },
   };
 }
