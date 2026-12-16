@@ -26,6 +26,7 @@ import { createClientHtsReferencesService } from "./client-hts-references.servic
 import {
   evaluateHtsAutoApproval,
   normalizeHtsForApproval,
+  rankHtsCandidatesByRelevance,
   summarizeAutoApprovalBatch,
   type AutoApprovalCandidate,
   type AutoApprovalEditionCode,
@@ -254,17 +255,20 @@ export function createHtsAutoApprovalService(options?: { database?: Database }) 
         status: run.status,
         editionId: run.htsEditionId,
         understanding: parseJsonObject(run.productUnderstandingJson),
-        candidates: candidates
-          .filter((item) => item.candidateLabel !== "weak_unrelated")
-          .map((item) => ({
-            htsCode: byId.get(item.htsEntryId)?.htsCode ?? "",
-            searchRelevanceScore: Number(item.searchRelevanceScore),
-            candidateLabel: item.candidateLabel,
-            missingAttributes: parseJsonArray(item.missingAttributesJson),
-            conflictFlags: parseJsonArray(item.conflictFlagsJson),
-            classificationLevel: byId.get(item.htsEntryId)?.classificationLevel ?? null,
-          }))
-          .filter((item) => item.htsCode),
+        candidates: rankHtsCandidatesByRelevance(
+          candidates
+            .filter((item) => item.candidateLabel !== "weak_unrelated")
+            .map((item) => ({
+              htsCode: byId.get(item.htsEntryId)?.htsCode ?? "",
+              searchRelevanceScore: Number(item.searchRelevanceScore),
+              candidateLabel: item.candidateLabel,
+              missingAttributes: parseJsonArray(item.missingAttributesJson),
+              conflictFlags: parseJsonArray(item.conflictFlagsJson),
+              classificationLevel:
+                byId.get(item.htsEntryId)?.classificationLevel ?? null,
+            }))
+            .filter((item) => item.htsCode),
+        ),
       };
     }
     const runs = await database
@@ -292,16 +296,20 @@ export function createHtsAutoApprovalService(options?: { database?: Database }) 
       status: run.status,
       editionId: run.htsEditionId,
       understanding: parseJsonObject(run.productUnderstandingJson),
-      candidates: joined
-        .filter((row) => row.candidate.candidateLabel !== "weak_unrelated")
-        .map((row) => ({
-          htsCode: row.code.htsCode,
-          searchRelevanceScore: row.candidate.searchRelevanceScore,
-          candidateLabel: row.candidate.candidateLabel,
-          missingAttributes: parseJsonArray(row.candidate.missingAttributesJson),
-          conflictFlags: parseJsonArray(row.candidate.conflictFlagsJson),
-          classificationLevel: row.code.classificationLevel,
-        })),
+      candidates: rankHtsCandidatesByRelevance(
+        joined
+          .filter((row) => row.candidate.candidateLabel !== "weak_unrelated")
+          .map((row) => ({
+            htsCode: row.code.htsCode,
+            searchRelevanceScore: row.candidate.searchRelevanceScore,
+            candidateLabel: row.candidate.candidateLabel,
+            missingAttributes: parseJsonArray(
+              row.candidate.missingAttributesJson,
+            ),
+            conflictFlags: parseJsonArray(row.candidate.conflictFlagsJson),
+            classificationLevel: row.code.classificationLevel,
+          })),
+      ),
     };
   }
 
@@ -467,14 +475,16 @@ export function createHtsAutoApprovalService(options?: { database?: Database }) 
     if (options?.recommendation) {
       runId = options.recommendation.id;
       completed = options.recommendation.status === "completed";
-      candidates = options.recommendation.candidates.map((item) => ({
-        htsCode: item.htsCode,
-        searchRelevanceScore: item.searchRelevanceScore,
-        candidateLabel: item.candidateLabel,
-        missingAttributes: item.missingAttributes,
-        conflictFlags: item.conflictFlags,
-        classificationLevel: item.classificationLevel,
-      }));
+      candidates = rankHtsCandidatesByRelevance(
+        options.recommendation.candidates.map((item) => ({
+          htsCode: item.htsCode,
+          searchRelevanceScore: item.searchRelevanceScore,
+          candidateLabel: item.candidateLabel,
+          missingAttributes: item.missingAttributes,
+          conflictFlags: item.conflictFlags,
+          classificationLevel: item.classificationLevel,
+        })),
+      );
       understandingMissing =
         options.recommendation.productUnderstanding?.missingCriticalInformation ?? [];
       ambiguities = options.recommendation.productUnderstanding?.ambiguities ?? [];
@@ -503,15 +513,12 @@ export function createHtsAutoApprovalService(options?: { database?: Database }) 
     }
 
     const hardValidationErrors = await loadHardErrors(productId);
-    const top = [...candidates].sort(
-      (a, b) => b.searchRelevanceScore - a.searchRelevanceScore,
-    )[0];
+    const rankedCandidates = rankHtsCandidatesByRelevance(candidates);
+    const top = rankedCandidates[0];
+    // Soft "Requires More Information" reviewer hints must not become mandatory
+    // blockers. Understanding gaps remain available for non-exact mismatches.
     const criticalMissingAttributes =
-      ambiguities.length > 0 && (top?.missingAttributes?.length ?? 0) > 0
-        ? [...understandingMissing, ...(top?.missingAttributes ?? [])]
-        : top?.candidateLabel === "requires_more_information"
-          ? (top.missingAttributes ?? [])
-          : [];
+      ambiguities.length > 0 ? understandingMissing : [];
 
     const clientReference = await createClientHtsReferencesService({
       database,
@@ -526,7 +533,7 @@ export function createHtsAutoApprovalService(options?: { database?: Database }) 
       originalHtsCode: original,
       recommendationCompleted: completed,
       recommendationFailed: failed,
-      candidates,
+      candidates: rankedCandidates,
       editionCodes,
       retainedEditionCodes: await loadRetainedCodes(
         normalizeHtsForApproval(original),

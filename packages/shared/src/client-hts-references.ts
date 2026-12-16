@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { normalizeHtsCode } from "./hts";
 
 export const CLIENT_HTS_REFERENCE_DISCLAIMER =
   "Client HTS references are historical client/broker codes used as ranking aids only. They are not legally verified classifications and do not certify an entry.";
@@ -100,7 +101,5 @@ export function normalizeClientCountry(value: string | null | undefined): string
 }
 
 export function normalizeClientHtsDigits(value: string | null | undefined): string | null {
-  if (value == null) return null;
-  const digits = String(value).replace(/[^\d]/g, "");
-  return digits.length > 0 ? digits : null;
+  return normalizeHtsCode(value == null ? value : String(value).trim());
 }

@@ -358,6 +358,34 @@ describe("automatic HTS classification lifecycle", () => {
     expect(result.status).toBe("auto_approved");
   });
 
+  it("does not let soft Requires More Information block Nylon Case exact top match", () => {
+    const editionCodes: AutoApprovalEditionCode[] = [
+      {
+        htsCode: "6305.39.00.00",
+        normalizedCode: "6305390000",
+        classificationLevel: "statistical",
+      },
+    ];
+    const result = evaluateHtsAutoApproval({
+      originalHtsCode: "6305.39.0000",
+      recommendationCompleted: true,
+      candidates: [
+        {
+          htsCode: "6305.39.00.00",
+          searchRelevanceScore: 35,
+          candidateLabel: "requires_more_information",
+          missingAttributes: ["material", "intendedUse"],
+        },
+      ],
+      editionCodes,
+      criticalMissingAttributes: ["material", "intendedUse"],
+      editionId: "edition-active",
+      editionLabel: "HTS lifecycle edition",
+    });
+    expect(result.status).toBe("auto_approved");
+    expect(result.confidence).toBe(35);
+  });
+
   it("requires review when the top recommendation is ambiguous", () => {
     const editionCodes: AutoApprovalEditionCode[] = [
       {

@@ -1,3 +1,5 @@
+import { normalizeHtsCode } from "./hts";
+
 export const HTS_AUTO_APPROVAL_METHOD = "automatic_top_match" as const;
 
 export const HTS_AUTO_APPROVAL_EXPLANATION =
@@ -5,6 +7,50 @@ export const HTS_AUTO_APPROVAL_EXPLANATION =
 
 export const HTS_AUTO_APPROVAL_CLIENT_REF_EXPLANATION =
   "Original HTS code matches ClearEntry's top recommendation and the client HTS reference. Client references are ranking aids only and are not legally verified.";
+
+/**
+ * Shared HTS digit normalization for auto-approval and client references.
+ * Strips punctuation/spaces, preserves leading zeros and the statistical suffix,
+ * and never converts the code to a number.
+ */
+export function normalizeHtsForApproval(
+  value: string | null | undefined,
+): string | null {
+  return normalizeHtsCode(value == null ? value : String(value).trim());
+}
+
+/** Exact same-level match after shared normalization. Prefix equality is not a match. */
+export function htsCodesMatchAtSameLevel(
+  original: string | null | undefined,
+  recommended: string | null | undefined,
+): boolean {
+  const left = normalizeHtsForApproval(original);
+  const right = normalizeHtsForApproval(recommended);
+  if (!left || !right) return false;
+  return left === right;
+}
+
+export interface RankableHtsCandidate {
+  htsCode: string;
+  searchRelevanceScore: number;
+}
+
+/**
+ * Rank candidates the same way the Find HTS Matches UI presents them:
+ * higher search relevance first, then stable HTS digit order for ties.
+ */
+export function rankHtsCandidatesByRelevance<T extends RankableHtsCandidate>(
+  candidates: T[],
+): T[] {
+  return [...candidates].sort((a, b) => {
+    if (b.searchRelevanceScore !== a.searchRelevanceScore) {
+      return b.searchRelevanceScore - a.searchRelevanceScore;
+    }
+    const left = normalizeHtsForApproval(a.htsCode) ?? a.htsCode;
+    const right = normalizeHtsForApproval(b.htsCode) ?? b.htsCode;
+    return left.localeCompare(right);
+  });
+}
 
 export const HTS_AUTO_APPROVAL_STATUSES = [
   "auto_approved",

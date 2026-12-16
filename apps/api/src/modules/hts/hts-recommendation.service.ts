@@ -5,6 +5,7 @@ import {
   bulkHtsRecommendationsSchema,
   confirmHtsRecommendationSchema,
   productClassificationAttributesSchema,
+  rankHtsCandidatesByRelevance,
   requestHtsRecommendationsSchema,
   type HtsBulkRecommendationSummaryRow,
   type HtsProductUnderstandingView,
@@ -370,8 +371,8 @@ export function createHtsRecommendationService(options?: {
       pairs = joined;
     }
 
-    const mappedCandidates: HtsRecommendationCandidate[] = pairs.map(
-      (row) => ({
+    const mappedCandidates: HtsRecommendationCandidate[] = rankHtsCandidatesByRelevance(
+      pairs.map((row) => ({
         id: row.candidate.id,
         recommendationRunId: runId,
         htsEntryId: row.code.id,
@@ -397,7 +398,7 @@ export function createHtsRecommendationService(options?: {
           row.candidate.reviewStatus as HtsRecommendationCandidate["reviewStatus"],
         officialSourceUrl: sourceUrl,
         editionLabel,
-      }),
+      })),
     );
 
     const candidates = mappedCandidates.filter(

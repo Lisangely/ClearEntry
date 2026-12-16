@@ -17,6 +17,7 @@ import {
   evaluateHtsAutoApproval,
   htsCodesMatchAtSameLevel,
   normalizeHtsForApproval,
+  rankHtsCandidatesByRelevance,
   summarizeAutoApprovalBatch,
   type AutoApprovalEditionCode,
 } from "./hts-auto-approval";
@@ -89,6 +90,42 @@ describe("HTS auto-approval rules", () => {
       );
     },
   );
+
+  it("ranks the same first displayed candidate as the approval evaluator", () => {
+    const ranked = rankHtsCandidatesByRelevance([
+      { htsCode: "8471.60.9000", searchRelevanceScore: 28 },
+      { htsCode: "6305.39.00.00", searchRelevanceScore: 35 },
+      { htsCode: "4202.92.4500", searchRelevanceScore: 28 },
+      { htsCode: "6305.39.0000", searchRelevanceScore: 35 },
+    ]);
+    // Same score → stable digit order; both 6305 forms normalize alike and stay top.
+    expect(ranked[0]!.htsCode).toBe("6305.39.00.00");
+    expect(normalizeHtsForApproval(ranked[0]!.htsCode)).toBe(
+      normalizeHtsForApproval(ranked[1]!.htsCode),
+    );
+    const decision = evaluateHtsAutoApproval(
+      baseInput({
+        originalHtsCode: "6305.39.0000",
+        candidates: ranked.map((row) => ({
+          ...row,
+          candidateLabel:
+            normalizeHtsForApproval(row.htsCode) === "6305390000"
+              ? "requires_more_information"
+              : "possible_candidate",
+        })),
+        editionCodes: [
+          ...editionCodes,
+          {
+            htsCode: "6305.39.00.00",
+            normalizedCode: "6305390000",
+            classificationLevel: "statistical",
+          },
+        ],
+      }),
+    );
+    expect(decision.recommendedHtsCode).toBe("6305.39.00.00");
+    expect(decision.status).toBe("auto_approved");
+  });
 
   it("treats punctuation and spaces as the same code", () => {
     expect(htsCodesMatchAtSameLevel("8471.60.8000", "8471608000")).toBe(true);
@@ -255,7 +292,7 @@ describe("HTS auto-approval rules", () => {
     expect(result.evidence).toContain("ambiguous_top_rank");
   });
 
-  it("does not auto-approve when critical information is missing", () => {
+  it("auto-approves an exact unique top match even with soft Requires More Information", () => {
     const result = evaluateHtsAutoApproval(
       baseInput({
         criticalMissingAttributes: ["intended use"],
@@ -269,8 +306,80 @@ describe("HTS auto-approval rules", () => {
         ],
       }),
     );
+    expect(result.status).toBe("auto_approved");
+    expect(result.approved).toBe(true);
+    expect(result.evidence).toContain(
+      "soft_label_requires_more_information_ignored_for_exact_match",
+    );
+  });
+
+  it("auto-approves Nylon Case DOC 6305.39.0000 when top is 6305.39.00.00 at 35 relevance", () => {
+    const nylonEdition: AutoApprovalEditionCode[] = [
+      {
+        htsCode: "6305.39.00.00",
+        normalizedCode: "6305390000",
+        classificationLevel: "statistical",
+      },
+      {
+        htsCode: "6305.39.00",
+        normalizedCode: "63053900",
+        classificationLevel: "tariff_line",
+      },
+    ];
+    expect(normalizeHtsForApproval("6305.39.0000")).toBe("6305390000");
+    expect(normalizeHtsForApproval("6305.39.00.00")).toBe("6305390000");
+    expect(htsCodesMatchAtSameLevel("6305.39.0000", "6305.39.00.00")).toBe(
+      true,
+    );
+
+    const result = evaluateHtsAutoApproval({
+      originalHtsCode: "6305.39.0000",
+      recommendationCompleted: true,
+      candidates: [
+        {
+          htsCode: "6305.39.00.00",
+          searchRelevanceScore: 35,
+          candidateLabel: "requires_more_information",
+          missingAttributes: ["material", "intendedUse"],
+        },
+        {
+          htsCode: "4202.92.4500",
+          searchRelevanceScore: 28,
+          candidateLabel: "possible_candidate",
+        },
+      ],
+      editionCodes: nylonEdition,
+      editionId: "edition-active",
+      editionLabel: "HTS Revision Nylon Case",
+    });
+
+    expect(result.status).toBe("auto_approved");
+    expect(result.approved).toBe(true);
+    expect(result.approvalMethod).toBe("automatic_top_match");
+    expect(result.confidence).toBe(35);
+    expect(result.recommendedHtsCode).toBe("6305.39.00.00");
+    expect(result.evidence).toContain("mandatory_checks_passed");
+    expect(result.evidence).toContain("soft_hint:material");
+    expect(result.evidence).toContain("soft_hint:intendedUse");
+  });
+
+  it("still requires review for soft hints when the top code differs", () => {
+    const result = evaluateHtsAutoApproval(
+      baseInput({
+        criticalMissingAttributes: ["intended use"],
+        candidates: [
+          {
+            htsCode: "8471.60.9000",
+            searchRelevanceScore: 48,
+            candidateLabel: "requires_more_information",
+            missingAttributes: ["intended use"],
+          },
+        ],
+      }),
+    );
     expect(result.status).toBe("needs_review");
     expect(result.approved).toBe(false);
+    expect(result.evidence).toContain("intended use");
   });
 
   it("does not let a matching code bypass mandatory validation errors", () => {
