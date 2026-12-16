@@ -358,7 +358,7 @@ describe("automatic HTS classification lifecycle", () => {
     expect(result.status).toBe("auto_approved");
   });
 
-  it("does not let soft Requires More Information block Nylon Case exact top match", () => {
+  it("does not let soft Requires More Information or generic_other_line block Nylon Case exact top match", () => {
     const editionCodes: AutoApprovalEditionCode[] = [
       {
         htsCode: "6305.39.00.00",
@@ -375,15 +375,20 @@ describe("automatic HTS classification lifecycle", () => {
           searchRelevanceScore: 35,
           candidateLabel: "requires_more_information",
           missingAttributes: ["material", "intendedUse"],
+          conflictFlags: ["generic_other_line"],
         },
       ],
       editionCodes,
       criticalMissingAttributes: ["material", "intendedUse"],
+      classificationConflicts: ["generic_other_line"],
       editionId: "edition-active",
       editionLabel: "HTS lifecycle edition",
     });
     expect(result.status).toBe("auto_approved");
     expect(result.confidence).toBe(35);
+    expect(result.evidence).toContain(
+      "soft_conflict_ignored:generic_other_line",
+    );
   });
 
   it("requires review when the top recommendation is ambiguous", () => {

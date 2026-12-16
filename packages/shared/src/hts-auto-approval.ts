@@ -52,6 +52,22 @@ export function rankHtsCandidatesByRelevance<T extends RankableHtsCandidate>(
   });
 }
 
+/**
+ * Soft retrieval / residual-line flags. These may appear on exact document-hint
+ * matches (for example residual "Other" statistical lines) and must not block
+ * auto-approval when the original uniquely matches the top recommendation.
+ */
+export const HTS_SOFT_CONFLICT_FLAGS = [
+  "generic_other_line",
+  "material_may_not_match_provision_text",
+] as const;
+
+export type HtsSoftConflictFlag = (typeof HTS_SOFT_CONFLICT_FLAGS)[number];
+
+export function isSoftHtsConflictFlag(flag: string): boolean {
+  return (HTS_SOFT_CONFLICT_FLAGS as readonly string[]).includes(flag);
+}
+
 export const HTS_AUTO_APPROVAL_STATUSES = [
   "auto_approved",
   "needs_review",

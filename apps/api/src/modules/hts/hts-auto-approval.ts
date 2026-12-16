@@ -2,13 +2,19 @@ import {
   HTS_AUTO_APPROVAL_CLIENT_REF_EXPLANATION,
   HTS_AUTO_APPROVAL_EXPLANATION,
   htsCodesMatchAtSameLevel,
+  isSoftHtsConflictFlag,
   isValidHtsFormat,
   normalizeHtsForApproval,
   rankHtsCandidatesByRelevance,
   type HtsAutoApprovalStatus,
 } from "@clearentry/shared";
 
-export { htsCodesMatchAtSameLevel, normalizeHtsForApproval, rankHtsCandidatesByRelevance };
+export {
+  htsCodesMatchAtSameLevel,
+  isSoftHtsConflictFlag,
+  normalizeHtsForApproval,
+  rankHtsCandidatesByRelevance,
+};
 
 export interface AutoApprovalCandidate {
   htsCode: string;
@@ -301,10 +307,13 @@ export function evaluateHtsAutoApproval(
     };
   }
 
-  const conflicts = [
-    ...(input.classificationConflicts ?? []),
-    ...(top.conflictFlags ?? []),
-  ].filter(Boolean);
+  const allConflicts = [
+    ...new Set(
+      [...(input.classificationConflicts ?? []), ...(top.conflictFlags ?? [])]
+        .filter(Boolean)
+        .map(String),
+    ),
+  ];
   // Soft labels such as "Requires More Information" and their reviewer hints
   // are not mandatory blockers. Keep them out of the critical set; exact unique
   // top matches must auto-approve when edition/structural checks already passed.
@@ -318,6 +327,11 @@ export function evaluateHtsAutoApproval(
   );
   const exactUniqueTopMatch =
     topInfo.unique && htsCodesMatchAtSameLevel(original, top.htsCode);
+  const softConflicts = allConflicts.filter((flag) => isSoftHtsConflictFlag(flag));
+  const hardConflicts = allConflicts.filter((flag) => !isSoftHtsConflictFlag(flag));
+  // Soft retrieval flags (e.g. residual "Other" lines) never block an exact
+  // unique top match. Hard semantic conflicts still do.
+  const conflicts = exactUniqueTopMatch ? hardConflicts : allConflicts;
 
   if (!topInfo.unique) {
     return {
@@ -428,6 +442,9 @@ export function evaluateHtsAutoApproval(
       "mandatory_checks_passed",
       ...(top.candidateLabel === "requires_more_information"
         ? ["soft_label_requires_more_information_ignored_for_exact_match"]
+        : []),
+      ...(softConflicts.length > 0
+        ? softConflicts.map((flag) => `soft_conflict_ignored:${flag}`)
         : []),
       ...(softReviewerHints.length > 0
         ? softReviewerHints.map((hint) => `soft_hint:${hint}`)
