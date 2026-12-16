@@ -341,6 +341,8 @@ describe("HTS auto-approval rules", () => {
           searchRelevanceScore: 35,
           candidateLabel: "requires_more_information",
           missingAttributes: ["material", "intendedUse"],
+          // Live beta evidence for residual "Other (669)" lines.
+          conflictFlags: ["generic_other_line"],
         },
         {
           htsCode: "4202.92.4500",
@@ -349,6 +351,7 @@ describe("HTS auto-approval rules", () => {
         },
       ],
       editionCodes: nylonEdition,
+      classificationConflicts: ["generic_other_line"],
       editionId: "edition-active",
       editionLabel: "HTS Revision Nylon Case",
     });
@@ -359,8 +362,28 @@ describe("HTS auto-approval rules", () => {
     expect(result.confidence).toBe(35);
     expect(result.recommendedHtsCode).toBe("6305.39.00.00");
     expect(result.evidence).toContain("mandatory_checks_passed");
+    expect(result.evidence).toContain(
+      "soft_conflict_ignored:generic_other_line",
+    );
     expect(result.evidence).toContain("soft_hint:material");
     expect(result.evidence).toContain("soft_hint:intendedUse");
+  });
+
+  it("still blocks hard semantic conflicts even on an exact unique top match", () => {
+    const result = evaluateHtsAutoApproval(
+      baseInput({
+        candidates: [
+          {
+            htsCode: "8471.60.8000",
+            searchRelevanceScore: 35,
+            candidateLabel: "requires_more_information",
+            conflictFlags: ["semantic_incompatible"],
+          },
+        ],
+      }),
+    );
+    expect(result.status).toBe("needs_review");
+    expect(result.evidence).toContain("semantic_incompatible");
   });
 
   it("still requires review for soft hints when the top code differs", () => {
