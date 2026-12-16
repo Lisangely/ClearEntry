@@ -111,7 +111,9 @@ export function ShipmentProductsPanel({
     validationErrors: number;
   } | null>(null);
   const [loadState, setLoadState] = useState<LoadState>("loading");
+  const [htsStatusLoading, setHtsStatusLoading] = useState(false);
   const classificationPollRef = useRef<number | null>(null);
+  const loadGenerationRef = useRef(0);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [formOpen, setFormOpen] = useState(false);
@@ -224,89 +226,131 @@ export function ShipmentProductsPanel({
     return "warning";
   }
 
+  const applyApprovals = useCallback((approvals: HtsAutoApprovalRecord[]) => {
+    const byProduct: Record<string, HtsAutoApprovalRecord> = {};
+    for (const row of approvals) byProduct[row.productId] = row;
+    setAutoApprovalsByProduct(byProduct);
+    if (classificationPollRef.current != null) {
+      window.clearInterval(classificationPollRef.current);
+      classificationPollRef.current = null;
+    }
+    if (!approvalIsProcessing(approvals)) return;
+    classificationPollRef.current = window.setInterval(() => {
+      void listShipmentHtsAutoApprovals(shipment.id)
+        .then((next) => {
+          const mapped: Record<string, HtsAutoApprovalRecord> = {};
+          for (const row of next) mapped[row.productId] = row;
+          setAutoApprovalsByProduct(mapped);
+          if (
+            !approvalIsProcessing(next) &&
+            classificationPollRef.current != null
+          ) {
+            window.clearInterval(classificationPollRef.current);
+            classificationPollRef.current = null;
+          }
+        })
+        .catch(() => undefined);
+    }, 1200);
+  }, [shipment.id]);
+
+  const loadSecondaryHtsState = useCallback(
+    async (generation: number) => {
+      setHtsStatusLoading(true);
+      try {
+        const [complianceResult, validationResult, approvalResult] =
+          await Promise.allSettled([
+            getShipmentComplianceSummary(shipment.id),
+            listShipmentAssignedHtsValidations(shipment.id),
+            listShipmentHtsAutoApprovals(shipment.id),
+          ]);
+        if (generation !== loadGenerationRef.current) return;
+
+        if (complianceResult.status === "fulfilled") {
+          const grouped: Record<string, ProductComplianceWarning[]> = {};
+          for (const warning of complianceResult.value.warnings) {
+            if (warning.outdated) continue;
+            if (
+              warning.status === "resolved" ||
+              warning.status === "not_applicable"
+            ) {
+              continue;
+            }
+            const list = grouped[warning.productId] ?? [];
+            list.push(warning);
+            grouped[warning.productId] = list;
+          }
+          setWarningsByProduct(grouped);
+        } else {
+          setWarningsByProduct({});
+        }
+
+        if (validationResult.status === "fulfilled") {
+          const byProduct: Record<string, HtsAssignedValidationResult> = {};
+          for (const row of validationResult.value) {
+            byProduct[row.productId] = row;
+          }
+          setValidationsByProduct(byProduct);
+        } else {
+          setValidationsByProduct({});
+        }
+
+        if (approvalResult.status === "fulfilled") {
+          applyApprovals(approvalResult.value);
+        } else {
+          setAutoApprovalsByProduct({});
+        }
+
+        // Kick background classification / stale refresh without blocking UI.
+        void prepareShipmentHtsClassification(shipment.id)
+          .then((approvals) => {
+            if (generation !== loadGenerationRef.current) return;
+            applyApprovals(approvals);
+          })
+          .catch(() => undefined)
+          .finally(() => {
+            // One delayed refresh picks up background stale-rule updates.
+            window.setTimeout(() => {
+              if (generation !== loadGenerationRef.current) return;
+              void listShipmentHtsAutoApprovals(shipment.id)
+                .then((next) => {
+                  if (generation !== loadGenerationRef.current) return;
+                  applyApprovals(next);
+                })
+                .catch(() => undefined);
+            }, 2500);
+          });
+      } finally {
+        if (generation === loadGenerationRef.current) {
+          setHtsStatusLoading(false);
+        }
+      }
+    },
+    [applyApprovals, shipment.id],
+  );
+
   const loadProducts = useCallback(async () => {
-    setLoadState("loading");
+    const generation = loadGenerationRef.current + 1;
+    loadGenerationRef.current = generation;
+    // Keep existing rows visible during search/refresh; only block first paint.
+    setLoadState((current) => (current === "ready" ? "ready" : "loading"));
     setError(null);
 
     try {
       const response = await listProducts(shipment.id, search);
+      if (generation !== loadGenerationRef.current) return;
       setProducts(response.data);
       setTotals(response.meta);
       onTotalsChange?.(response.meta);
-      try {
-        const summary = await getShipmentComplianceSummary(shipment.id);
-        const grouped: Record<string, ProductComplianceWarning[]> = {};
-        for (const warning of summary.warnings) {
-          if (warning.outdated) continue;
-          if (
-            warning.status === "resolved" ||
-            warning.status === "not_applicable"
-          ) {
-            continue;
-          }
-          const list = grouped[warning.productId] ?? [];
-          list.push(warning);
-          grouped[warning.productId] = list;
-        }
-        setWarningsByProduct(grouped);
-      } catch {
-        setWarningsByProduct({});
-      }
-      try {
-        const validations = await listShipmentAssignedHtsValidations(
-          shipment.id,
-        );
-        const byProduct: Record<string, HtsAssignedValidationResult> = {};
-        for (const row of validations) {
-          byProduct[row.productId] = row;
-        }
-        setValidationsByProduct(byProduct);
-      } catch {
-        setValidationsByProduct({});
-      }
-      try {
-        let approvals: HtsAutoApprovalRecord[] = [];
-        try {
-          approvals = await prepareShipmentHtsClassification(shipment.id);
-        } catch {
-          approvals = await listShipmentHtsAutoApprovals(shipment.id);
-        }
-        const byProduct: Record<string, HtsAutoApprovalRecord> = {};
-        for (const row of approvals) byProduct[row.productId] = row;
-        setAutoApprovalsByProduct(byProduct);
-        if (classificationPollRef.current != null) {
-          window.clearInterval(classificationPollRef.current);
-          classificationPollRef.current = null;
-        }
-        if (approvalIsProcessing(approvals)) {
-          classificationPollRef.current = window.setInterval(() => {
-            void listShipmentHtsAutoApprovals(shipment.id)
-              .then((next) => {
-                const mapped: Record<string, HtsAutoApprovalRecord> = {};
-                for (const row of next) mapped[row.productId] = row;
-                setAutoApprovalsByProduct(mapped);
-                if (
-                  !approvalIsProcessing(next) &&
-                  classificationPollRef.current != null
-                ) {
-                  window.clearInterval(classificationPollRef.current);
-                  classificationPollRef.current = null;
-                }
-              })
-              .catch(() => undefined);
-          }, 1200);
-        }
-      } catch {
-        setAutoApprovalsByProduct({});
-      }
       setLoadState("ready");
+      void loadSecondaryHtsState(generation);
     } catch (err) {
+      if (generation !== loadGenerationRef.current) return;
       const message =
         err instanceof ApiError ? err.message : "Unable to load products";
       setError(message);
       setLoadState("error");
     }
-  }, [shipment.id, search, onTotalsChange]);
+  }, [shipment.id, search, onTotalsChange, loadSecondaryHtsState]);
 
   useEffect(() => {
     const handle = window.setTimeout(() => {
@@ -957,6 +1001,12 @@ export function ShipmentProductsPanel({
             <div className="rounded-xl border border-border bg-muted/20 px-6 py-14">
               <LoadingIndicator label="Loading products" />
             </div>
+          ) : null}
+
+          {loadState === "ready" && htsStatusLoading ? (
+            <p className="text-xs text-muted-foreground">
+              Updating HTS statuses…
+            </p>
           ) : null}
 
           {loadState === "error" ? (

@@ -323,15 +323,14 @@ export function createHtsRoutes(
     "/shipments/:shipmentId/hts-auto-approvals/prepare",
     async (context) => {
       const shipmentId = context.req.param("shipmentId");
-      const { classifyShipmentProducts } = await import(
-        "./hts-import-classification"
-      );
-      try {
-        await classifyShipmentProducts(shipmentId);
-      } catch {
-        // Product load must still show the persisted status if generation fails.
-      }
+      // Always return persisted statuses first. Classification / stale-rule
+      // refresh must not block the Products table.
       const result = await autoApprovalService.listForShipment(shipmentId);
+      void import("./hts-import-classification")
+        .then(({ classifyShipmentProducts }) =>
+          classifyShipmentProducts(shipmentId),
+        )
+        .catch(() => undefined);
       return context.json(result);
     },
   );
