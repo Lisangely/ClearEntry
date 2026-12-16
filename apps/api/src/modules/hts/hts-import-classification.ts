@@ -26,7 +26,8 @@ import {
 const PENDING_EVIDENCE = "classification_pending";
 const CHECKING_EVIDENCE = "classification_checking";
 const FAILED_EVIDENCE = "recommendation_generation_failed";
-const CONCURRENCY = 2;
+/** Keep at 1 on Free tier — parallel recommends double peak HTS index RAM. */
+const CONCURRENCY = 1;
 
 type ClassifiableProduct = {
   id: string;

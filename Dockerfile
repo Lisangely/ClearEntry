@@ -58,6 +58,9 @@ ENV HOST=0.0.0.0
 ENV PORT=3001
 ENV SERVE_WEB=true
 ENV APP_CHANNEL=beta
+# Free Web Service ~512Mi: raise V8 old-space above the ~256Mi default so
+# Find Matches can hold one USITC edition index without immediate OOM/502.
+ENV NODE_OPTIONS=--max-old-space-size=420
 # Default Dockerfile hints; Render dashboard env overrides for Free smoke.
 ENV DATABASE_PROVIDER=sqlite
 ENV STORAGE_PROVIDER=local
