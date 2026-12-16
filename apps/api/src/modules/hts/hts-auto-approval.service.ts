@@ -527,6 +527,7 @@ export function createHtsAutoApprovalService(options?: { database?: Database }) 
       productName:
         product.productName || product.description || product.sku,
       countryOfOrigin: product.countryOfOrigin,
+      productCode: product.sku,
     });
 
     const decision = evaluateHtsAutoApproval({

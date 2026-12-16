@@ -535,6 +535,7 @@ export function createHtsRecommendationService(options?: {
         product.description ||
         product.sku,
       countryOfOrigin: product.countryOfOrigin,
+      productCode: product.sku,
     });
     const clientHtsHint = clientReference?.normalizedReferenceHts ?? null;
     const ranked = rankHtsCandidates({
@@ -549,6 +550,17 @@ export function createHtsRecommendationService(options?: {
       documentHtsHint,
       clientHtsHint,
     });
+    if (clientReference?.sourceLabel) {
+      const label = clientReference.sourceLabel;
+      for (const candidate of [
+        ...ranked.recommended,
+        ...ranked.otherSearchResults,
+      ]) {
+        candidate.matchingAttributes = candidate.matchingAttributes.map((attr) =>
+          attr === "client_hts_reference" ? label : attr,
+        );
+      }
+    }
     const { recommended, otherSearchResults, questions, understanding } =
       ranked;
 

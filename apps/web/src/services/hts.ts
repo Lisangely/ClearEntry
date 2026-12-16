@@ -596,3 +596,106 @@ export async function overrideProductHtsAutoApproval(
     { method: "POST", body: JSON.stringify({ reason: reason ?? null }) },
   );
 }
+
+export type ClientHtsCompanyMapping = {
+  status: "matched" | "ambiguous" | "not_found";
+  query: string;
+  matchedCompanyId: string | null;
+  matchedCompanyName: string | null;
+  matchedCompanyCode: string | null;
+  candidates: Array<{ id: string; name: string; code: string }>;
+  message: string;
+};
+
+export type ClientHtsImportPreview = {
+  mapping: ClientHtsCompanyMapping;
+  summary: {
+    accepted: number;
+    excluded: number;
+    duplicates: number;
+    flagged: number;
+    totalSourceRows: number;
+    productLineRows: number;
+    sourceLabel: string;
+    disclaimer: string;
+  };
+  acceptedSample: Array<Record<string, unknown>>;
+  excludedSample: Array<Record<string, unknown>>;
+  duplicateSample: Array<Record<string, unknown>>;
+  flaggedSample: Array<Record<string, unknown>>;
+  applyRequested: boolean;
+  applied: boolean;
+  blockedReason: string | null;
+  disclaimer: string;
+};
+
+export async function mapClientHtsCompany(params: {
+  clientKey?: "db_imports" | "jt_computers" | "generic";
+  query?: string;
+}) {
+  const query = new URLSearchParams();
+  query.set("clientKey", params.clientKey ?? "db_imports");
+  if (params.query) query.set("query", params.query);
+  const response = await apiRequest<{ data: ClientHtsCompanyMapping }>(
+    `/api/client-hts-references/map-company?${query.toString()}`,
+  );
+  return response.data;
+}
+
+export async function listClientHtsReferences(companyId: string) {
+  const query = new URLSearchParams({ companyId });
+  return apiRequest<{
+    data: Array<Record<string, unknown>>;
+    meta: { disclaimer: string };
+  }>(`/api/client-hts-references?${query.toString()}`);
+}
+
+export async function previewClientHtsWorkbook(input: {
+  file: File;
+  clientKey?: "db_imports" | "jt_computers" | "generic";
+  companyId?: string;
+  sourceLabel?: string;
+}) {
+  const form = new FormData();
+  form.set("file", input.file);
+  form.set("clientKey", input.clientKey ?? "db_imports");
+  if (input.companyId) form.set("companyId", input.companyId);
+  if (input.sourceLabel) form.set("sourceLabel", input.sourceLabel);
+  const response = await authorizedFetch("/api/client-hts-references/preview", {
+    method: "POST",
+    body: form,
+  });
+  if (!response.ok) {
+    const payload = (await response.json().catch(() => null)) as {
+      error?: string;
+    } | null;
+    throw new Error(payload?.error ?? `Preview failed (${response.status})`);
+  }
+  const payload = (await response.json()) as { data: ClientHtsImportPreview };
+  return payload.data;
+}
+
+export async function importClientHtsWorkbook(input: {
+  file: File;
+  clientKey?: "db_imports" | "jt_computers" | "generic";
+  companyId: string;
+  sourceLabel?: string;
+}) {
+  const form = new FormData();
+  form.set("file", input.file);
+  form.set("clientKey", input.clientKey ?? "db_imports");
+  form.set("companyId", input.companyId);
+  if (input.sourceLabel) form.set("sourceLabel", input.sourceLabel);
+  const response = await authorizedFetch("/api/client-hts-references/import", {
+    method: "POST",
+    body: form,
+  });
+  const payload = (await response.json().catch(() => null)) as {
+    error?: string;
+    data?: Record<string, unknown>;
+  } | null;
+  if (!response.ok) {
+    throw new Error(payload?.error ?? `Import failed (${response.status})`);
+  }
+  return payload?.data ?? {};
+}

@@ -1,0 +1,203 @@
+{
+  "sourceLabel": "DB Imports Historical Reference",
+  "disclaimer": "Historical client/broker codes for ranking aids only. Not legally verified. USMCA source columns are never used for auto-approval.",
+  "expected": {
+    "accepted": 88,
+    "excluded": 9,
+    "duplicates": 7,
+    "flagged": 0,
+    "productLineRows": 95,
+    "notes": "Rows 97-106 are totals/skids; blank padding rows (e.g. 102) are skipped and not imported. 95 product lines dedupe to 88 unique product-code+HTS references."
+  },
+  "keyExamples": [
+    {
+      "sourceRowNumber": 2,
+      "productName": "Tuxedo set - Tuxedo Set BLACK Case",
+      "countryOfOrigin": "CA",
+      "productCode": "Jset057",
+      "referenceHtsCode": "8205.59.5560",
+      "componentContents": "1 of 2",
+      "usmcaCompliant": "YES"
+    },
+    {
+      "sourceRowNumber": 3,
+      "productName": "Nylon Case",
+      "countryOfOrigin": "CN",
+      "productCode": "casecn2tuxblk",
+      "referenceHtsCode": "6305.39.0000",
+      "componentContents": "2 of 2",
+      "usmcaCompliant": "NO"
+    },
+    {
+      "sourceRowNumber": 5,
+      "productName": "Nylon Case",
+      "countryOfOrigin": "CN",
+      "productCode": "casecn3wizmon",
+      "referenceHtsCode": "6305.39.0000",
+      "componentContents": "2 of 2",
+      "usmcaCompliant": "NO"
+    },
+    {
+      "sourceRowNumber": 10,
+      "productName": "Sparrows Night School - Night School Right Handed User",
+      "countryOfOrigin": "CA",
+      "productCode": "NightSchool",
+      "referenceHtsCode": "8205.59.5560",
+      "componentContents": "1 of 3",
+      "usmcaCompliant": "YES"
+    },
+    {
+      "sourceRowNumber": 11,
+      "productName": "Nylon Case",
+      "countryOfOrigin": "CN",
+      "productCode": "casecn6nstux",
+      "referenceHtsCode": "6305.39.0000",
+      "componentContents": "2 of 3",
+      "usmcaCompliant": "NO"
+    },
+    {
+      "sourceRowNumber": 12,
+      "productName": "Lock Parts",
+      "countryOfOrigin": "CN",
+      "productCode": "Lock Parts",
+      "referenceHtsCode": "8301.60.0010",
+      "componentContents": "3 of 3",
+      "usmcaCompliant": "NO"
+    },
+    {
+      "sourceRowNumber": 13,
+      "productName": "Night School Tuxedo Edition - Night School Tux Left Handed User",
+      "countryOfOrigin": "CA",
+      "productCode": "KNIGHTSCHOOLTUXL",
+      "referenceHtsCode": "8205.59.5560",
+      "componentContents": "1 of 3",
+      "usmcaCompliant": "YES"
+    },
+    {
+      "sourceRowNumber": 14,
+      "productName": "Nylon Case",
+      "countryOfOrigin": "CN",
+      "productCode": "casecn6nstux",
+      "referenceHtsCode": "6305.39.0000",
+      "componentContents": "2 of 3",
+      "usmcaCompliant": "NO"
+    },
+    {
+      "sourceRowNumber": 15,
+      "productName": "Lock Parts",
+      "countryOfOrigin": "CN",
+      "productCode": "Lock Parts",
+      "referenceHtsCode": "8301.60.0010",
+      "componentContents": "3 of 3",
+      "usmcaCompliant": "NO"
+    },
+    {
+      "sourceRowNumber": 16,
+      "productName": "Sparrows Night School - Night School Left Handed User",
+      "countryOfOrigin": "CA",
+      "productCode": "KNIGHTSCHOOLL",
+      "referenceHtsCode": "8205.59.5560",
+      "componentContents": "1 of 3",
+      "usmcaCompliant": "YES"
+    },
+    {
+      "sourceRowNumber": 17,
+      "productName": "Nylon Case",
+      "countryOfOrigin": "CN",
+      "productCode": "casecn6nstux",
+      "referenceHtsCode": "6305.39.0000",
+      "componentContents": "2 of 3",
+      "usmcaCompliant": "NO"
+    },
+    {
+      "sourceRowNumber": 18,
+      "productName": "Lock Parts",
+      "countryOfOrigin": "CN",
+      "productCode": "Lock Parts",
+      "referenceHtsCode": "8301.60.0010",
+      "componentContents": "3 of 3",
+      "usmcaCompliant": "NO"
+    },
+    {
+      "sourceRowNumber": 22,
+      "productName": "Nylon Case",
+      "countryOfOrigin": "CN",
+      "productCode": "casecn2",
+      "referenceHtsCode": "6305.39.0000",
+      "componentContents": "2 of 2",
+      "usmcaCompliant": "NO"
+    },
+    {
+      "sourceRowNumber": 25,
+      "productName": "Nylon Case",
+      "countryOfOrigin": "CN",
+      "productCode": "casecn2",
+      "referenceHtsCode": "6305.39.0000",
+      "componentContents": "2 of 2",
+      "usmcaCompliant": "NO"
+    },
+    {
+      "sourceRowNumber": 41,
+      "productName": "Nylon Case",
+      "countryOfOrigin": "CN",
+      "productCode": "casecn2tuxcb",
+      "referenceHtsCode": "6305.39.0000",
+      "componentContents": "2 of 2",
+      "usmcaCompliant": "NO"
+    },
+    {
+      "sourceRowNumber": 47,
+      "productName": "Kick Start - Just the Kick Start Set",
+      "countryOfOrigin": "CA",
+      "productCode": "QKICK",
+      "referenceHtsCode": "8205.59.5560",
+      "componentContents": "1 of 2",
+      "usmcaCompliant": "YES"
+    },
+    {
+      "sourceRowNumber": 48,
+      "productName": "Nylon Case",
+      "countryOfOrigin": "CN",
+      "productCode": "casecn11",
+      "referenceHtsCode": "6305.39.0000",
+      "componentContents": "2 of 2",
+      "usmcaCompliant": "NO"
+    },
+    {
+      "sourceRowNumber": 65,
+      "productName": "Nylon Case",
+      "countryOfOrigin": "CN",
+      "productCode": "casecn2eodfullb",
+      "referenceHtsCode": "6305.39.0000",
+      "componentContents": "2 of 2",
+      "usmcaCompliant": "NO"
+    },
+    {
+      "sourceRowNumber": 77,
+      "productName": "Nylon Case",
+      "countryOfOrigin": "CN",
+      "productCode": "casecn2",
+      "referenceHtsCode": "6305.39.0000",
+      "componentContents": "2 of 2",
+      "usmcaCompliant": "NO"
+    },
+    {
+      "sourceRowNumber": 84,
+      "productName": "Nylon Case",
+      "countryOfOrigin": "CN",
+      "productCode": "casecn2",
+      "referenceHtsCode": "6305.39.0000",
+      "componentContents": "2 of 2",
+      "usmcaCompliant": "NO"
+    },
+    {
+      "sourceRowNumber": 96,
+      "productName": "Killermaru Wrenches B",
+      "countryOfOrigin": "CN",
+      "productCode": "RT6WRENKM",
+      "referenceHtsCode": "8205.59.5560",
+      "componentContents": "1 of 1",
+      "usmcaCompliant": "NO"
+    }
+  ]
+}

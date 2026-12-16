@@ -12,10 +12,20 @@ import type {
   AiExtractionSettings,
   BugReport,
   BugReportStatus,
+  Company,
   HtsEdition,
 } from "@clearentry/shared";
 import { getAiExtractionSettings } from "@/services/extractions";
-import { importHtsReference, listHtsEditions } from "@/services/hts";
+import { listCompanies } from "@/services/companies";
+import {
+  importClientHtsWorkbook,
+  importHtsReference,
+  listHtsEditions,
+  mapClientHtsCompany,
+  previewClientHtsWorkbook,
+  type ClientHtsCompanyMapping,
+  type ClientHtsImportPreview,
+} from "@/services/hts";
 import { listBugReports, updateBugReport } from "@/services/bug-reports";
 
 const BUG_STATUSES: BugReportStatus[] = [
@@ -46,6 +56,20 @@ export function SettingsPage() {
   );
   const [importToken, setImportToken] = useState("local-hts-import");
   const [importing, setImporting] = useState(false);
+  const [companies, setCompanies] = useState<Company[]>([]);
+  const [clientRefFile, setClientRefFile] = useState<File | null>(null);
+  const [clientRefCompanyId, setClientRefCompanyId] = useState("");
+  const [clientRefKey, setClientRefKey] = useState<
+    "db_imports" | "jt_computers"
+  >("db_imports");
+  const [clientRefSourceLabel, setClientRefSourceLabel] = useState(
+    "DB Imports Historical Reference",
+  );
+  const [clientRefPreview, setClientRefPreview] =
+    useState<ClientHtsImportPreview | null>(null);
+  const [clientRefMapping, setClientRefMapping] =
+    useState<ClientHtsCompanyMapping | null>(null);
+  const [clientRefBusy, setClientRefBusy] = useState(false);
 
   async function refreshEditions() {
     try {
@@ -78,6 +102,17 @@ export function SettingsPage() {
     void getAiExtractionSettings()
       .then(setAiSettings)
       .catch(() => setAiSettings(null));
+    void listCompanies({ status: "active" })
+      .then((rows) => {
+        setCompanies(rows);
+        if (rows[0] && !clientRefCompanyId) {
+          setClientRefCompanyId(rows[0].id);
+        }
+      })
+      .catch(() => setCompanies([]));
+    void mapClientHtsCompany({ clientKey: "db_imports" })
+      .then(setClientRefMapping)
+      .catch(() => setClientRefMapping(null));
   }, []);
 
   async function handleImport() {
@@ -387,6 +422,184 @@ export function SettingsPage() {
           require paid APIs. Vision AI remains off unless AI_EXTRACTION_ENABLED and
           AI_API_KEY are set in apps/api/.env.
         </p>
+      </FormLayout>
+
+      <FormLayout
+        title="Client historical HTS references"
+        description="Preview and import company-scoped historical client/broker codes (ranking aids only). Never treated as legal rulings. Does not create shipments."
+      >
+        <p className="text-sm text-muted-foreground">
+          Reuses the existing client HTS reference library. USMCA columns are
+          recorded for audit only and never auto-approve. Manual product
+          approvals are never overwritten.
+        </p>
+        <FormField label="Client workbook" htmlFor="client-hts-key">
+          <select
+            id="client-hts-key"
+            className="h-9 w-full rounded-lg border border-input bg-transparent px-3 text-sm"
+            value={clientRefKey}
+            onChange={(event) => {
+              const next = event.target.value as "db_imports" | "jt_computers";
+              setClientRefKey(next);
+              setClientRefSourceLabel(
+                next === "db_imports"
+                  ? "DB Imports Historical Reference"
+                  : "JT Computers Historical Reference",
+              );
+              setClientRefPreview(null);
+              void mapClientHtsCompany({ clientKey: next })
+                .then(setClientRefMapping)
+                .catch(() => setClientRefMapping(null));
+            }}
+          >
+            <option value="db_imports">DB Imports</option>
+            <option value="jt_computers">JT Computers</option>
+          </select>
+        </FormField>
+        <FormField label="Company" htmlFor="client-hts-company">
+          <select
+            id="client-hts-company"
+            className="h-9 w-full rounded-lg border border-input bg-transparent px-3 text-sm"
+            value={clientRefCompanyId}
+            onChange={(event) => setClientRefCompanyId(event.target.value)}
+          >
+            <option value="">Select company…</option>
+            {companies.map((company) => (
+              <option key={company.id} value={company.id}>
+                {company.name} ({company.code})
+              </option>
+            ))}
+          </select>
+        </FormField>
+        <FormField label="Source label" htmlFor="client-hts-source-label">
+          <Input
+            id="client-hts-source-label"
+            value={clientRefSourceLabel}
+            onChange={(event) => setClientRefSourceLabel(event.target.value)}
+          />
+        </FormField>
+        <FormField label="Workbook (.xlsx)" htmlFor="client-hts-file">
+          <Input
+            id="client-hts-file"
+            type="file"
+            accept=".xlsx,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            onChange={(event) =>
+              setClientRefFile(event.target.files?.[0] ?? null)
+            }
+          />
+        </FormField>
+        {clientRefMapping ? (
+          <div className="rounded-lg border border-border px-3 py-3 text-sm">
+            <p className="font-medium text-foreground">
+              Auto-mapping: {clientRefMapping.status}
+            </p>
+            <p className="text-muted-foreground">{clientRefMapping.message}</p>
+            {clientRefMapping.candidates.length > 0 ? (
+              <ul className="mt-2 list-disc pl-5 text-muted-foreground">
+                {clientRefMapping.candidates.map((candidate) => (
+                  <li key={candidate.id}>
+                    {candidate.name} ({candidate.code}) · {candidate.id}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </div>
+        ) : null}
+        <div className="flex flex-wrap gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            disabled={clientRefBusy || !clientRefFile}
+            onClick={() => {
+              if (!clientRefFile) return;
+              setClientRefBusy(true);
+              void previewClientHtsWorkbook({
+                file: clientRefFile,
+                clientKey: clientRefKey,
+                companyId: clientRefCompanyId || undefined,
+                sourceLabel: clientRefSourceLabel,
+              })
+                .then((preview) => {
+                  setClientRefPreview(preview);
+                  setClientRefMapping(preview.mapping);
+                  pushToast({
+                    tone: "success",
+                    title: "Preview ready",
+                    description: `Accepted ${preview.summary.accepted} · excluded ${preview.summary.excluded} · duplicates ${preview.summary.duplicates} · flagged ${preview.summary.flagged}`,
+                  });
+                })
+                .catch((error: unknown) => {
+                  pushToast({
+                    tone: "error",
+                    title: "Preview failed",
+                    description:
+                      error instanceof Error
+                        ? error.message
+                        : "Unable to preview workbook",
+                  });
+                })
+                .finally(() => setClientRefBusy(false));
+            }}
+          >
+            {clientRefBusy ? "Working…" : "Preview import"}
+          </Button>
+          <Button
+            type="button"
+            disabled={clientRefBusy || !clientRefFile || !clientRefCompanyId}
+            onClick={() => {
+              if (!clientRefFile || !clientRefCompanyId) return;
+              setClientRefBusy(true);
+              void importClientHtsWorkbook({
+                file: clientRefFile,
+                clientKey: clientRefKey,
+                companyId: clientRefCompanyId,
+                sourceLabel: clientRefSourceLabel,
+              })
+                .then((result) => {
+                  const summary = result.summary as
+                    | ClientHtsImportPreview["summary"]
+                    | undefined;
+                  pushToast({
+                    tone: "success",
+                    title: "Client references imported",
+                    description: summary
+                      ? `Accepted ${summary.accepted} · excluded ${summary.excluded} · duplicates ${summary.duplicates} · flagged ${summary.flagged}`
+                      : "Import completed",
+                  });
+                })
+                .catch((error: unknown) => {
+                  pushToast({
+                    tone: "error",
+                    title: "Import blocked or failed",
+                    description:
+                      error instanceof Error
+                        ? error.message
+                        : "Unable to import references",
+                  });
+                })
+                .finally(() => setClientRefBusy(false));
+            }}
+          >
+            Import to selected company
+          </Button>
+        </div>
+        {clientRefPreview ? (
+          <div className="rounded-lg border border-border px-3 py-3 text-sm">
+            <p className="font-medium text-foreground">
+              Preview · {clientRefPreview.summary.sourceLabel}
+            </p>
+            <p className="text-muted-foreground">
+              Accepted {clientRefPreview.summary.accepted} · excluded{" "}
+              {clientRefPreview.summary.excluded} · in-file duplicates{" "}
+              {clientRefPreview.summary.duplicates} · flagged{" "}
+              {clientRefPreview.summary.flagged} · product lines{" "}
+              {clientRefPreview.summary.productLineRows}
+            </p>
+            <p className="mt-2 text-xs text-muted-foreground">
+              {clientRefPreview.disclaimer}
+            </p>
+          </div>
+        ) : null}
       </FormLayout>
 
       <FormLayout

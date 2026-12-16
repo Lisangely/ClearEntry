@@ -11,7 +11,9 @@ import {
   requestHtsRecommendationsSchema,
   saveVerifiedFromConfirmationSchema,
   searchCbpRulingsSchema,
+  CLIENT_HTS_REFERENCE_DISCLAIMER,
   confirmProductWebResearchSchema,
+  importClientHtsReferencesSchema,
   rejectProductWebResearchSchema,
   requestProductWebResearchSchema,
   searchVerifiedClassificationsSchema,
@@ -64,6 +66,10 @@ import {
   createHtsAutoApprovalService,
   htsAutoApprovalService as defaultAutoApprovalService,
 } from "./hts-auto-approval.service";
+import {
+  createClientHtsReferencesService,
+  clientHtsReferencesService as defaultClientHtsReferencesService,
+} from "./client-hts-references.service";
 
 function readOptionalFormString(value: unknown) {
   if (value == null) return null;
@@ -149,6 +155,9 @@ export function createHtsRoutes(
   autoApprovalService: ReturnType<
     typeof createHtsAutoApprovalService
   > = defaultAutoApprovalService,
+  clientHtsService: ReturnType<
+    typeof createClientHtsReferencesService
+  > = defaultClientHtsReferencesService,
 ) {
   const routes = new Hono();
 
@@ -767,6 +776,142 @@ export function createHtsRoutes(
     },
   );
 
+  routes.get("/client-hts-references", async (context) => {
+    const companyId = context.req.query("companyId");
+    if (!companyId?.trim()) {
+      return context.json(
+        { error: "companyId query parameter is required" },
+        400,
+      );
+    }
+    const data = await clientHtsService.listForCompany(companyId.trim());
+    return context.json({
+      data,
+      meta: { disclaimer: CLIENT_HTS_REFERENCE_DISCLAIMER },
+    });
+  });
+
+  routes.get("/client-hts-references/map-company", async (context) => {
+    const clientKey = (context.req.query("clientKey") ?? "db_imports") as
+      | "db_imports"
+      | "jt_computers"
+      | "generic";
+    const query = context.req.query("query") ?? undefined;
+    const mapping = await clientHtsService.mapClientCompany(clientKey, query);
+    return context.json({ data: mapping });
+  });
+
+  routes.post("/client-hts-references/preview", async (context) => {
+    const body = await context.req.parseBody();
+    const file = body.file;
+    if (!(file instanceof File)) {
+      return context.json(
+        { error: "Multipart field 'file' with a client workbook is required" },
+        400,
+      );
+    }
+    const clientKeyRaw = String(body.clientKey ?? "db_imports");
+    const clientKey =
+      clientKeyRaw === "jt_computers" || clientKeyRaw === "generic"
+        ? clientKeyRaw
+        : "db_imports";
+    const companyId = readOptionalFormString(body.companyId);
+    const sourceLabel = readOptionalFormString(body.sourceLabel);
+    const apply = String(body.apply ?? "false") === "true";
+    const buffer = Buffer.from(await file.arrayBuffer());
+    const result = await clientHtsService.previewAndOptionallyImport({
+      buffer,
+      clientKey,
+      companyId,
+      sourceLabel,
+      apply: false,
+    });
+    return context.json({
+      data: {
+        mapping: result.mapping,
+        summary: result.preview.summary,
+        acceptedSample: result.preview.acceptedRows.slice(0, 25),
+        excludedSample: result.preview.excluded.slice(0, 15),
+        duplicateSample: result.preview.duplicates.slice(0, 15),
+        flaggedSample: result.preview.flagged.slice(0, 15),
+        applyRequested: apply,
+        applied: false,
+        blockedReason: apply
+          ? "Preview endpoint never applies imports. Use POST /api/client-hts-references/import."
+          : null,
+        disclaimer: CLIENT_HTS_REFERENCE_DISCLAIMER,
+      },
+    });
+  });
+
+  routes.post("/client-hts-references/import", async (context) => {
+    const contentType = context.req.header("content-type") ?? "";
+    if (contentType.includes("application/json")) {
+      const body = parseOrThrow(
+        importClientHtsReferencesSchema.safeParse(await context.req.json()),
+      );
+      const result = await clientHtsService.importReferences(body);
+      return context.json(
+        {
+          data: result,
+          meta: { disclaimer: CLIENT_HTS_REFERENCE_DISCLAIMER },
+        },
+        201,
+      );
+    }
+
+    const body = await context.req.parseBody();
+    const file = body.file;
+    if (!(file instanceof File)) {
+      return context.json(
+        {
+          error:
+            "Multipart field 'file' or JSON rows payload is required for client HTS reference import",
+        },
+        400,
+      );
+    }
+    const clientKeyRaw = String(body.clientKey ?? "db_imports");
+    const clientKey =
+      clientKeyRaw === "jt_computers" || clientKeyRaw === "generic"
+        ? clientKeyRaw
+        : "db_imports";
+    const companyId = readOptionalFormString(body.companyId);
+    const sourceLabel = readOptionalFormString(body.sourceLabel);
+    const buffer = Buffer.from(await file.arrayBuffer());
+    const result = await clientHtsService.previewAndOptionallyImport({
+      buffer,
+      clientKey,
+      companyId,
+      sourceLabel,
+      apply: true,
+    });
+    if (!result.applied) {
+      return context.json(
+        {
+          error: result.blockedReason ?? "Import was blocked",
+          data: {
+            mapping: result.mapping,
+            summary: result.preview.summary,
+            disclaimer: CLIENT_HTS_REFERENCE_DISCLAIMER,
+          },
+        },
+        409,
+      );
+    }
+    return context.json(
+      {
+        data: {
+          mapping: result.mapping,
+          summary: result.preview.summary,
+          importResult: result.importResult,
+          disclaimer: CLIENT_HTS_REFERENCE_DISCLAIMER,
+        },
+      },
+      201,
+    );
+  });
+
   return routes;
 }
 
@@ -785,5 +930,6 @@ export function createHtsRoutesWithDb(database: Database) {
     createProductWebResearchService({ database }),
     createHtsAssignedValidationService({ database }),
     createHtsAutoApprovalService({ database }),
+    createClientHtsReferencesService({ database }),
   );
 }
