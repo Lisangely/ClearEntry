@@ -39,6 +39,7 @@ export const htsAutoApprovals = sqliteTable(
     explanation: text("explanation").notNull(),
     evidenceJson: text("evidence_json").notNull().default("[]"),
     recommendationRunId: text("recommendation_run_id"),
+    ruleVersion: text("rule_version"),
     manualApprovalPreserved: integer("manual_approval_preserved", {
       mode: "boolean",
     })
@@ -57,6 +58,7 @@ export const htsAutoApprovals = sqliteTable(
   (table) => [
     uniqueIndex("hts_auto_approvals_product_uidx").on(table.productId),
     index("hts_auto_approvals_shipment_id_idx").on(table.shipmentId),
+    index("hts_auto_approvals_rule_version_idx").on(table.ruleVersion),
   ],
 );
 

@@ -187,6 +187,7 @@ async function writeStatus(
       recommendationRunId: input.force
         ? null
         : (existing?.recommendationRunId ?? null),
+      ruleVersion: input.force ? null : (existing?.ruleVersion ?? null),
       manualApprovalPreserved: false,
       overridden: false,
       createdAt: existing?.createdAt ?? now,
@@ -628,6 +629,17 @@ export async function classifyShipmentProducts(
     await enqueueProductClassification(unfinished, database);
   }
   await resumeShipmentClassificationJobs(shipmentId, database);
+  // Re-apply the current centralized auto-approval rule to completed
+  // recommendations that are still Needs Review under a stale rule version.
+  // This does not regenerate HTS matches or invent codes.
+  try {
+    const { reevaluateStaleApprovalsForShipment } = await import(
+      "./hts-auto-approval-reconciliation"
+    );
+    await reevaluateStaleApprovalsForShipment(shipmentId, database);
+  } catch {
+    // Product table load must still succeed if reconciliation refresh fails.
+  }
 }
 
 export async function resumeShipmentClassificationJobs(

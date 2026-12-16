@@ -2,6 +2,16 @@ import { normalizeHtsCode } from "./hts";
 
 export const HTS_AUTO_APPROVAL_METHOD = "automatic_top_match" as const;
 
+/**
+ * Bump when auto-approval eligibility rules change so existing Needs Review
+ * rows can be reconciled without re-running the search engine on every page view.
+ * v2: soft Requires More Information labels and soft conflict flags
+ * (generic_other_line, material_may_not_match_provision_text) do not block an
+ * exact unique top match after shared digit normalization.
+ */
+export const HTS_AUTO_APPROVAL_RULE_VERSION =
+  "exact-top-match-soft-signals-v2" as const;
+
 export const HTS_AUTO_APPROVAL_EXPLANATION =
   "Original HTS code matches ClearEntry's top recommendation and passed mandatory validation checks.";
 
@@ -121,6 +131,7 @@ export interface HtsAutoApprovalRecord {
   explanation: string;
   evidence: string[];
   recommendationRunId: string | null;
+  ruleVersion: string | null;
   manualApprovalPreserved: boolean;
   overridden: boolean;
   createdAt: string;

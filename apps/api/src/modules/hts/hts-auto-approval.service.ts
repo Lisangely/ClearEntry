@@ -4,6 +4,7 @@ import type {
   HtsRecommendationRun,
   ProductClassificationAttributes,
 } from "@clearentry/shared";
+import { HTS_AUTO_APPROVAL_RULE_VERSION } from "@clearentry/shared";
 import { desc, eq } from "drizzle-orm";
 import type { Database } from "../../database/client";
 import { db as defaultDb } from "../../database/client";
@@ -391,8 +392,14 @@ export function createHtsAutoApprovalService(options?: { database?: Database }) 
         editionId: input.editionId,
         editionLabel: input.editionLabel,
         explanation: input.decision.explanation,
-        evidence: input.decision.evidence,
+        evidence: [
+          ...input.decision.evidence.filter(
+            (item) => !String(item).startsWith("rule_version:"),
+          ),
+          `rule_version:${HTS_AUTO_APPROVAL_RULE_VERSION}`,
+        ],
         recommendationRunId: input.recommendationRunId,
+        ruleVersion: HTS_AUTO_APPROVAL_RULE_VERSION,
         manualApprovalPreserved: input.decision.preserveManual,
         overridden: false,
         createdAt: existing?.createdAt ?? now,

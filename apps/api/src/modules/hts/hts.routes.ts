@@ -364,6 +364,42 @@ export function createHtsRoutes(
     return context.json({ data: preview });
   });
 
+  routes.get("/hts-auto-approvals/reconciliation-preview", async (context) => {
+    const { previewHtsAutoApprovalReconciliation } = await import(
+      "./hts-auto-approval-reconciliation"
+    );
+    const preview = await previewHtsAutoApprovalReconciliation();
+    return context.json({ data: preview });
+  });
+
+  routes.post("/hts-auto-approvals/reconciliation", async (context) => {
+    const body = (await context.req.json().catch(() => ({}))) as {
+      confirm?: boolean;
+      productIds?: string[];
+      limit?: number;
+      offset?: number;
+    };
+    if (body.confirm !== true) {
+      return context.json(
+        {
+          error:
+            "Reconciliation requires confirm: true after reviewing reconciliation-preview.",
+        },
+        400,
+      );
+    }
+    const { applyHtsAutoApprovalReconciliation } = await import(
+      "./hts-auto-approval-reconciliation"
+    );
+    const result = await applyHtsAutoApprovalReconciliation({
+      confirm: true,
+      productIds: body.productIds,
+      limit: body.limit,
+      offset: body.offset,
+    });
+    return context.json({ data: result });
+  });
+
   routes.post(
     "/products/:productId/hts-auto-approval/reopen",
     async (context) => {

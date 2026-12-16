@@ -239,6 +239,13 @@
       "when": 1797500000000,
       "tag": "0033_client_hts_product_code",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "6",
+      "when": 1797600000000,
+      "tag": "0034_hts_auto_approval_rule_version",
+      "breakpoints": true
     }
   ]
 }
