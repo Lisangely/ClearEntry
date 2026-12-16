@@ -1,39 +1,14 @@
 import {
   HTS_AUTO_APPROVAL_CLIENT_REF_EXPLANATION,
   HTS_AUTO_APPROVAL_EXPLANATION,
+  htsCodesMatchAtSameLevel,
   isValidHtsFormat,
+  normalizeHtsForApproval,
+  rankHtsCandidatesByRelevance,
   type HtsAutoApprovalStatus,
 } from "@clearentry/shared";
 
-/**
- * Normalize an HTS code for comparison.
- * Strips harmless periods and spaces, preserves leading zeros and the full
- * statistical suffix, and never converts the code to a number.
- */
-export function normalizeHtsForApproval(
-  value: string | null | undefined,
-): string | null {
-  if (value == null) return null;
-  const raw = String(value).trim();
-  if (!raw) return null;
-  const digits = raw.replace(/[.\s]/g, "");
-  if (!/^\d+$/.test(digits)) {
-    const onlyDigits = raw.replace(/[^\d]/g, "");
-    return onlyDigits.length > 0 ? onlyDigits : null;
-  }
-  return digits;
-}
-
-/** Compare at the same required level. Prefix equality is not a match. */
-export function htsCodesMatchAtSameLevel(
-  original: string | null | undefined,
-  recommended: string | null | undefined,
-): boolean {
-  const left = normalizeHtsForApproval(original);
-  const right = normalizeHtsForApproval(recommended);
-  if (!left || !right) return false;
-  return left === right;
-}
+export { htsCodesMatchAtSameLevel, normalizeHtsForApproval, rankHtsCandidatesByRelevance };
 
 export interface AutoApprovalCandidate {
   htsCode: string;
@@ -87,22 +62,13 @@ export interface AutoApprovalEvaluation {
   preserveManual: boolean;
 }
 
-function rankCandidates(candidates: AutoApprovalCandidate[]) {
-  return [...candidates].sort((a, b) => {
-    if (b.searchRelevanceScore !== a.searchRelevanceScore) {
-      return b.searchRelevanceScore - a.searchRelevanceScore;
-    }
-    return 0;
-  });
-}
-
 function uniqueTop(candidates: AutoApprovalCandidate[]): {
   unique: boolean;
   top: AutoApprovalCandidate | null;
   ranking: number | null;
 } {
   if (candidates.length === 0) return { unique: false, top: null, ranking: null };
-  const ranked = rankCandidates(candidates);
+  const ranked = rankHtsCandidatesByRelevance(candidates);
   const top = ranked[0]!;
   const tied = ranked.filter(
     (item) => item.searchRelevanceScore === top.searchRelevanceScore,
@@ -180,7 +146,7 @@ export function evaluateHtsAutoApproval(
   input: AutoApprovalEvaluationInput,
 ): AutoApprovalEvaluation {
   const original = input.originalHtsCode?.trim() || null;
-  const ranked = rankCandidates(input.candidates ?? []);
+  const ranked = rankHtsCandidatesByRelevance(input.candidates ?? []);
   const topInfo = uniqueTop(input.candidates ?? []);
   const top = topInfo.top;
   const confidence =
@@ -339,12 +305,19 @@ export function evaluateHtsAutoApproval(
     ...(input.classificationConflicts ?? []),
     ...(top.conflictFlags ?? []),
   ].filter(Boolean);
-  const criticalMissing = [
-    ...(input.criticalMissingAttributes ?? []),
+  // Soft labels such as "Requires More Information" and their reviewer hints
+  // are not mandatory blockers. Keep them out of the critical set; exact unique
+  // top matches must auto-approve when edition/structural checks already passed.
+  const softReviewerHints = [
     ...(top.candidateLabel === "requires_more_information"
       ? (top.missingAttributes ?? [])
       : []),
   ].filter(Boolean);
+  const criticalMissing = [...(input.criticalMissingAttributes ?? [])].filter(
+    Boolean,
+  );
+  const exactUniqueTopMatch =
+    topInfo.unique && htsCodesMatchAtSameLevel(original, top.htsCode);
 
   if (!topInfo.unique) {
     return {
@@ -368,7 +341,7 @@ export function evaluateHtsAutoApproval(
     };
   }
 
-  if (criticalMissing.length > 0) {
+  if (!exactUniqueTopMatch && criticalMissing.length > 0) {
     return {
       ...base,
       status: "needs_review",
@@ -379,7 +352,7 @@ export function evaluateHtsAutoApproval(
     };
   }
 
-  if (!htsCodesMatchAtSameLevel(original, top.htsCode)) {
+  if (!exactUniqueTopMatch) {
     return {
       ...base,
       status: "needs_review",
@@ -394,6 +367,9 @@ export function evaluateHtsAutoApproval(
           : []),
         ...(input.clientReferenceHtsCode
           ? [`client_reference:${input.clientReferenceHtsCode}`]
+          : []),
+        ...(softReviewerHints.length > 0
+          ? softReviewerHints.map((hint) => `soft_hint:${hint}`)
           : []),
       ],
     };
@@ -450,6 +426,12 @@ export function evaluateHtsAutoApproval(
       `confidence:${confidence ?? "unavailable"}`,
       `edition:${input.editionLabel ?? input.editionId ?? "active"}`,
       "mandatory_checks_passed",
+      ...(top.candidateLabel === "requires_more_information"
+        ? ["soft_label_requires_more_information_ignored_for_exact_match"]
+        : []),
+      ...(softReviewerHints.length > 0
+        ? softReviewerHints.map((hint) => `soft_hint:${hint}`)
+        : []),
       ...(clientAgrees
         ? [`client_reference:${clientRef}`, "client_reference_agreement"]
         : []),
