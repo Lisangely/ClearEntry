@@ -32,6 +32,7 @@ export interface StoredAutoApproval {
   explanation: string;
   evidence: string[];
   recommendationRunId: string | null;
+  ruleVersion: string | null;
   manualApprovalPreserved: boolean;
   overridden: boolean;
   createdAt: Date;
@@ -80,6 +81,7 @@ export function mapAutoApproval(row: StoredAutoApproval): HtsAutoApprovalRecord 
     explanation: row.explanation,
     evidence: row.evidence,
     recommendationRunId: row.recommendationRunId,
+    ruleVersion: row.ruleVersion,
     manualApprovalPreserved: row.manualApprovalPreserved,
     overridden: row.overridden,
     createdAt: toIso(row.createdAt) ?? new Date(0).toISOString(),
@@ -107,6 +109,7 @@ function fromSqlite(
     explanation: row.explanation,
     evidence: parseEvidence(row.evidenceJson),
     recommendationRunId: row.recommendationRunId,
+    ruleVersion: row.ruleVersion ?? null,
     manualApprovalPreserved: Boolean(row.manualApprovalPreserved),
     overridden: Boolean(row.overridden),
     createdAt: row.createdAt,
@@ -131,6 +134,7 @@ type PgApprovalRow = {
   explanation: string;
   evidence_json: string;
   recommendation_run_id: string | null;
+  rule_version?: string | null;
   manual_approval_preserved: number | string;
   overridden: number | string;
   created_at: number | string;
@@ -156,6 +160,7 @@ function fromPg(row: PgApprovalRow): StoredAutoApproval {
     explanation: row.explanation,
     evidence: parseEvidence(row.evidence_json),
     recommendationRunId: row.recommendation_run_id,
+    ruleVersion: row.rule_version ?? null,
     manualApprovalPreserved: Number(row.manual_approval_preserved) === 1,
     overridden: Number(row.overridden) === 1,
     createdAt: new Date(Number(row.created_at)),
@@ -285,9 +290,10 @@ export async function upsertAutoApproval(
            explanation = $12,
            evidence_json = $13,
            recommendation_run_id = $14,
-           manual_approval_preserved = $15,
-           overridden = $16,
-           updated_at = $17
+           rule_version = $15,
+           manual_approval_preserved = $16,
+           overridden = $17,
+           updated_at = $18
          WHERE product_id = $1`,
         [
           input.productId,
@@ -304,6 +310,7 @@ export async function upsertAutoApproval(
           input.explanation,
           evidenceJson,
           input.recommendationRunId,
+          input.ruleVersion,
           input.manualApprovalPreserved ? 1 : 0,
           input.overridden ? 1 : 0,
           input.updatedAt.getTime(),
@@ -316,9 +323,10 @@ export async function upsertAutoApproval(
          id, product_id, shipment_id, original_hts_code, recommended_hts_code,
          alternative_hts_code, validation_status, approval_method, approved_at,
          confidence, ranking, edition_id, edition_label, explanation, evidence_json,
-         recommendation_run_id, manual_approval_preserved, overridden, created_at, updated_at
+         recommendation_run_id, rule_version, manual_approval_preserved, overridden,
+         created_at, updated_at
        ) VALUES (
-         $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20
+         $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21
        )
        ON CONFLICT (product_id) DO NOTHING`,
       [
@@ -338,6 +346,7 @@ export async function upsertAutoApproval(
         input.explanation,
         evidenceJson,
         input.recommendationRunId,
+        input.ruleVersion,
         input.manualApprovalPreserved ? 1 : 0,
         input.overridden ? 1 : 0,
         input.createdAt.getTime(),
@@ -364,6 +373,7 @@ export async function upsertAutoApproval(
         explanation: input.explanation,
         evidenceJson,
         recommendationRunId: input.recommendationRunId,
+        ruleVersion: input.ruleVersion,
         manualApprovalPreserved: input.manualApprovalPreserved,
         overridden: input.overridden,
         updatedAt: input.updatedAt,
@@ -389,6 +399,7 @@ export async function upsertAutoApproval(
     explanation: input.explanation,
     evidenceJson,
     recommendationRunId: input.recommendationRunId,
+    ruleVersion: input.ruleVersion,
     manualApprovalPreserved: input.manualApprovalPreserved,
     overridden: input.overridden,
     createdAt: input.createdAt,
