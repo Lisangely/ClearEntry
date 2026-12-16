@@ -64,6 +64,13 @@
       "when": 1765700000000,
       "tag": "0009_client_hts_references",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1765800000000,
+      "tag": "0010_client_hts_product_code",
+      "breakpoints": true
     }
   ]
 }

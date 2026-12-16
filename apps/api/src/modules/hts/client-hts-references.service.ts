@@ -1,6 +1,7 @@
 import {
   normalizeClientCountry,
   normalizeClientHtsDigits,
+  normalizeClientProductCode,
   normalizeClientProductName,
   type ClientHtsCompanyMappingResult,
   type ClientHtsReference,
@@ -17,9 +18,15 @@ import {
 import { clientHtsReferences, companies } from "../../database/schema";
 import { HttpError } from "../../lib/http-error";
 import {
+  defaultSourceLabelForClient,
   detectClientReferenceInternalConflict,
+  parseDbImportsCommercialInvoiceWorkbook,
+  resolveClientCompanyMapping,
+  resolveDbImportsCompanyMapping,
   resolveJtComputersCompanyMapping,
+  type ClientHtsWorkbookParseResult,
 } from "./client-hts-references";
+import { readWorkbookSheets } from "../extractions/parsers/workbook-sheet";
 
 function toIso(value: Date | number | string | null | undefined) {
   if (value == null) return new Date(0).toISOString();
@@ -36,6 +43,10 @@ function mapRow(row: typeof clientHtsReferences.$inferSelect): ClientHtsReferenc
     normalizedProductName: row.normalizedProductName,
     countryOfOrigin: row.countryOfOrigin,
     normalizedCountryOfOrigin: row.normalizedCountryOfOrigin,
+    productCode: row.productCode ?? null,
+    normalizedProductCode: row.normalizedProductCode ?? "",
+    componentContents: row.componentContents ?? null,
+    parentProductCode: row.parentProductCode ?? null,
     referenceHtsCode: row.referenceHtsCode,
     normalizedReferenceHts: row.normalizedReferenceHts,
     documentHtsCode: row.documentHtsCode,
@@ -58,6 +69,10 @@ type PgClientHtsRow = {
   normalized_product_name: string;
   country_of_origin: string | null;
   normalized_country_of_origin: string | null;
+  product_code: string | null;
+  normalized_product_code: string | null;
+  component_contents: string | null;
+  parent_product_code: string | null;
   reference_hts_code: string;
   normalized_reference_hts: string;
   document_hts_code: string | null;
@@ -80,6 +95,10 @@ function mapPgRow(row: PgClientHtsRow): ClientHtsReference {
     normalizedProductName: row.normalized_product_name,
     countryOfOrigin: row.country_of_origin,
     normalizedCountryOfOrigin: row.normalized_country_of_origin,
+    productCode: row.product_code ?? null,
+    normalizedProductCode: row.normalized_product_code ?? "",
+    componentContents: row.component_contents ?? null,
+    parentProductCode: row.parent_product_code ?? null,
     referenceHtsCode: row.reference_hts_code,
     normalizedReferenceHts: row.normalized_reference_hts,
     documentHtsCode: row.document_hts_code,
@@ -145,10 +164,78 @@ export function createClientHtsReferencesService(
       .from(companies);
   }
 
+  async function findExistingKey(input: {
+    companyId: string;
+    normalizedProductName: string;
+    normalizedCountryOfOrigin: string;
+    normalizedProductCode: string;
+    normalizedReferenceHts: string;
+  }): Promise<ClientHtsReference | null> {
+    if (isPostgresProvider()) {
+      const pool = getAppPostgresPool();
+      const result = await pool.query<PgClientHtsRow>(
+        `SELECT * FROM client_hts_references
+         WHERE company_id = $1
+           AND normalized_product_name = $2
+           AND normalized_country_of_origin = $3
+           AND normalized_product_code = $4
+           AND normalized_reference_hts = $5
+         LIMIT 1`,
+        [
+          input.companyId,
+          input.normalizedProductName,
+          input.normalizedCountryOfOrigin,
+          input.normalizedProductCode,
+          input.normalizedReferenceHts,
+        ],
+      );
+      return result.rows[0] ? mapPgRow(result.rows[0]) : null;
+    }
+    const rows = await database
+      .select()
+      .from(clientHtsReferences)
+      .where(
+        and(
+          eq(clientHtsReferences.companyId, input.companyId),
+          eq(
+            clientHtsReferences.normalizedProductName,
+            input.normalizedProductName,
+          ),
+          eq(
+            clientHtsReferences.normalizedCountryOfOrigin,
+            input.normalizedCountryOfOrigin,
+          ),
+          eq(
+            clientHtsReferences.normalizedProductCode,
+            input.normalizedProductCode,
+          ),
+          eq(
+            clientHtsReferences.normalizedReferenceHts,
+            input.normalizedReferenceHts,
+          ),
+        ),
+      )
+      .limit(1);
+    return rows[0] ? mapRow(rows[0]) : null;
+  }
+
   return {
     async mapJtComputersCompany(): Promise<ClientHtsCompanyMappingResult> {
       const rows = await listCompaniesForMapping();
       return resolveJtComputersCompanyMapping(rows);
+    },
+
+    async mapDbImportsCompany(): Promise<ClientHtsCompanyMappingResult> {
+      const rows = await listCompaniesForMapping();
+      return resolveDbImportsCompanyMapping(rows);
+    },
+
+    async mapClientCompany(
+      clientKey: "db_imports" | "jt_computers" | "generic",
+      query?: string,
+    ): Promise<ClientHtsCompanyMappingResult> {
+      const rows = await listCompaniesForMapping();
+      return resolveClientCompanyMapping(clientKey, rows, query);
     },
 
     async listForCompany(companyId: string): Promise<ClientHtsReference[]> {
@@ -157,7 +244,7 @@ export function createClientHtsReferencesService(
         const result = await pool.query<PgClientHtsRow>(
           `SELECT * FROM client_hts_references
            WHERE company_id = $1
-           ORDER BY normalized_product_name ASC, normalized_country_of_origin ASC NULLS LAST`,
+           ORDER BY normalized_product_name ASC, normalized_product_code ASC, normalized_country_of_origin ASC NULLS LAST`,
           [companyId],
         );
         return result.rows.map(mapPgRow);
@@ -174,15 +261,52 @@ export function createClientHtsReferencesService(
       companyId: string;
       productName: string;
       countryOfOrigin?: string | null;
+      productCode?: string | null;
     }): Promise<ClientHtsReference | null> {
       const productKey = normalizeClientProductName(input.productName);
-      if (!productKey) return null;
+      const productCodeKey = normalizeClientProductCode(input.productCode);
       const countryKey = normalizeClientCountry(input.countryOfOrigin);
 
       if (isPostgresProvider()) {
         const pool = getAppPostgresPool();
+
+        // Prefer exact product-code match so kit components keep their own HTS.
+        if (productCodeKey) {
+          if (countryKey) {
+            const byCodeCountry = await pool.query<PgClientHtsRow>(
+              `SELECT * FROM client_hts_references
+               WHERE company_id = $1
+                 AND normalized_product_code = $2
+                 AND normalized_country_of_origin = $3
+               ORDER BY has_internal_conflict ASC, updated_at DESC
+               LIMIT 1`,
+              [input.companyId, productCodeKey, countryKey],
+            );
+            if (byCodeCountry.rows[0]) return mapPgRow(byCodeCountry.rows[0]);
+          }
+          const byCode = await pool.query<PgClientHtsRow>(
+            `SELECT * FROM client_hts_references
+             WHERE company_id = $1
+               AND normalized_product_code = $2
+             ORDER BY has_internal_conflict ASC, updated_at DESC
+             LIMIT 1`,
+            [input.companyId, productCodeKey],
+          );
+          if (byCode.rows[0]) {
+            const codes = await pool.query<{ normalized_reference_hts: string }>(
+              `SELECT DISTINCT normalized_reference_hts
+               FROM client_hts_references
+               WHERE company_id = $1 AND normalized_product_code = $2`,
+              [input.companyId, productCodeKey],
+            );
+            if (codes.rows.length === 1) return mapPgRow(byCode.rows[0]);
+          }
+        }
+
+        if (!productKey) return null;
+
         if (countryKey) {
-        const exact = await pool.query<PgClientHtsRow>(
+          const exact = await pool.query<PgClientHtsRow>(
             `SELECT * FROM client_hts_references
              WHERE company_id = $1
                AND normalized_product_name = $2
@@ -204,8 +328,6 @@ export function createClientHtsReferencesService(
         );
         if (fallback.rows[0]) return mapPgRow(fallback.rows[0]);
 
-        // Prefer a single unambiguous product match across countries when all
-        // share the same reference HTS; otherwise leave ranking without a hint.
         const all = await pool.query<PgClientHtsRow>(
           `SELECT * FROM client_hts_references
            WHERE company_id = $1 AND normalized_product_name = $2`,
@@ -220,6 +342,35 @@ export function createClientHtsReferencesService(
         return null;
       }
 
+      if (productCodeKey) {
+        const codeFilters = [
+          eq(clientHtsReferences.companyId, input.companyId),
+          eq(clientHtsReferences.normalizedProductCode, productCodeKey),
+        ];
+        if (countryKey) {
+          const byCodeCountry = await database
+            .select()
+            .from(clientHtsReferences)
+            .where(
+              and(
+                ...codeFilters,
+                eq(clientHtsReferences.normalizedCountryOfOrigin, countryKey),
+              ),
+            )
+            .limit(1);
+          if (byCodeCountry[0]) return mapRow(byCodeCountry[0]);
+        }
+        const byCode = await database
+          .select()
+          .from(clientHtsReferences)
+          .where(and(...codeFilters));
+        const codeSet = new Set(byCode.map((row) => row.normalizedReferenceHts));
+        if (byCode.length > 0 && codeSet.size === 1) {
+          return mapRow(byCode[0]!);
+        }
+      }
+
+      if (!productKey) return null;
       const filters = [
         eq(clientHtsReferences.companyId, input.companyId),
         eq(clientHtsReferences.normalizedProductName, productKey),
@@ -263,16 +414,65 @@ export function createClientHtsReferencesService(
       return null;
     },
 
+    parseDbImportsWorkbook(
+      buffer: Buffer,
+      options?: { sourceLabel?: string },
+    ): ClientHtsWorkbookParseResult {
+      const sheets = readWorkbookSheets(buffer);
+      const sheet =
+        sheets.find(
+          (entry) => entry.sheetName.toLowerCase() === "sheet1",
+        ) ?? sheets[0];
+      if (!sheet) {
+        return {
+          sourceLabel:
+            options?.sourceLabel ?? defaultSourceLabelForClient("db_imports"),
+          rows: [],
+          acceptedRows: [],
+          excluded: [],
+          duplicates: [],
+          flagged: [],
+          summary: {
+            accepted: 0,
+            excluded: 0,
+            duplicates: 0,
+            flagged: 0,
+            totalSourceRows: 0,
+            productLineRows: 0,
+            sourceLabel:
+              options?.sourceLabel ?? defaultSourceLabelForClient("db_imports"),
+            disclaimer:
+              "Historical client/broker codes for ranking aids only. Not legally verified.",
+          },
+        };
+      }
+      return parseDbImportsCommercialInvoiceWorkbook(sheet.rows, {
+        sourceLabel:
+          options?.sourceLabel ?? defaultSourceLabelForClient("db_imports"),
+      });
+    },
+
     /**
-     * Upsert client reference rows. Intended for isolated test environments.
+     * Upsert client reference rows. Intended for isolated test environments
+     * unless an unambiguous companyId is provided for a safe live import.
      * Does not mark rows as legally verified and never overwrites product approvals.
      */
     async importReferences(
       input: ImportClientHtsReferencesInput,
-    ): Promise<{ imported: number; conflicts: number; data: ClientHtsReference[] }> {
+    ): Promise<{
+      imported: number;
+      inserted: number;
+      updated: number;
+      duplicates: number;
+      conflicts: number;
+      data: ClientHtsReference[];
+    }> {
       await ensureCompany(input.companyId);
       const now = new Date();
       let imported = 0;
+      let inserted = 0;
+      let updated = 0;
+      let duplicates = 0;
       let conflicts = 0;
       const saved: ClientHtsReference[] = [];
 
@@ -281,6 +481,7 @@ export function createClientHtsReferencesService(
         // Empty string (not SQL NULL) so unique indexes/upserts stay deterministic.
         const normalizedCountryOfOrigin =
           normalizeClientCountry(row.countryOfOrigin) ?? "";
+        const normalizedProductCode = normalizeClientProductCode(row.productCode);
         const normalizedReferenceHts = normalizeClientHtsDigits(
           row.referenceHtsCode,
         );
@@ -300,6 +501,10 @@ export function createClientHtsReferencesService(
           normalizedProductName,
           countryOfOrigin: row.countryOfOrigin?.trim() || null,
           normalizedCountryOfOrigin,
+          productCode: row.productCode?.trim() || null,
+          normalizedProductCode,
+          componentContents: row.componentContents?.trim() || null,
+          parentProductCode: row.parentProductCode?.trim() || null,
           referenceHtsCode: row.referenceHtsCode.trim(),
           normalizedReferenceHts,
           documentHtsCode: row.documentHtsCode?.trim() || null,
@@ -316,24 +521,37 @@ export function createClientHtsReferencesService(
           updatedAt: now,
         };
 
+        const existing = await findExistingKey({
+          companyId: payload.companyId,
+          normalizedProductName: payload.normalizedProductName,
+          normalizedCountryOfOrigin: payload.normalizedCountryOfOrigin,
+          normalizedProductCode: payload.normalizedProductCode,
+          normalizedReferenceHts: payload.normalizedReferenceHts,
+        });
+
         if (isPostgresProvider()) {
           const pool = getAppPostgresPool();
-          const id = createId();
+          const id = existing?.id ?? createId();
           const result = await pool.query<PgClientHtsRow>(
             `INSERT INTO client_hts_references (
                id, company_id, product_name, normalized_product_name,
                country_of_origin, normalized_country_of_origin,
+               product_code, normalized_product_code,
+               component_contents, parent_product_code,
                reference_hts_code, normalized_reference_hts,
                document_hts_code, modified_hts_code, declarations_needed,
                source_label, source_row_number, has_internal_conflict,
                legally_verified, notes, created_at, updated_at
              ) VALUES (
-               $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,0,$15,$16,$16
+               $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,0,$19,$20,$20
              )
-             ON CONFLICT (company_id, normalized_product_name, normalized_country_of_origin, normalized_reference_hts)
+             ON CONFLICT (company_id, normalized_product_name, normalized_country_of_origin, normalized_product_code, normalized_reference_hts)
              DO UPDATE SET
                product_name = EXCLUDED.product_name,
                country_of_origin = EXCLUDED.country_of_origin,
+               product_code = EXCLUDED.product_code,
+               component_contents = EXCLUDED.component_contents,
+               parent_product_code = EXCLUDED.parent_product_code,
                document_hts_code = EXCLUDED.document_hts_code,
                modified_hts_code = EXCLUDED.modified_hts_code,
                declarations_needed = EXCLUDED.declarations_needed,
@@ -351,6 +569,10 @@ export function createClientHtsReferencesService(
               payload.normalizedProductName,
               payload.countryOfOrigin,
               payload.normalizedCountryOfOrigin,
+              payload.productCode,
+              payload.normalizedProductCode,
+              payload.componentContents,
+              payload.parentProductCode,
               payload.referenceHtsCode,
               payload.normalizedReferenceHts,
               payload.documentHtsCode,
@@ -366,43 +588,29 @@ export function createClientHtsReferencesService(
           if (result.rows[0]) {
             saved.push(mapPgRow(result.rows[0]));
             imported += 1;
+            if (existing) {
+              duplicates += 1;
+              updated += 1;
+            } else {
+              inserted += 1;
+            }
           }
           continue;
         }
 
-        const existing = await database
-          .select()
-          .from(clientHtsReferences)
-          .where(
-            and(
-              eq(clientHtsReferences.companyId, payload.companyId),
-              eq(
-                clientHtsReferences.normalizedProductName,
-                payload.normalizedProductName,
-              ),
-              eq(
-                clientHtsReferences.normalizedCountryOfOrigin,
-                payload.normalizedCountryOfOrigin,
-              ),
-              eq(
-                clientHtsReferences.normalizedReferenceHts,
-                payload.normalizedReferenceHts,
-              ),
-            ),
-          )
-          .limit(1);
-
-        if (existing[0]) {
+        if (existing) {
           await database
             .update(clientHtsReferences)
             .set(payload)
-            .where(eq(clientHtsReferences.id, existing[0].id));
+            .where(eq(clientHtsReferences.id, existing.id));
           const refreshed = await database
             .select()
             .from(clientHtsReferences)
-            .where(eq(clientHtsReferences.id, existing[0].id))
+            .where(eq(clientHtsReferences.id, existing.id))
             .limit(1);
           if (refreshed[0]) saved.push(mapRow(refreshed[0]));
+          duplicates += 1;
+          updated += 1;
         } else {
           const id = createId();
           await database.insert(clientHtsReferences).values({
@@ -410,17 +618,137 @@ export function createClientHtsReferencesService(
             ...payload,
             createdAt: now,
           });
-          const inserted = await database
+          const insertedRow = await database
             .select()
             .from(clientHtsReferences)
             .where(eq(clientHtsReferences.id, id))
             .limit(1);
-          if (inserted[0]) saved.push(mapRow(inserted[0]));
+          if (insertedRow[0]) saved.push(mapRow(insertedRow[0]));
+          inserted += 1;
         }
         imported += 1;
       }
 
-      return { imported, conflicts, data: saved };
+      return { imported, inserted, updated, duplicates, conflicts, data: saved };
+    },
+
+    async previewAndOptionallyImport(input: {
+      buffer: Buffer;
+      clientKey: "db_imports" | "jt_computers" | "generic";
+      companyId?: string | null;
+      sourceLabel?: string | null;
+      apply?: boolean;
+      allowLiveImportWithoutMapping?: boolean;
+    }): Promise<{
+      mapping: ClientHtsCompanyMappingResult;
+      preview: ClientHtsWorkbookParseResult;
+      importResult: {
+        imported: number;
+        inserted: number;
+        updated: number;
+        duplicates: number;
+        conflicts: number;
+        data: ClientHtsReference[];
+      } | null;
+      applied: boolean;
+      blockedReason: string | null;
+    }> {
+      const mapping = await this.mapClientCompany(
+        input.clientKey,
+        input.clientKey === "db_imports"
+          ? "DB Imports"
+          : input.clientKey === "jt_computers"
+            ? "JT Computers"
+            : undefined,
+      );
+      const sourceLabel =
+        input.sourceLabel?.trim() ||
+        defaultSourceLabelForClient(input.clientKey);
+      const preview =
+        input.clientKey === "db_imports"
+          ? this.parseDbImportsWorkbook(input.buffer, { sourceLabel })
+          : {
+              sourceLabel,
+              rows: [],
+              acceptedRows: [],
+              excluded: [],
+              duplicates: [],
+              flagged: [],
+              summary: {
+                accepted: 0,
+                excluded: 0,
+                duplicates: 0,
+                flagged: 0,
+                totalSourceRows: 0,
+                productLineRows: 0,
+                sourceLabel,
+                disclaimer:
+                  "Workbook parser for this client key is not implemented in preview; supply rows via JSON import.",
+              },
+            };
+
+      if (!input.apply) {
+        return {
+          mapping,
+          preview,
+          importResult: null,
+          applied: false,
+          blockedReason: null,
+        };
+      }
+
+      const companyId = input.companyId?.trim() || mapping.matchedCompanyId;
+      if (!companyId) {
+        return {
+          mapping,
+          preview,
+          importResult: null,
+          applied: false,
+          blockedReason:
+            mapping.status === "ambiguous"
+              ? "Company mapping is ambiguous; choose an explicit companyId."
+              : "Company mapping not found; create/select the company before live import.",
+        };
+      }
+
+      if (
+        mapping.status !== "matched" &&
+        !input.companyId?.trim() &&
+        !input.allowLiveImportWithoutMapping
+      ) {
+        return {
+          mapping,
+          preview,
+          importResult: null,
+          applied: false,
+          blockedReason:
+            "Refusing live import without unambiguous company mapping or explicit companyId.",
+        };
+      }
+
+      if (preview.acceptedRows.length === 0) {
+        return {
+          mapping,
+          preview,
+          importResult: null,
+          applied: false,
+          blockedReason: "No accepted reference rows to import.",
+        };
+      }
+
+      const importResult = await this.importReferences({
+        companyId,
+        sourceLabel,
+        rows: preview.acceptedRows,
+      });
+
+      return {
+        mapping,
+        preview,
+        importResult,
+        applied: true,
+        blockedReason: null,
+      };
     },
   };
 }

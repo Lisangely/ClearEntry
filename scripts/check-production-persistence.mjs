@@ -127,6 +127,16 @@ mustContain(
   "Postgres migration must add shipments.docket_number",
 );
 mustContain(
+  "apps/api/src/database/postgres/migrations/0010_client_hts_product_code.sql",
+  /normalized_product_code/,
+  "Postgres migration must add client HTS product_code columns",
+);
+mustContain(
+  "apps/api/src/modules/hts/client-hts-references.ts",
+  /resolveDbImportsCompanyMapping/,
+  "DB Imports company mapping must reuse client HTS reference helpers",
+);
+mustContain(
   "apps/api/src/modules/hts/hts-legal-notes.service.ts",
   /isPostgresProvider/,
   "hts-legal-notes must dual-path Postgres",

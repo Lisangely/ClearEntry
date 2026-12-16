@@ -1961,7 +1961,13 @@ export function HtsRecommendationPage() {
                 <div>
                   <p className="text-xs text-muted-foreground">Matched</p>
                   <p>
-                    {selected.matchingAttributes.join(", ") || "—"}
+                    {selected.matchingAttributes
+                      .map((attr) =>
+                        attr === "client_hts_reference"
+                          ? "Client Historical Reference"
+                          : attr,
+                      )
+                      .join(", ") || "—"}
                   </p>
                 </div>
                 <div>
