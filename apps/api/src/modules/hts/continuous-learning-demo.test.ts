@@ -163,14 +163,24 @@ describe("continuous learning chronological demo (DB Imports style)", () => {
       },
     };
 
-    const outDir = path.resolve(
+    // Best-effort evidence write for local/cloud agent runs. CI runners do not
+    // mount the Project store path — assertions above are the Done criteria.
+    const candidates = [
       "/cursor/stores/bc-e8ada9a2-c032-493a-81ff-41e422241ac0/media/continuous-learning",
-    );
-    mkdirSync(outDir, { recursive: true });
-    writeFileSync(
-      path.join(outDir, "chronological-demo-evidence.json"),
-      `${JSON.stringify(evidence, null, 2)}\n`,
-      "utf8",
-    );
+      path.join(process.cwd(), "tmp", "continuous-learning"),
+    ];
+    for (const outDir of candidates) {
+      try {
+        mkdirSync(outDir, { recursive: true });
+        writeFileSync(
+          path.join(outDir, "chronological-demo-evidence.json"),
+          `${JSON.stringify(evidence, null, 2)}\n`,
+          "utf8",
+        );
+        break;
+      } catch {
+        // Try next location.
+      }
+    }
   });
 });
