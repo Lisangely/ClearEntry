@@ -16,6 +16,10 @@ export { bugReports } from "./schema/bug-reports";
 export { shipments } from "./schema/shipments";
 export { clientHtsReferences } from "./schema/client-hts-references";
 export { learningEvents } from "./schema/learning-events";
+export {
+  documentLayoutFingerprints,
+  learningRejectedScopes,
+} from "./schema/learning-layout";
 export { products } from "./schema/products";
 export { documents } from "./schema/documents";
 export { documentExtractions } from "./schema/document-extractions";

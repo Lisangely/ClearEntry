@@ -44,6 +44,8 @@ import { HttpError } from "../../lib/http-error";
 import { lookupHtsCode } from "./parsers/decimal-divide";
 import { prepareImportedProductClassification } from "../hts/hts-import-classification";
 import { createContinuousLearningService } from "../hts/continuous-learning.service";
+import { createLayoutFingerprintService } from "../hts/layout-fingerprint.service";
+import { documentKindFromExtraction } from "../hts/layout-fingerprint";
 import { runSqliteTransactionAsync } from "../../lib/sqlite-transaction";
 import {
   createDocumentStorage,
@@ -461,12 +463,44 @@ export function createExtractionsService(options?: {
       }
 
       const buffer = await storage.getObject(existing.document.storageKey);
+      const shipmentRow = isPostgresProvider()
+        ? await findShipmentCurrencyPostgres(existing.document.shipmentId)
+        : (
+            await database
+              .select({
+                id: shipments.id,
+                currency: shipments.currency,
+                companyId: shipments.companyId,
+              })
+              .from(shipments)
+              .where(eq(shipments.id, existing.document.shipmentId))
+              .limit(1)
+          )[0];
+      let companyLayouts:
+        | Array<{ fingerprintHash: string; mapping: Record<string, string> }>
+        | undefined;
+      if (shipmentRow && "companyId" in shipmentRow && shipmentRow.companyId) {
+        const layouts = await createLayoutFingerprintService({
+          database,
+        }).listForCompany(shipmentRow.companyId, {
+          enabledOnly: true,
+          limit: 100,
+        });
+        companyLayouts = layouts.map((layout) => ({
+          fingerprintHash: layout.fingerprintHash,
+          mapping: layout.mappingJson,
+        }));
+      }
       const result = await provider.extract({
         buffer,
         mimeType: existing.document.mimeType,
         originalFilename: existing.document.originalFilename,
         documentType: existing.document.documentType,
         documentId: existing.document.id,
+        companyId: shipmentRow && "companyId" in shipmentRow
+          ? shipmentRow.companyId
+          : null,
+        companyLayouts,
       });
 
       const id = createId();
@@ -1278,6 +1312,33 @@ export function createExtractionsService(options?: {
           correctedLineCount: invoiceCorrectedCount,
         })
         .catch(() => undefined);
+
+      try {
+        const resultPayload = existing.extraction.resultJson
+          ? (JSON.parse(existing.extraction.resultJson) as {
+              layoutSnapshot?: {
+                headers: string[];
+                fieldIndexes: Partial<Record<string, number>>;
+              };
+            })
+          : null;
+        const snapshot = resultPayload?.layoutSnapshot;
+        if (snapshot?.headers?.length && snapshot.fieldIndexes) {
+          await createLayoutFingerprintService({ database }).upsert({
+            companyId: shipment.companyId,
+            documentKind: documentKindFromExtraction(
+              existing.extraction.extractionKind,
+            ),
+            headers: snapshot.headers,
+            fieldIndexes: snapshot.fieldIndexes,
+            trustCategory:
+              invoiceCorrectedCount > 0 ? "correction" : "observation",
+            sourceExtractionId: id,
+          });
+        }
+      } catch {
+        // Layout learning is best-effort.
+      }
 
       const updated = await findExtractionRow(id);
       if (!updated) {

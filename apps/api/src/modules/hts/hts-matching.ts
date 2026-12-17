@@ -792,6 +792,8 @@ function scoreCandidateV3(input: {
   hierarchicalDescription: string;
   documentHtsHint: string | null;
   clientHtsHint?: string | null;
+  /** Normalized HTS digits previously rejected for this company product fingerprint. */
+  rejectedHtsCodes?: Set<string> | null;
   understanding: ProductUnderstanding;
 }): ScoredHtsCandidate {
   const {
@@ -1049,6 +1051,16 @@ function scoreCandidateV3(input: {
     clientHint.boost +
     level;
 
+  // Soft demote for company-scoped rejected suggestions. Never overrides an
+  // exact document HTS hint (Auto-Approval ranking still sees document boost).
+  if (
+    input.rejectedHtsCodes?.has(row.normalizedCode) &&
+    !hint.matched
+  ) {
+    score = Math.max(0, score - 6);
+    matchingAttributes.push("rejected_suggestion_scope");
+  }
+
   if (!semantic.compatible) {
     score = Math.min(score, 28);
   }
@@ -1247,6 +1259,8 @@ export function rankHtsCandidates(input: {
   documentHtsHint?: string | null;
   /** Client/broker reference HTS digits — ranking aid only, not legal verification. */
   clientHtsHint?: string | null;
+  /** Company-scoped rejected suggestion codes (normalized digits). Ranking only. */
+  rejectedHtsCodes?: Set<string> | null;
 }): {
   candidates: ScoredHtsCandidate[];
   recommended: ScoredHtsCandidate[];
@@ -1365,6 +1379,7 @@ export function rankHtsCandidates(input: {
       hierarchicalDescription,
       documentHtsHint,
       clientHtsHint,
+      rejectedHtsCodes: input.rejectedHtsCodes,
       understanding,
     });
     if (

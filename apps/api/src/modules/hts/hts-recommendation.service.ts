@@ -504,6 +504,20 @@ export function createHtsRecommendationService(options?: {
       productCode: product.sku,
     });
     const clientHtsHint = clientReference?.normalizedReferenceHts ?? null;
+    const { createLearningRejectedScopesService } = await import(
+      "./learning-rejected-scopes.service"
+    );
+    const rejectedHtsCodes = await createLearningRejectedScopesService({
+      database,
+    }).rejectedNormalizedSet({
+      companyId: shipment.companyId,
+      productName:
+        productName ||
+        product.productName ||
+        product.description ||
+        product.sku,
+      countryOfOrigin: product.countryOfOrigin,
+    });
     const ranked = rankHtsCandidates({
       rows: index.rows,
       byNormalized: index.byNormalized,
@@ -515,6 +529,7 @@ export function createHtsRecommendationService(options?: {
       limit: input.limit ?? 15,
       documentHtsHint,
       clientHtsHint,
+      rejectedHtsCodes,
     });
     if (clientReference?.sourceLabel) {
       const label = clientReference.sourceLabel;

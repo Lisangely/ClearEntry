@@ -12,15 +12,33 @@ import {
 } from "./decimal-divide";
 import { consolidateExtractedLines } from "./consolidate-source-rows";
 import {
+  applyCompanyLayoutMapping,
+  computeLayoutFingerprintHash,
+} from "../../hts/layout-fingerprint";
+import {
   classifyProductTableRows,
   type ProductTableColumnIndexes,
 } from "./product-table-rows";
+
+export interface CompanyLayoutHint {
+  fingerprintHash: string;
+  mapping: Record<string, string>;
+}
+
+export interface TabularLayoutSnapshot {
+  headers: string[];
+  fieldIndexes: Partial<Record<string, number>>;
+  fingerprintHash: string;
+  usedCompanyFingerprint: boolean;
+}
 
 export interface TabularParseContext {
   rowNumbers?: number[];
   worksheetName?: string | null;
   worksheetIndex?: number | null;
   rowMeta?: import("./workbook-sheet").WorkbookRowMeta[];
+  /** Preloaded company layout fingerprints (hash → header→field map). */
+  companyLayouts?: CompanyLayoutHint[];
 }
 
 export const REPEATED_PRODUCT_NAME_NOTE =
@@ -273,6 +291,36 @@ function cell(
   return text === "" ? null : text;
 }
 
+function resolveIndexesWithCompanyLayout(
+  headers: string[],
+  fallbackIndexes: Partial<Record<string, number>>,
+  companyLayouts: CompanyLayoutHint[] | undefined,
+): {
+  indexes: Partial<Record<string, number>>;
+  fingerprintHash: string;
+  usedCompanyFingerprint: boolean;
+} {
+  const fingerprintHash = computeLayoutFingerprintHash(headers);
+  const match = companyLayouts?.find(
+    (layout) => layout.fingerprintHash === fingerprintHash,
+  );
+  if (match) {
+    const applied = applyCompanyLayoutMapping(headers, match.mapping);
+    if (applied) {
+      return {
+        indexes: { ...fallbackIndexes, ...applied },
+        fingerprintHash,
+        usedCompanyFingerprint: true,
+      };
+    }
+  }
+  return {
+    indexes: fallbackIndexes,
+    fingerprintHash,
+    usedCompanyFingerprint: false,
+  };
+}
+
 export function parseTabularInvoice(
   rows: unknown[][],
   context: TabularParseContext = {},
@@ -281,6 +329,7 @@ export function parseTabularInvoice(
   warnings: ExtractionIssue[];
   errors: ExtractionIssue[];
   missingFields: string[];
+  layoutSnapshot?: TabularLayoutSnapshot;
 } {
   const warnings: ExtractionIssue[] = [];
   const errors: ExtractionIssue[] = [];
@@ -313,17 +362,35 @@ export function parseTabularInvoice(
     };
   }
 
-  const indexes = foundHeader.indexes;
+  const headerRowValues = (rows[foundHeader.index] ?? []).map((value) =>
+    String(value ?? ""),
+  );
+  const resolvedLayout = resolveIndexesWithCompanyLayout(
+    headerRowValues,
+    foundHeader.indexes,
+    context.companyLayouts,
+  );
+  const indexes = resolvedLayout.indexes;
   if (foundHeader.index > 0) {
     warnings.push({
       code: "header_row_detected",
       message: `Detected table headers on row ${foundHeader.index + 1}`,
     });
   }
-
-  const headerRowValues = (rows[foundHeader.index] ?? []).map((value) =>
-    String(value ?? ""),
-  );
+  if (resolvedLayout.usedCompanyFingerprint) {
+    warnings.push({
+      code: "company_layout_fingerprint_applied",
+      message:
+        "Applied company-scoped document layout fingerprint for field mapping.",
+      severity: "warning",
+    });
+  }
+  const layoutSnapshot: TabularLayoutSnapshot = {
+    headers: headerRowValues,
+    fieldIndexes: indexes,
+    fingerprintHash: resolvedLayout.fingerprintHash,
+    usedCompanyFingerprint: resolvedLayout.usedCompanyFingerprint,
+  };
   const packingBidLayout = isPackingBidExportLayout(headerRowValues);
   if (packingBidLayout) {
     warnings.push({
@@ -732,6 +799,7 @@ export function parseTabularInvoice(
     warnings,
     errors,
     missingFields: requiredMissing(invoice),
+    layoutSnapshot,
   };
 }
 

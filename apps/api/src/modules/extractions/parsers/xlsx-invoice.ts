@@ -1,7 +1,14 @@
-import { parseTabularInvoice } from "./tabular-invoice";
+import {
+  parseTabularInvoice,
+  type CompanyLayoutHint,
+  type TabularLayoutSnapshot,
+} from "./tabular-invoice";
 import { readWorkbookSheets } from "./workbook-sheet";
 
-export function extractInvoiceFromWorkbook(buffer: Buffer) {
+export function extractInvoiceFromWorkbook(
+  buffer: Buffer,
+  options?: { companyLayouts?: CompanyLayoutHint[] },
+) {
   const sheets = readWorkbookSheets(buffer);
   if (sheets.length === 0) {
     return {
@@ -24,6 +31,7 @@ export function extractInvoiceFromWorkbook(buffer: Buffer) {
       ],
       missingFields: ["lines", "currency", "supplier"],
       rawTextExcerpt: null,
+      layoutSnapshot: undefined as TabularLayoutSnapshot | undefined,
     };
   }
 
@@ -33,6 +41,7 @@ export function extractInvoiceFromWorkbook(buffer: Buffer) {
       worksheetName: sheet.sheetName,
       worksheetIndex: sheet.sheetIndex,
       rowMeta: sheet.rowMeta,
+      companyLayouts: options?.companyLayouts,
     });
     const csvPreview = sheet.rows
       .slice(0, 40)
