@@ -15,14 +15,10 @@ import {
 } from "../../database/postgres/pool";
 import { learningEvents } from "../../database/schema";
 import { parseOrThrow } from "../../lib/parse";
+import { pgTimestampToIso } from "../../lib/pg-timestamp";
 import { createClientHtsReferencesService } from "./client-hts-references.service";
 
-function toIso(value: Date | number | string | null | undefined) {
-  if (value == null) return new Date(0).toISOString();
-  if (value instanceof Date) return value.toISOString();
-  if (typeof value === "number") return new Date(value).toISOString();
-  return new Date(value).toISOString();
-}
+const toIso = pgTimestampToIso;
 
 function stringifyJson(value: unknown): string | null {
   if (value == null) return null;
