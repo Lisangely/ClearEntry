@@ -40,6 +40,10 @@ import {
   htsRoutes,
 } from "./modules/hts/hts.routes";
 import {
+  createLearningRoutes,
+  learningRoutes,
+} from "./modules/hts/learning.routes";
+import {
   createTradeRemediesRoutesWithDb,
   tradeRemediesRoutes,
 } from "./modules/trade-remedies/trade-remedies.routes";
@@ -155,6 +159,10 @@ export function createApp(options?: {
   app.route(
     "/api",
     options?.db ? createHtsRoutesWithDb(options.db) : htsRoutes,
+  );
+  app.route(
+    "/api",
+    options?.db ? createLearningRoutes({ database: options.db }) : learningRoutes,
   );
   app.route(
     "/api",

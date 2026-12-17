@@ -155,7 +155,9 @@ async function extractInvoice(
   }
 
   if (format === "xlsx" || format === "xls") {
-    const parsed = extractInvoiceFromWorkbook(input.buffer);
+    const parsed = extractInvoiceFromWorkbook(input.buffer, {
+      companyLayouts: input.companyLayouts,
+    });
     return {
       provider: "local_deterministic",
       format,
@@ -173,6 +175,7 @@ async function extractInvoice(
       errors: parsed.errors,
       missingFields: parsed.missingFields,
       rawTextExcerpt: parsed.rawTextExcerpt,
+      layoutSnapshot: parsed.layoutSnapshot ?? null,
     };
   }
 

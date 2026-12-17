@@ -379,7 +379,7 @@ export function createContinuousLearningService(options?: {
         });
 
         if (input.rejectedHtsCodes?.length) {
-          await this.recordEvent({
+          const rejectedEvent = await this.recordEvent({
             companyId: input.companyId,
             shipmentId: input.shipmentId,
             productId: input.productId,
@@ -393,6 +393,19 @@ export function createContinuousLearningService(options?: {
             htsAfter: input.htsAfter,
             recommendationRunId: input.recommendationRunId ?? null,
             idempotencyKey: `candidate_rejected_scope:${input.productId}:${input.recommendationRunId ?? "none"}`,
+          });
+          const { createLearningRejectedScopesService } = await import(
+            "./learning-rejected-scopes.service"
+          );
+          await createLearningRejectedScopesService({
+            database,
+          }).recordRejected({
+            companyId: input.companyId,
+            productName: input.productName,
+            countryOfOrigin: input.countryOfOrigin,
+            rejectedHtsCodes: input.rejectedHtsCodes,
+            confirmedHtsCode: input.htsAfter,
+            sourceEventId: rejectedEvent?.data.id ?? recorded.data.id,
           });
         }
       }

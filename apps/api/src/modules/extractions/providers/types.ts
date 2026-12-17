@@ -15,6 +15,11 @@ export interface ExtractionProviderInput {
   originalFilename: string;
   documentType: string;
   documentId?: string;
+  companyId?: string | null;
+  companyLayouts?: Array<{
+    fingerprintHash: string;
+    mapping: Record<string, string>;
+  }>;
 }
 
 export interface ExtractionProviderResult {
@@ -29,6 +34,13 @@ export interface ExtractionProviderResult {
   errors: ExtractionIssue[];
   missingFields: string[];
   rawTextExcerpt: string | null;
+  /** Optional tabular layout memory captured for company learning. */
+  layoutSnapshot?: {
+    headers: string[];
+    fieldIndexes: Partial<Record<string, number>>;
+    fingerprintHash: string;
+    usedCompanyFingerprint: boolean;
+  } | null;
   modelId?: string | null;
   processingDurationMs?: number | null;
   usage?: Record<string, unknown> | null;
