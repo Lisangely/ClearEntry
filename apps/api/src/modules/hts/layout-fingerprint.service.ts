@@ -11,6 +11,7 @@ import {
   isPostgresProvider,
 } from "../../database/postgres/pool";
 import { documentLayoutFingerprints } from "../../database/schema";
+import { pgTimestampToIsoOrNull } from "../../lib/pg-timestamp";
 import {
   applyCompanyLayoutMapping,
   buildFieldToHeaderMapping,
@@ -18,12 +19,7 @@ import {
   documentKindFromExtraction,
 } from "./layout-fingerprint";
 
-function toIso(value: Date | number | string | null | undefined) {
-  if (value == null) return null;
-  if (value instanceof Date) return value.toISOString();
-  if (typeof value === "number") return new Date(value).toISOString();
-  return new Date(value).toISOString();
-}
+const toIso = pgTimestampToIsoOrNull;
 
 function parseMapping(raw: string): Record<string, string> {
   try {
