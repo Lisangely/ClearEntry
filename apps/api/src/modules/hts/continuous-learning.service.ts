@@ -365,11 +365,13 @@ export function createContinuousLearningService(options?: {
       });
 
       if (recorded?.created) {
+        // Promote by product name + COO only. Shipment SKUs are not stable
+        // catalog codes and would pollute SKU-first client-ref lookup.
         await this.promoteToClientReference({
           companyId: input.companyId,
           productName: input.productName,
           countryOfOrigin: input.countryOfOrigin,
-          productCode: input.productCode,
+          productCode: null,
           referenceHtsCode: input.htsAfter,
           documentHtsCode: input.documentHtsCode,
           sourceLabel: RUNTIME_APPROVAL_LEARNING_LABEL,
@@ -432,20 +434,10 @@ export function createContinuousLearningService(options?: {
         idempotencyKey: `hts_auto_approved:${input.productId}:${input.recommendedHtsCode}:${input.ruleVersion ?? "v"}`,
       });
 
-      if (recorded?.created) {
-        await this.promoteToClientReference({
-          companyId: input.companyId,
-          productName: input.productName,
-          countryOfOrigin: input.countryOfOrigin,
-          productCode: input.productCode,
-          referenceHtsCode: input.recommendedHtsCode,
-          documentHtsCode: input.originalHtsCode,
-          sourceLabel: RUNTIME_APPROVAL_LEARNING_LABEL,
-          notes: "Promoted from auto-approved exact top-match outcome.",
-          eventId: recorded.data.id,
-        });
-      }
-
+      // Event only: promoting every auto-approval into client_hts_references
+      // mid-batch changes findBestMatch for later products and can flip
+      // exact-match outcomes to client_reference_conflict. Manual confirms
+      // and explicit HTS corrections still promote.
       return recorded?.data ?? null;
     },
 
@@ -481,12 +473,15 @@ export function createContinuousLearningService(options?: {
         idempotencyKey: `product_fields_corrected:${input.productId}:${JSON.stringify(input.after).slice(0, 120)}`,
       });
 
-      if (recorded?.created && htsAfter) {
+      // Only promote when the working HTS actually changed — description-only
+      // edits must not rewrite company reference memory.
+      const htsBefore = input.htsBefore?.trim() || null;
+      if (recorded?.created && htsAfter && htsAfter !== htsBefore) {
         await this.promoteToClientReference({
           companyId: input.companyId,
           productName: input.productName,
           countryOfOrigin: input.countryOfOrigin,
-          productCode: input.productCode,
+          productCode: null,
           referenceHtsCode: htsAfter,
           documentHtsCode: input.documentHtsCode,
           sourceLabel: RUNTIME_CORRECTION_LEARNING_LABEL,

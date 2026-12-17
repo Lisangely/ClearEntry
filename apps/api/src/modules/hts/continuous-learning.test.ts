@@ -88,11 +88,11 @@ describe("continuous learning capture + company isolation", () => {
       companyId,
       productName: "Nylon Case",
       countryOfOrigin: "CN",
-      productCode: "casecn11",
     });
     expect(match?.referenceHtsCode).toBe("6305.39.0000");
     expect(match?.sourceLabel).toBe(RUNTIME_APPROVAL_LEARNING_LABEL);
     expect(match?.legallyVerified).toBe(false);
+    expect(match?.normalizedProductCode).toBe("");
 
     const events = await learning.listForCompany(companyId);
     expect(
@@ -121,7 +121,6 @@ describe("continuous learning capture + company isolation", () => {
       companyId: companyA,
       productName: "Ethernet Switch 24 Port",
       countryOfOrigin: "CN",
-      productCode: "sw24",
     });
     expect(fromA?.normalizedReferenceHts).toBe("8517620090");
 
@@ -129,7 +128,6 @@ describe("continuous learning capture + company isolation", () => {
       companyId: companyB,
       productName: "Ethernet Switch 24 Port",
       countryOfOrigin: "CN",
-      productCode: "sw24",
     });
     expect(fromB).toBeNull();
 
@@ -231,10 +229,36 @@ describe("continuous learning capture + company isolation", () => {
       companyId,
       productName: "Widget",
       countryOfOrigin: "TW",
-      productCode: "wdg-1",
     });
     expect(match?.sourceLabel).toBe(RUNTIME_CORRECTION_LEARNING_LABEL);
     expect(match?.legallyVerified).toBe(false);
+  });
+
+  it("records auto-approved outcomes without promoting into client refs", async () => {
+    const companyId = await seedCompany("Auto Only Co", "AOC");
+    const learning = createContinuousLearningService({ database: db });
+    const refs = createClientHtsReferencesService({ database: db });
+
+    const event = await learning.captureAutoApproved({
+      companyId,
+      shipmentId: createId(),
+      productId: createId(),
+      productName: "Scanner Unit",
+      countryOfOrigin: "JP",
+      productCode: "scan-1",
+      originalHtsCode: "8471.60.8000",
+      recommendedHtsCode: "8471.60.8000",
+      recommendationRunId: createId(),
+      ruleVersion: "exact-top-match-soft-signals-v2",
+    });
+    expect(event?.eventType).toBe("hts_auto_approved");
+
+    const match = await refs.findBestMatch({
+      companyId,
+      productName: "Scanner Unit",
+      countryOfOrigin: "JP",
+    });
+    expect(match).toBeNull();
   });
 
   it("preserves Auto-Approval exact-top-match semantics (learning does not approve alone)", () => {
