@@ -79,6 +79,7 @@ import { attributesFromProvisionalProfile } from "./product-web-research.auto";
 import { createHtsAssignedValidationService } from "./hts-assigned-validation.service";
 import { createHtsAutoApprovalService } from "./hts-auto-approval.service";
 import { summarizeAutoApprovalBatch } from "./hts-auto-approval";
+import { createContinuousLearningService } from "./continuous-learning.service";
 import {
   clearHtsEditionIndexCache,
   getHtsEditionIndex,
@@ -1311,6 +1312,30 @@ export function createHtsRecommendationService(options?: {
           database,
         }).scheduleValidationBackground(product.id);
         await autoApprovalService.markManualApproval(product.id);
+
+        const rejectedHtsCodes = run.candidates
+          .filter((item) => item.id !== candidate.id)
+          .map((item) => item.htsCode)
+          .slice(0, 20);
+        void createContinuousLearningService({ database })
+          .captureManualHtsConfirmation({
+            companyId: shipment.companyId,
+            shipmentId: shipment.id,
+            productId: product.id,
+            productName:
+              product.productName || product.description || product.sku,
+            countryOfOrigin: product.countryOfOrigin,
+            productCode: product.sku,
+            documentHtsCode:
+              ("documentHtsCode" in product
+                ? (product.documentHtsCode as string | null | undefined)
+                : null) ?? null,
+            htsBefore: previousHts,
+            htsAfter: input.selectedHtsCode,
+            recommendationRunId: run.id,
+            rejectedHtsCodes,
+          })
+          .catch(() => undefined);
 
         if (
           input.saveToVerifiedLibrary === true &&

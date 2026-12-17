@@ -43,6 +43,7 @@ import {
 import { HttpError } from "../../lib/http-error";
 import { lookupHtsCode } from "./parsers/decimal-divide";
 import { prepareImportedProductClassification } from "../hts/hts-import-classification";
+import { createContinuousLearningService } from "../hts/continuous-learning.service";
 import { runSqliteTransactionAsync } from "../../lib/sqlite-transaction";
 import {
   createDocumentStorage,
@@ -956,6 +957,7 @@ export function createExtractionsService(options?: {
               .select({
                 id: shipments.id,
                 currency: shipments.currency,
+                companyId: shipments.companyId,
               })
               .from(shipments)
               .where(eq(shipments.id, existing.extraction.shipmentId))
@@ -1254,6 +1256,29 @@ export function createExtractionsService(options?: {
           assignedHtsValidation.scheduleValidationBackground(productId),
       });
 
+      let invoiceCorrectedCount = 0;
+      try {
+        const originalInvoice = JSON.parse(
+          existing.extraction.originalInvoiceJson,
+        ) as { lines?: unknown };
+        const originalLines = JSON.stringify(originalInvoice.lines ?? []);
+        if (originalLines !== existing.extraction.linesJson) {
+          invoiceCorrectedCount = 1;
+        }
+      } catch {
+        invoiceCorrectedCount = 0;
+      }
+      void createContinuousLearningService({ database })
+        .captureExtractionApproved({
+          companyId: shipment.companyId,
+          shipmentId: shipment.id,
+          sourceDocumentId: existing.extraction.documentId,
+          sourceExtractionId: id,
+          lineCount: importedProductIds.length,
+          correctedLineCount: invoiceCorrectedCount,
+        })
+        .catch(() => undefined);
+
       const updated = await findExtractionRow(id);
       if (!updated) {
         throw new HttpError(500, "Extraction import did not persist");
@@ -1334,6 +1359,7 @@ export function createExtractionsService(options?: {
               .select({
                 id: shipments.id,
                 currency: shipments.currency,
+                companyId: shipments.companyId,
               })
               .from(shipments)
               .where(eq(shipments.id, existing.extraction.shipmentId))
@@ -1648,6 +1674,31 @@ export function createExtractionsService(options?: {
         scheduleHtsValidation: (productId) =>
           assignedHtsValidation.scheduleValidationBackground(productId),
       });
+
+      let packingCorrectedCount = 0;
+      try {
+        const originalPacking = existing.extraction.originalPackingJson
+          ? (JSON.parse(existing.extraction.originalPackingJson) as {
+              lines?: unknown;
+            })
+          : null;
+        const originalLines = JSON.stringify(originalPacking?.lines ?? []);
+        if (originalLines !== existing.extraction.linesJson) {
+          packingCorrectedCount = 1;
+        }
+      } catch {
+        packingCorrectedCount = 0;
+      }
+      void createContinuousLearningService({ database })
+        .captureExtractionApproved({
+          companyId: shipment.companyId,
+          shipmentId: shipment.id,
+          sourceDocumentId: existing.extraction.documentId,
+          sourceExtractionId: id,
+          lineCount: importedProductIds.length,
+          correctedLineCount: packingCorrectedCount,
+        })
+        .catch(() => undefined);
 
       const updated = await findExtractionRow(id);
       if (!updated) {

@@ -441,11 +441,21 @@ export async function updateExtractionPostgres(
 
 export async function findShipmentCurrencyPostgres(shipmentId: string) {
   const pool = getAppPostgresPool();
-  const result = await pool.query<{ id: string; currency: string }>(
-    `SELECT id, currency FROM shipments WHERE id = $1 LIMIT 1`,
+  const result = await pool.query<{
+    id: string;
+    currency: string;
+    company_id: string;
+  }>(
+    `SELECT id, currency, company_id FROM shipments WHERE id = $1 LIMIT 1`,
     [shipmentId],
   );
-  return result.rows[0] ?? null;
+  const row = result.rows[0];
+  if (!row) return null;
+  return {
+    id: row.id,
+    currency: row.currency,
+    companyId: row.company_id,
+  };
 }
 
 export async function findProductIdsBySourceExtractionPostgres(
