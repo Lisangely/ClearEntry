@@ -47,18 +47,53 @@ export type LearningBackfillPreviewInput = z.infer<
   typeof learningBackfillPreviewSchema
 >;
 
+export interface LearningBackfillCandidateCounts {
+  confirmedReviews: number;
+  autoApprovedOutcomes: number;
+  productsWithWorkingHts: number;
+  rejectedScopeRows: number;
+  layoutFingerprintsFromExtractions: number;
+}
+
 export interface LearningBackfillPreviewResult {
   companyId: string;
   dryRun: true;
-  candidates: {
-    confirmedReviews: number;
-    autoApprovedOutcomes: number;
-    productsWithWorkingHts: number;
-    rejectedScopeRows: number;
-    layoutFingerprintsFromExtractions: number;
-  };
+  candidates: LearningBackfillCandidateCounts;
   wouldPromoteClientRefs: number;
   wouldRecordEvents: number;
   conflicts: number;
   message: string;
 }
+
+export interface LearningBackfillApplyTotals {
+  eventsRecorded: number;
+  eventsSkipped: number;
+  clientRefsPromoted: number;
+  clientRefsSkipped: number;
+  layoutFingerprintsUpserted: number;
+  layoutFingerprintsSkipped: number;
+  rejectedScopesRecorded: number;
+  conflicts: number;
+}
+
+export interface LearningBackfillApplyResult {
+  companyId: string;
+  dryRun: false;
+  applied: true;
+  candidates: LearningBackfillCandidateCounts;
+  totals: LearningBackfillApplyTotals;
+  message: string;
+}
+
+export interface LearningBackfillApplyRefused {
+  applied: false;
+  reason: string;
+}
+
+export const learningBackfillApplySchema = z.object({
+  companyId: z.string().trim().min(1),
+  confirmApply: z.literal(true),
+});
+export type LearningBackfillApplyInput = z.infer<
+  typeof learningBackfillApplySchema
+>;

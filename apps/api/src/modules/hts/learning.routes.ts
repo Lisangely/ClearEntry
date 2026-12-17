@@ -88,18 +88,27 @@ export function createLearningRoutes(options?: { database?: Database }) {
     if (!companyId) {
       throw new HttpError(400, "companyId is required");
     }
-    // Hard refuse live apply until explicit user/coordinator approval workflow.
-    const result = await backfill.apply(companyId);
-    return context.json(
-      {
-        data: result,
-        meta: {
-          confirmApplyReceived: body.confirmApply === true,
-          dryRunOnly: true,
+    const confirmApply = body.confirmApply === true;
+    const result = await backfill.apply(companyId, { confirmApply });
+    if (!result.applied) {
+      return context.json(
+        {
+          data: result,
+          meta: {
+            confirmApplyReceived: confirmApply,
+            dryRunOnly: true,
+          },
         },
+        409,
+      );
+    }
+    return context.json({
+      data: result,
+      meta: {
+        confirmApplyReceived: true,
+        dryRunOnly: false,
       },
-      409,
-    );
+    });
   });
 
   return routes;
