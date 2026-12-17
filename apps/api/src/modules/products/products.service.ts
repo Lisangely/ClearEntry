@@ -16,6 +16,7 @@ import {
   classificationFieldsChanged,
   scheduleProductClassificationAfterSave,
 } from "../hts/hts-import-classification";
+import { createContinuousLearningService } from "../hts/continuous-learning.service";
 import { mapProduct } from "./products.mapper";
 import {
   createProductPostgres,
@@ -58,6 +59,7 @@ export function createProductsService(database: Database = defaultDb) {
       .select({
         id: shipments.id,
         currency: shipments.currency,
+        companyId: shipments.companyId,
       })
       .from(shipments)
       .where(eq(shipments.id, shipmentId))
@@ -69,6 +71,65 @@ export function createProductsService(database: Database = defaultDb) {
     }
 
     return shipment;
+  }
+
+  async function captureProductLearning(input: {
+    companyId: string;
+    shipmentId: string;
+    productId: string;
+    previous: {
+      productName?: string | null;
+      description?: string | null;
+      htsCode?: string | null;
+      countryOfOrigin?: string | null;
+      sku?: string | null;
+      notes?: string | null;
+      documentHtsCode?: string | null;
+    };
+    next: {
+      productName?: string | null;
+      description?: string | null;
+      htsCode?: string | null;
+      countryOfOrigin?: string | null;
+      sku?: string | null;
+      notes?: string | null;
+      documentHtsCode?: string | null;
+    };
+    patch: UpdateProductInput;
+  }) {
+    if (!classificationFieldsChanged(input.patch, input.previous)) return;
+    const productName =
+      input.next.productName ||
+      input.next.description ||
+      input.next.sku ||
+      "product";
+    void createContinuousLearningService({ database })
+      .captureProductCorrection({
+        companyId: input.companyId,
+        shipmentId: input.shipmentId,
+        productId: input.productId,
+        before: {
+          productName: input.previous.productName ?? null,
+          description: input.previous.description ?? null,
+          htsCode: input.previous.htsCode ?? null,
+          countryOfOrigin: input.previous.countryOfOrigin ?? null,
+          notes: input.previous.notes ?? null,
+        },
+        after: {
+          productName: input.next.productName ?? null,
+          description: input.next.description ?? null,
+          htsCode: input.next.htsCode ?? null,
+          countryOfOrigin: input.next.countryOfOrigin ?? null,
+          notes: input.next.notes ?? null,
+        },
+        htsBefore: input.previous.htsCode ?? null,
+        htsAfter: input.next.htsCode ?? null,
+        productName,
+        countryOfOrigin: input.next.countryOfOrigin,
+        productCode: input.next.sku,
+        documentHtsCode: input.next.documentHtsCode ?? null,
+      })
+      .catch(() => undefined);
   }
 
   async function ensureSkuAvailable(
@@ -252,6 +313,17 @@ export function createProductsService(database: Database = defaultDb) {
             force: true,
           });
         }
+        const shipment = await getShipmentCurrency(
+          updated.product.shipmentId,
+        );
+        await captureProductLearning({
+          companyId: shipment.companyId,
+          shipmentId: updated.product.shipmentId,
+          productId: id,
+          previous: updated.previous,
+          next: updated.product,
+          patch: input,
+        });
         return { data: updated.data, meta: updated.meta };
       }
 
@@ -351,6 +423,16 @@ export function createProductsService(database: Database = defaultDb) {
           force: true,
         });
       }
+
+      const shipment = await getShipmentCurrency(updated.product.shipmentId);
+      await captureProductLearning({
+        companyId: shipment.companyId,
+        shipmentId: updated.product.shipmentId,
+        productId: id,
+        previous: existing.product,
+        next: updated.product,
+        patch: input,
+      });
 
       const meta = await getShipmentProductTotals(
         database,

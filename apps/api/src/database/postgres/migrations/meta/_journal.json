@@ -78,6 +78,13 @@
       "when": 1765900000000,
       "tag": "0011_hts_auto_approval_rule_version",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1766000000000,
+      "tag": "0012_learning_events",
+      "breakpoints": true
     }
   ]
 }

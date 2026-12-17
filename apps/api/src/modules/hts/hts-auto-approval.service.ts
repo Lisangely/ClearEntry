@@ -24,6 +24,7 @@ import {
 } from "../../database/schema";
 import { HttpError } from "../../lib/http-error";
 import { createClientHtsReferencesService } from "./client-hts-references.service";
+import { createContinuousLearningService } from "./continuous-learning.service";
 import {
   evaluateHtsAutoApproval,
   normalizeHtsForApproval,
@@ -549,6 +550,7 @@ export function createHtsAutoApprovalService(options?: { database?: Database }) 
       return mapAutoApproval(existing);
     }
 
+    const previousStatus = existing?.validationStatus ?? null;
     const stored = await persistDecision({
       productId: product.id,
       shipmentId: product.shipmentId,
@@ -557,6 +559,30 @@ export function createHtsAutoApprovalService(options?: { database?: Database }) 
       editionLabel: edition?.editionLabel ?? null,
       recommendationRunId: runId,
     });
+
+    if (
+      decision.status === "auto_approved" &&
+      previousStatus !== "auto_approved" &&
+      decision.originalHtsCode &&
+      decision.recommendedHtsCode
+    ) {
+      void createContinuousLearningService({ database })
+        .captureAutoApproved({
+          companyId: product.companyId,
+          shipmentId: product.shipmentId,
+          productId: product.id,
+          productName:
+            product.productName || product.description || product.sku,
+          countryOfOrigin: product.countryOfOrigin,
+          productCode: product.sku,
+          originalHtsCode: decision.originalHtsCode,
+          recommendedHtsCode: decision.recommendedHtsCode,
+          recommendationRunId: runId,
+          ruleVersion: HTS_AUTO_APPROVAL_RULE_VERSION,
+        })
+        .catch(() => undefined);
+    }
+
     return mapAutoApproval(stored);
   }
 
