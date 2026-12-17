@@ -1,8 +1,16 @@
 import { describe, expect, it } from "vitest";
 import { db } from "../../database/client";
 import { createId } from "../../database/ids";
-import { companies } from "../../database/schema";
+import {
+  companies,
+  htsClassificationReviews,
+  products,
+  shipments,
+} from "../../database/schema";
+import { htsAutoApprovals } from "../../database/schema/hts-auto-approval";
 import { evaluateHtsAutoApproval } from "./hts-auto-approval";
+import { createClientHtsReferencesService } from "./client-hts-references.service";
+import { createContinuousLearningService } from "./continuous-learning.service";
 import { createLayoutFingerprintService } from "./layout-fingerprint.service";
 import { createLearningBackfillService } from "./learning-backfill.service";
 import { createLearningRejectedScopesService } from "./learning-rejected-scopes.service";
@@ -198,7 +206,7 @@ describe("learning layout fingerprints + rejected scopes + backfill preview", ()
     ).toBe(true);
   });
 
-  it("backfill preview is read-only and apply refuses live writes", async () => {
+  it("backfill preview is read-only and apply refuses without confirmApply", async () => {
     const companyId = await seedCompany("Backfill Preview Co", "BFP");
     const backfill = createLearningBackfillService({ database: db });
     const preview = await backfill.preview(companyId);
@@ -206,9 +214,106 @@ describe("learning layout fingerprints + rejected scopes + backfill preview", ()
     expect(preview.companyId).toBe(companyId);
     expect(preview.message.toLowerCase()).toContain("preview");
 
-    const apply = await backfill.apply(companyId);
-    expect(apply.applied).toBe(false);
-    expect(apply.reason.toLowerCase()).toContain("approval");
+    const refused = await backfill.apply(companyId);
+    expect(refused.applied).toBe(false);
+    if (!refused.applied) {
+      expect(refused.reason.toLowerCase()).toContain("confirm");
+    }
+  });
+
+  it("backfill apply is idempotent, company-scoped, and promotes confirmed HTS", async () => {
+    const companyA = await seedCompany("Backfill Apply Co A", "BAA");
+    const companyB = await seedCompany("Backfill Apply Co B", "BAB");
+    const backfill = createLearningBackfillService({ database: db });
+    const learning = createContinuousLearningService({ database: db });
+    const refs = createClientHtsReferencesService({ database: db });
+
+    const shipmentId = createId();
+    const productId = createId();
+    await db.insert(shipments).values({
+      id: shipmentId,
+      companyId: companyA,
+      reference: `BF-${shipmentId.slice(0, 8)}`,
+      originCountry: "China",
+      destinationCountry: "United States",
+      transportationMode: "ocean",
+      currency: "USD",
+      status: "draft",
+    });
+    await db.insert(products).values({
+      id: productId,
+      shipmentId,
+      sku: `SKU-${productId.slice(0, 6)}`,
+      productName: "Nylon Case",
+      description: "Nylon Case",
+      htsCode: "6305.39.0000",
+      countryOfOrigin: "CN",
+      quantity: 1,
+      unitOfMeasure: "pcs",
+      unitPrice: 1000,
+      documentHtsCode: "6305.39.0000",
+    });
+    await db.insert(htsClassificationReviews).values({
+      id: createId(),
+      productId,
+      shipmentId,
+      originalHtsCode: "6305.39.0000",
+      selectedHtsCode: "6305.39.0000",
+      validationStatus: "valid_reference_code",
+      reviewStatus: "confirmed",
+      confirmedAt: new Date(),
+    });
+    await db.insert(htsAutoApprovals).values({
+      id: createId(),
+      productId,
+      shipmentId,
+      originalHtsCode: "6305.39.0000",
+      recommendedHtsCode: "6305.39.0000",
+      validationStatus: "auto_approved",
+      explanation: "test auto",
+      evidenceJson: "[]",
+      ruleVersion: "exact-top-match-soft-signals-v2",
+    });
+
+    const preview = await backfill.preview(companyA);
+    expect(preview.candidates.confirmedReviews).toBe(1);
+    expect(preview.candidates.autoApprovedOutcomes).toBe(1);
+    expect(preview.candidates.productsWithWorkingHts).toBe(1);
+
+    const first = await backfill.apply(companyA, { confirmApply: true });
+    expect(first.applied).toBe(true);
+    if (!first.applied) return;
+    expect(first.totals.eventsRecorded).toBeGreaterThanOrEqual(2);
+    expect(first.totals.clientRefsPromoted).toBeGreaterThanOrEqual(1);
+
+    const matchA = await refs.findBestMatch({
+      companyId: companyA,
+      productName: "Nylon Case",
+      countryOfOrigin: "CN",
+    });
+    expect(matchA?.referenceHtsCode).toBe("6305.39.0000");
+    expect(matchA?.legallyVerified).toBe(false);
+
+    const leakB = await refs.findBestMatch({
+      companyId: companyB,
+      productName: "Nylon Case",
+      countryOfOrigin: "CN",
+    });
+    expect(leakB).toBeNull();
+
+    const second = await backfill.apply(companyA, { confirmApply: true });
+    expect(second.applied).toBe(true);
+    if (!second.applied) return;
+    expect(second.totals.eventsRecorded).toBe(0);
+    expect(second.totals.eventsSkipped).toBeGreaterThanOrEqual(2);
+
+    const events = await learning.listForCompany(companyA, { limit: 50 });
+    expect(
+      events.some((row) => row.eventType === "hts_manual_confirmed"),
+    ).toBe(true);
+    expect(events.some((row) => row.eventType === "hts_auto_approved")).toBe(
+      true,
+    );
   });
 
   it("preserves Auto-Approval when rejected scope exists but original matches top", () => {

@@ -146,6 +146,8 @@ export function createContinuousLearningService(options?: {
   }
 
   return {
+    findByIdempotencyKey,
+
     /**
      * Record a learning event. Idempotent on idempotencyKey.
      * Fail-soft: never throws to callers of product/HTS save paths.
