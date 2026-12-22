@@ -1,6 +1,9 @@
 import {
   HTS_AUTO_APPROVAL_CLIENT_REF_EXPLANATION,
   HTS_AUTO_APPROVAL_EXPLANATION,
+  HTS_AUTO_APPROVAL_HIERARCHICAL_CLIENT_REF_EXPLANATION,
+  HTS_AUTO_APPROVAL_HIERARCHICAL_EXPLANATION,
+  HTS_AUTO_APPROVAL_HIERARCHICAL_METHOD,
   htsCodesMatchAtSameLevel,
   isSoftHtsConflictFlag,
   isValidHtsFormat,
@@ -8,6 +11,11 @@ import {
   rankHtsCandidatesByRelevance,
   type HtsAutoApprovalStatus,
 } from "@clearentry/shared";
+import {
+  isCompleteStatisticalCode,
+  isParentHtsCategory,
+  verifyHtsDescendant,
+} from "./hts-hierarchy";
 
 export {
   htsCodesMatchAtSameLevel,
@@ -29,6 +37,7 @@ export interface AutoApprovalEditionCode {
   normalizedCode: string;
   htsCode: string;
   classificationLevel: string;
+  parentCode?: string | null;
 }
 
 export interface AutoApprovalEvaluationInput {
@@ -307,31 +316,52 @@ export function evaluateHtsAutoApproval(
     };
   }
 
+  const exactUniqueTopMatch =
+    topInfo.unique && htsCodesMatchAtSameLevel(original, top.htsCode);
+  const hierarchical = exactUniqueTopMatch
+    ? null
+    : findHierarchicalChildMatch({
+        original,
+        top,
+        ranked,
+        editionCodes: input.editionCodes,
+      });
+  const matchingChild = hierarchical?.child ?? null;
+  const hierarchicalEligible = Boolean(hierarchical?.eligible);
+  const matchEligible = exactUniqueTopMatch || hierarchicalEligible;
+
   const allConflicts = [
     ...new Set(
-      [...(input.classificationConflicts ?? []), ...(top.conflictFlags ?? [])]
+      [
+        ...(input.classificationConflicts ?? []),
+        ...(top.conflictFlags ?? []),
+        ...(matchingChild?.conflictFlags ?? []),
+      ]
         .filter(Boolean)
         .map(String),
     ),
   ];
   // Soft labels such as "Requires More Information" and their reviewer hints
   // are not mandatory blockers. Keep them out of the critical set; exact unique
-  // top matches must auto-approve when edition/structural checks already passed.
+  // top matches and verified hierarchical child matches must auto-approve when
+  // edition/structural checks already passed.
   const softReviewerHints = [
     ...(top.candidateLabel === "requires_more_information"
       ? (top.missingAttributes ?? [])
+      : []),
+    ...(matchingChild?.candidateLabel === "requires_more_information"
+      ? (matchingChild.missingAttributes ?? [])
       : []),
   ].filter(Boolean);
   const criticalMissing = [...(input.criticalMissingAttributes ?? [])].filter(
     Boolean,
   );
-  const exactUniqueTopMatch =
-    topInfo.unique && htsCodesMatchAtSameLevel(original, top.htsCode);
   const softConflicts = allConflicts.filter((flag) => isSoftHtsConflictFlag(flag));
   const hardConflicts = allConflicts.filter((flag) => !isSoftHtsConflictFlag(flag));
   // Soft retrieval flags (e.g. residual "Other" lines) never block an exact
-  // unique top match. Hard semantic conflicts still do.
-  const conflicts = exactUniqueTopMatch ? hardConflicts : allConflicts;
+  // unique top match or a verified hierarchical child match. Hard semantic
+  // conflicts still do.
+  const conflicts = matchEligible ? hardConflicts : allConflicts;
 
   if (!topInfo.unique) {
     return {
@@ -341,6 +371,24 @@ export function evaluateHtsAutoApproval(
       explanation:
         "The highest-ranked recommendation is tied or ambiguous. Manual review is required.",
       evidence: ["CLASSIFICATION_AMBIGUOUS", "ambiguous_top_rank"],
+    };
+  }
+
+  if (hierarchical?.ambiguous) {
+    return {
+      ...base,
+      status: "needs_review",
+      approved: false,
+      explanation:
+        "Multiple descendant HTS codes under the highest-ranked category remain plausible. Manual review is required.",
+      evidence: [
+        "CLASSIFICATION_AMBIGUOUS",
+        "ambiguous_hierarchical_children",
+        `original:${original}`,
+        `parent:${top.htsCode}`,
+        ...(matchingChild ? [`child:${matchingChild.htsCode}`] : []),
+        ...hierarchical.competingChildren.map((code) => `competing_child:${code}`),
+      ],
     };
   }
 
@@ -355,7 +403,7 @@ export function evaluateHtsAutoApproval(
     };
   }
 
-  if (!exactUniqueTopMatch && criticalMissing.length > 0) {
+  if (!matchEligible && criticalMissing.length > 0) {
     return {
       ...base,
       status: "needs_review",
@@ -366,7 +414,7 @@ export function evaluateHtsAutoApproval(
     };
   }
 
-  if (!exactUniqueTopMatch) {
+  if (!matchEligible) {
     return {
       ...base,
       status: "needs_review",
@@ -385,11 +433,13 @@ export function evaluateHtsAutoApproval(
         ...(softReviewerHints.length > 0
           ? softReviewerHints.map((hint) => `soft_hint:${hint}`)
           : []),
+        ...(hierarchical?.reason ? [`hierarchy:${hierarchical.reason}`] : []),
       ],
     };
   }
 
   const clientRef = input.clientReferenceHtsCode?.trim() || null;
+  const approvedCode = matchingChild?.htsCode ?? top.htsCode;
   if (clientRef) {
     if (input.clientReferenceHasInternalConflict) {
       return {
@@ -424,7 +474,51 @@ export function evaluateHtsAutoApproval(
   }
 
   const clientAgrees =
-    Boolean(clientRef) && htsCodesMatchAtSameLevel(clientRef, top.htsCode);
+    Boolean(clientRef) && htsCodesMatchAtSameLevel(clientRef, approvedCode);
+
+  if (hierarchicalEligible && matchingChild && hierarchical) {
+    const childConfidence = Number.isFinite(matchingChild.searchRelevanceScore)
+      ? matchingChild.searchRelevanceScore
+      : confidence;
+    return {
+      ...base,
+      recommendedHtsCode: top.htsCode,
+      alternativeHtsCode: matchingChild.htsCode,
+      confidence: childConfidence,
+      ranking: hierarchical.childRank,
+      status: "auto_approved",
+      approved: true,
+      approvalMethod: HTS_AUTO_APPROVAL_HIERARCHICAL_METHOD,
+      explanation: clientAgrees
+        ? HTS_AUTO_APPROVAL_HIERARCHICAL_CLIENT_REF_EXPLANATION
+        : HTS_AUTO_APPROVAL_HIERARCHICAL_EXPLANATION,
+      evidence: [
+        `original:${original}`,
+        `parent:${top.htsCode}`,
+        `child:${matchingChild.htsCode}`,
+        `child_rank:${hierarchical.childRank}`,
+        `hierarchy:${hierarchical.path.join(">")}`,
+        `parent_confidence:${confidence ?? "unavailable"}`,
+        `confidence:${childConfidence ?? "unavailable"}`,
+        `edition:${input.editionLabel ?? input.editionId ?? "active"}`,
+        "mandatory_checks_passed",
+        "verified_official_parent_child",
+        ...(matchingChild.candidateLabel === "requires_more_information" ||
+        top.candidateLabel === "requires_more_information"
+          ? ["soft_label_requires_more_information_ignored_for_hierarchical_match"]
+          : []),
+        ...(softConflicts.length > 0
+          ? softConflicts.map((flag) => `soft_conflict_ignored:${flag}`)
+          : []),
+        ...(softReviewerHints.length > 0
+          ? softReviewerHints.map((hint) => `soft_hint:${hint}`)
+          : []),
+        ...(clientAgrees
+          ? [`client_reference:${clientRef}`, "client_reference_agreement"]
+          : []),
+      ],
+    };
+  }
 
   return {
     ...base,
@@ -453,6 +547,109 @@ export function evaluateHtsAutoApproval(
         ? [`client_reference:${clientRef}`, "client_reference_agreement"]
         : []),
     ],
+  };
+}
+
+function findHierarchicalChildMatch(input: {
+  original: string;
+  top: AutoApprovalCandidate;
+  ranked: AutoApprovalCandidate[];
+  editionCodes: AutoApprovalEditionCode[];
+}): {
+  eligible: boolean;
+  ambiguous: boolean;
+  child: AutoApprovalCandidate | null;
+  childRank: number | null;
+  competingChildren: string[];
+  path: string[];
+  reason: string | null;
+} | null {
+  const parentNormalized = normalizeHtsForApproval(input.top.htsCode);
+  const originalNormalized = normalizeHtsForApproval(input.original);
+  if (!parentNormalized || !originalNormalized) return null;
+  if (!isParentHtsCategory(parentNormalized, input.editionCodes)) {
+    return {
+      eligible: false,
+      ambiguous: false,
+      child: null,
+      childRank: null,
+      competingChildren: [],
+      path: [],
+      reason: "top_recommendation_is_not_a_parent_category",
+    };
+  }
+
+  let matched: {
+    child: AutoApprovalCandidate;
+    rank: number;
+    path: string[];
+  } | null = null;
+  const displayedStatisticalDescendants: Array<{
+    candidate: AutoApprovalCandidate;
+    rank: number;
+  }> = [];
+
+  input.ranked.forEach((candidate, index) => {
+    if (index === 0) return;
+    const childNormalized = normalizeHtsForApproval(candidate.htsCode);
+    if (!childNormalized) return;
+    if (!isCompleteStatisticalCode(childNormalized, input.editionCodes)) return;
+    const relationship = verifyHtsDescendant(
+      childNormalized,
+      parentNormalized,
+      input.editionCodes,
+    );
+    if (!relationship.verified) return;
+    displayedStatisticalDescendants.push({ candidate, rank: index + 1 });
+    if (
+      !matched &&
+      htsCodesMatchAtSameLevel(input.original, candidate.htsCode)
+    ) {
+      matched = { child: candidate, rank: index + 1, path: relationship.path };
+    }
+  });
+
+  if (!matched) {
+    return {
+      eligible: false,
+      ambiguous: false,
+      child: null,
+      childRank: null,
+      competingChildren: [],
+      path: [],
+      reason: "no_displayed_verified_child_matches_original",
+    };
+  }
+
+  const competingChildren = displayedStatisticalDescendants
+    .filter(
+      (item) =>
+        !htsCodesMatchAtSameLevel(item.candidate.htsCode, matched!.child.htsCode) &&
+        item.candidate.searchRelevanceScore >=
+          matched!.child.searchRelevanceScore,
+    )
+    .map((item) => item.candidate.htsCode);
+
+  if (competingChildren.length > 0) {
+    return {
+      eligible: false,
+      ambiguous: true,
+      child: matched.child,
+      childRank: matched.rank,
+      competingChildren,
+      path: matched.path,
+      reason: "multiple_plausible_descendant_codes",
+    };
+  }
+
+  return {
+    eligible: true,
+    ambiguous: false,
+    child: matched.child,
+    childRank: matched.rank,
+    competingChildren: [],
+    path: matched.path,
+    reason: null,
   };
 }
 

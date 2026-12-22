@@ -1,4 +1,5 @@
 import {
+  HTS_AUTO_APPROVAL_HIERARCHICAL_METHOD,
   HTS_AUTO_APPROVAL_RULE_VERSION,
   htsCodesMatchAtSameLevel,
   isSoftHtsConflictFlag,
@@ -18,6 +19,7 @@ export type ReconciliationAction =
   | "keep_auto_approved"
   | "protected_manual"
   | "propose_reevaluate"
+  | "propose_hierarchical_reevaluate"
   | "needs_recommendation"
   | "no_exact_match"
   | "ambiguous_top";
@@ -49,6 +51,7 @@ export interface ReconciliationPreview {
     alreadyAutoApproved: number;
     protectedManual: number;
     proposeReevaluate: number;
+    proposeHierarchicalReevaluate: number;
     needsRecommendation: number;
     ambiguousTop: number;
     companies: number;
@@ -368,12 +371,42 @@ export async function previewHtsAutoApprovalReconciliation(
     );
   }
 
+  const service = createHtsAutoApprovalService({ database });
+  for (let index = 0; index < all.length; index += 1) {
+    const row = all[index]!;
+    if (row.action !== "no_exact_match") continue;
+    if (row.currentStatus === "auto_approved") continue;
+    try {
+      const preview = await service.evaluateProduct(row.productId, {
+        requireCompletedRecommendation: true,
+        persist: false,
+      });
+      if (
+        preview?.validationStatus === "auto_approved" &&
+        preview.approvalMethod === HTS_AUTO_APPROVAL_HIERARCHICAL_METHOD
+      ) {
+        all[index] = {
+          ...row,
+          recommendedHts: preview.recommendedHtsCode,
+          relevance: preview.confidence,
+          action: "propose_hierarchical_reevaluate",
+          proposedStatus: "auto_approved",
+        };
+      }
+    } catch {
+      // Preview must stay read-only even if one product cannot be evaluated.
+    }
+  }
+
   const exact = all.filter(
     (row) =>
       row.action === "keep_auto_approved" ||
       row.action === "propose_reevaluate",
   );
   const propose = all.filter((row) => row.action === "propose_reevaluate");
+  const proposeHierarchical = all.filter(
+    (row) => row.action === "propose_hierarchical_reevaluate",
+  );
   const namedSkuPreview = all.filter((row) =>
     NAMED_SKUS.has(row.sku.toLowerCase()),
   );
@@ -392,6 +425,7 @@ export async function previewHtsAutoApprovalReconciliation(
       protectedManual: all.filter((row) => row.action === "protected_manual")
         .length,
       proposeReevaluate: propose.length,
+      proposeHierarchicalReevaluate: proposeHierarchical.length,
       needsRecommendation: all.filter(
         (row) => row.action === "needs_recommendation",
       ).length,
@@ -410,8 +444,13 @@ export async function previewHtsAutoApprovalReconciliation(
         .length,
     },
     namedSkuPreview,
-    sample: propose.slice(0, options?.sampleLimit ?? 40),
-    productIdsToReevaluate: propose.map((row) => row.productId),
+    sample: [...propose, ...proposeHierarchical].slice(
+      0,
+      options?.sampleLimit ?? 40,
+    ),
+    productIdsToReevaluate: [...propose, ...proposeHierarchical].map(
+      (row) => row.productId,
+    ),
   };
 }
 

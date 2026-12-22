@@ -95,6 +95,7 @@ function buildPack(codeRows: HtsCodeIndexRow[]): HtsEditionIndexPack {
       normalizedCode: row.normalizedCode,
       htsCode: row.htsCode,
       classificationLevel: row.classificationLevel,
+      parentCode: row.parentCode ?? null,
     });
   }
   return { rows, byNormalized, editionCodes, builtAt: Date.now() };

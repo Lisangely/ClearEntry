@@ -6,6 +6,7 @@ import {
   htsClassificationLevelLabel,
   htsReviewStatusLabel,
   htsValidationStatusLabel,
+  htsAutoApprovalMethodLabel,
   htsAutoApprovalStatusLabel,
   type HtsAutoApprovalHistoryRecord,
   type HtsAutoApprovalRecord,
@@ -247,17 +248,36 @@ export function HtsClassificationReviewPage() {
           </div>
           <p className="text-sm text-muted-foreground">{autoApproval.explanation}</p>
           <dl className="grid gap-1 text-sm">
-            <div>Original HTS: {autoApproval.originalHtsCode ?? "—"}</div>
-            <div>Top recommendation: {autoApproval.recommendedHtsCode ?? "—"}</div>
+            <div>Original Document HTS: {autoApproval.originalHtsCode ?? "—"}</div>
+            {autoApproval.approvalMethod ===
+            "automatic_hierarchical_child_match" ? (
+              <>
+                <div>
+                  Parent Recommendation: {autoApproval.recommendedHtsCode ?? "—"}
+                </div>
+                <div>
+                  Matching Child Recommendation:{" "}
+                  {autoApproval.alternativeHtsCode ?? "—"}
+                </div>
+                <div>
+                  Hierarchical relationship:{" "}
+                  {autoApproval.evidence.find((item) =>
+                    item.startsWith("hierarchy:"),
+                  ) ?? "Verified official parent-child relationship"}
+                </div>
+              </>
+            ) : (
+              <div>
+                Top recommendation: {autoApproval.recommendedHtsCode ?? "—"}
+              </div>
+            )}
             {autoApproval.confidence != null ? (
               <div>Confidence: {autoApproval.confidence}%</div>
             ) : null}
             <div>Official edition: {autoApproval.editionLabel ?? "—"}</div>
             <div>
               Approval method:{" "}
-              {autoApproval.approvalMethod === "automatic_top_match"
-                ? "Automatic"
-                : (autoApproval.approvalMethod ?? "—")}
+              {htsAutoApprovalMethodLabel(autoApproval.approvalMethod)}
             </div>
             <div>
               Approval date:{" "}
