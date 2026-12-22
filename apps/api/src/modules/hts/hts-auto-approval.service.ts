@@ -86,6 +86,7 @@ function sameApproval(
     recommendedHtsCode: string | null;
     editionId: string | null;
     recommendationRunId: string | null;
+    approvalMethod: string | null;
   },
 ) {
   return (
@@ -94,6 +95,7 @@ function sameApproval(
     existing.recommendedHtsCode === next.recommendedHtsCode &&
     existing.editionId === next.editionId &&
     existing.recommendationRunId === next.recommendationRunId &&
+    existing.approvalMethod === next.approvalMethod &&
     !existing.overridden
   );
 }
@@ -356,6 +358,7 @@ export function createHtsAutoApprovalService(options?: { database?: Database }) 
         recommendedHtsCode: input.decision.recommendedHtsCode,
         editionId: input.editionId,
         recommendationRunId: input.recommendationRunId,
+        approvalMethod: input.decision.approvalMethod,
       })
     ) {
       return existing;
@@ -440,6 +443,7 @@ export function createHtsAutoApprovalService(options?: { database?: Database }) 
       > | null;
       recommendationFailed?: boolean;
       requireCompletedRecommendation?: boolean;
+      persist?: boolean;
     },
   ): Promise<HtsAutoApprovalRecord | null> {
     const product = await loadProduct(productId);
@@ -548,6 +552,32 @@ export function createHtsAutoApprovalService(options?: { database?: Database }) 
     // Manual approval must not be overwritten. Still record preservation once.
     if (manual && existing?.manualApprovalPreserved) {
       return mapAutoApproval(existing);
+    }
+
+    if (options?.persist === false) {
+      return {
+        id: existing?.id ?? "preview",
+        productId: product.id,
+        shipmentId: product.shipmentId,
+        originalHtsCode: decision.originalHtsCode,
+        recommendedHtsCode: decision.recommendedHtsCode,
+        alternativeHtsCode: decision.alternativeHtsCode,
+        validationStatus: decision.status,
+        approvalMethod: decision.approvalMethod,
+        approvedAt: null,
+        confidence: decision.confidence,
+        ranking: decision.ranking,
+        editionId: edition?.id ?? null,
+        editionLabel: edition?.editionLabel ?? null,
+        explanation: decision.explanation,
+        evidence: decision.evidence,
+        recommendationRunId: runId,
+        ruleVersion: HTS_AUTO_APPROVAL_RULE_VERSION,
+        manualApprovalPreserved: decision.preserveManual,
+        overridden: Boolean(existing?.overridden),
+        createdAt: existing?.createdAt.toISOString() ?? new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
     }
 
     const previousStatus = existing?.validationStatus ?? null;

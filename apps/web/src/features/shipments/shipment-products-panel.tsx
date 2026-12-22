@@ -7,6 +7,7 @@ import {
   type HtsAssignedValidationBulkSummary,
   type HtsAssignedValidationResult,
   type HtsAssignedValidationStatus,
+  htsAutoApprovalMethodLabel,
   htsAutoApprovalStatusLabel,
   type HtsAutoApprovalRecord,
   type Product,
@@ -604,13 +605,38 @@ export function ShipmentProductsPanel({
                 {autoApprovalDetailId === row.id ? (
                   <div className="max-w-[240px] rounded-md border border-emerald-100 bg-emerald-50/60 p-2 text-[11px] text-foreground">
                     <p>{approval.explanation}</p>
-                    <p>Original HTS: {approval.originalHtsCode ?? "—"}</p>
-                    <p>Top recommendation: {approval.recommendedHtsCode ?? "—"}</p>
+                    <p>Original Document HTS: {approval.originalHtsCode ?? "—"}</p>
+                    {approval.approvalMethod ===
+                    "automatic_hierarchical_child_match" ? (
+                      <>
+                        <p>
+                          Parent Recommendation:{" "}
+                          {approval.recommendedHtsCode ?? "—"}
+                        </p>
+                        <p>
+                          Matching Child Recommendation:{" "}
+                          {approval.alternativeHtsCode ?? "—"}
+                        </p>
+                        <p>
+                          Hierarchical relationship:{" "}
+                          {approval.evidence.find((item) =>
+                            item.startsWith("hierarchy:"),
+                          ) ?? "Verified official parent-child relationship"}
+                        </p>
+                      </>
+                    ) : (
+                      <p>
+                        Top recommendation: {approval.recommendedHtsCode ?? "—"}
+                      </p>
+                    )}
                     {approval.confidence != null ? (
                       <p>Confidence: {approval.confidence}%</p>
                     ) : null}
                     <p>Official edition: {approval.editionLabel ?? "—"}</p>
-                    <p>Approval method: Automatic</p>
+                    <p>
+                      Approval method:{" "}
+                      {htsAutoApprovalMethodLabel(approval.approvalMethod)}
+                    </p>
                     <p>
                       Approval date:{" "}
                       {approval.approvedAt

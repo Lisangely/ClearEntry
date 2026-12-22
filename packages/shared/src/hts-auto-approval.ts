@@ -1,6 +1,8 @@
 import { normalizeHtsCode } from "./hts";
 
 export const HTS_AUTO_APPROVAL_METHOD = "automatic_top_match" as const;
+export const HTS_AUTO_APPROVAL_HIERARCHICAL_METHOD =
+  "automatic_hierarchical_child_match" as const;
 
 /**
  * Bump when auto-approval eligibility rules change so existing Needs Review
@@ -8,15 +10,35 @@ export const HTS_AUTO_APPROVAL_METHOD = "automatic_top_match" as const;
  * v2: soft Requires More Information labels and soft conflict flags
  * (generic_other_line, material_may_not_match_provision_text) do not block an
  * exact unique top match after shared digit normalization.
+ * v3: a later displayed recommendation may auto-approve when it is a verified
+ * official descendant of the unique highest-ranked parent category and matches
+ * the original document HTS. Live bulk apply still requires authorization.
  */
 export const HTS_AUTO_APPROVAL_RULE_VERSION =
-  "exact-top-match-soft-signals-v2" as const;
+  "hierarchical-child-match-v3" as const;
 
 export const HTS_AUTO_APPROVAL_EXPLANATION =
   "Original HTS code matches ClearEntry's top recommendation and passed mandatory validation checks.";
 
+export const HTS_AUTO_APPROVAL_HIERARCHICAL_EXPLANATION =
+  "Original HTS matches a valid subclassification of the highest-ranked HTS category.";
+
 export const HTS_AUTO_APPROVAL_CLIENT_REF_EXPLANATION =
   "Original HTS code matches ClearEntry's top recommendation and the client HTS reference. Client references are ranking aids only and are not legally verified.";
+
+export const HTS_AUTO_APPROVAL_HIERARCHICAL_CLIENT_REF_EXPLANATION =
+  "Original HTS matches a valid subclassification of the highest-ranked HTS category and the client HTS reference. Client references are ranking aids only and are not legally verified.";
+
+export function htsAutoApprovalMethodLabel(
+  method: string | null | undefined,
+): string {
+  if (method === HTS_AUTO_APPROVAL_METHOD) return "Automatic";
+  if (method === HTS_AUTO_APPROVAL_HIERARCHICAL_METHOD) {
+    return "Automatic hierarchical child match";
+  }
+  if (method === "manual") return "Manual";
+  return method?.trim() || "—";
+}
 
 /**
  * Shared HTS digit normalization for auto-approval and client references.

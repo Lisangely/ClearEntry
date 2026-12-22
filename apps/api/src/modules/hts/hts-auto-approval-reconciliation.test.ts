@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 describe("HTS auto-approval reconciliation policy", () => {
   it("exposes a stable rule version for soft-signal exact matches", () => {
     expect(HTS_AUTO_APPROVAL_RULE_VERSION).toBe(
-      "exact-top-match-soft-signals-v2",
+      "hierarchical-child-match-v3",
     );
   });
 
