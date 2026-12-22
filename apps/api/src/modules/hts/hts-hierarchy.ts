@@ -111,6 +111,98 @@ export function verifyHtsDescendant(
   return { verified: false, path };
 }
 
+export interface HierarchyTieResolution {
+  resolved: boolean;
+  preferredNormalized: string | null;
+  parentNormalized: string | null;
+  path: string[];
+  reason: string;
+}
+
+/**
+ * Collapse a relevance tie only when every tied code sits on one official
+ * ancestor-descendant branch. Prefix similarity alone is not enough.
+ * The preferred code is the unique most specific tied candidate.
+ */
+export function resolveHierarchyAwareTie(
+  tiedCodes: string[],
+  editionCodes: AutoApprovalEditionCode[],
+): HierarchyTieResolution {
+  const distinct = [
+    ...new Set(
+      tiedCodes
+        .map((code) => normalizeHtsForApproval(code))
+        .filter((code): code is string => Boolean(code)),
+    ),
+  ];
+  if (distinct.length <= 1) {
+    return {
+      resolved: false,
+      preferredNormalized: distinct[0] ?? null,
+      parentNormalized: null,
+      path: [],
+      reason: "not_a_multi_code_tie",
+    };
+  }
+
+  const byNormalized = indexEditionCodes(editionCodes);
+  if (distinct.some((code) => !byNormalized.has(code))) {
+    return {
+      resolved: false,
+      preferredNormalized: null,
+      parentNormalized: null,
+      path: [],
+      reason: "tied_code_missing_from_active_catalog",
+    };
+  }
+
+  const preferred = distinct.filter((candidate) =>
+    distinct.every((other) => {
+      if (other === candidate) return true;
+      return verifyHtsDescendant(candidate, other, editionCodes).verified;
+    }),
+  );
+
+  if (preferred.length !== 1) {
+    return {
+      resolved: false,
+      preferredNormalized: null,
+      parentNormalized: null,
+      path: [],
+      reason:
+        preferred.length > 1
+          ? "multiple_equally_specific_tied_candidates"
+          : "tied_candidates_are_not_one_official_branch",
+    };
+  }
+
+  const preferredNormalized = preferred[0]!;
+  const ancestors = distinct.filter((code) => code !== preferredNormalized);
+  const parentNormalized =
+    ancestors.find((ancestor) =>
+      ancestors.every(
+        (other) =>
+          other === ancestor ||
+          verifyHtsDescendant(ancestor, other, editionCodes).verified,
+      ),
+    ) ?? ancestors[0] ?? null;
+  const path = parentNormalized
+    ? verifyHtsDescendant(
+        preferredNormalized,
+        parentNormalized,
+        editionCodes,
+      ).path
+    : [preferredNormalized];
+
+  return {
+    resolved: true,
+    preferredNormalized,
+    parentNormalized,
+    path,
+    reason: "single_official_branch_prefers_most_specific_candidate",
+  };
+}
+
 export function isCompleteStatisticalCode(
   normalized: string,
   editionCodes: AutoApprovalEditionCode[],
