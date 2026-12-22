@@ -14,7 +14,9 @@ import {
 import {
   isCompleteStatisticalCode,
   isParentHtsCategory,
+  resolveHierarchyAwareTie,
   verifyHtsDescendant,
+  type HierarchyTieResolution,
 } from "./hts-hierarchy";
 
 export {
@@ -77,12 +79,18 @@ export interface AutoApprovalEvaluation {
   preserveManual: boolean;
 }
 
-function uniqueTop(candidates: AutoApprovalCandidate[]): {
+function uniqueTop(
+  candidates: AutoApprovalCandidate[],
+  editionCodes: AutoApprovalEditionCode[],
+): {
   unique: boolean;
   top: AutoApprovalCandidate | null;
   ranking: number | null;
+  tieResolution: HierarchyTieResolution | null;
 } {
-  if (candidates.length === 0) return { unique: false, top: null, ranking: null };
+  if (candidates.length === 0) {
+    return { unique: false, top: null, ranking: null, tieResolution: null };
+  }
   const ranked = rankHtsCandidatesByRelevance(candidates);
   const top = ranked[0]!;
   const tied = ranked.filter(
@@ -92,12 +100,32 @@ function uniqueTop(candidates: AutoApprovalCandidate[]): {
     tied.map((item) => normalizeHtsForApproval(item.htsCode) ?? item.htsCode),
   );
   if (tied.length > 1 && distinctCodes.size > 1) {
-    return { unique: false, top, ranking: 1 };
+    const tieResolution = resolveHierarchyAwareTie(
+      tied.map((item) => item.htsCode),
+      editionCodes,
+    );
+    if (tieResolution.resolved && tieResolution.preferredNormalized) {
+      const preferredIndex = ranked.findIndex(
+        (item) =>
+          normalizeHtsForApproval(item.htsCode) ===
+          tieResolution.preferredNormalized,
+      );
+      const preferred = preferredIndex >= 0 ? ranked[preferredIndex]! : null;
+      if (preferred) {
+        return {
+          unique: true,
+          top: preferred,
+          ranking: preferredIndex + 1,
+          tieResolution,
+        };
+      }
+    }
+    return { unique: false, top, ranking: 1, tieResolution };
   }
   if (tied.length > 1 && distinctCodes.size === 1) {
-    return { unique: true, top, ranking: 1 };
+    return { unique: true, top, ranking: 1, tieResolution: null };
   }
-  return { unique: true, top, ranking: 1 };
+  return { unique: true, top, ranking: 1, tieResolution: null };
 }
 
 function findEditionCode(
@@ -162,12 +190,26 @@ export function evaluateHtsAutoApproval(
 ): AutoApprovalEvaluation {
   const original = input.originalHtsCode?.trim() || null;
   const ranked = rankHtsCandidatesByRelevance(input.candidates ?? []);
-  const topInfo = uniqueTop(input.candidates ?? []);
+  const topInfo = uniqueTop(input.candidates ?? [], input.editionCodes ?? []);
   const top = topInfo.top;
   const confidence =
     top && Number.isFinite(top.searchRelevanceScore)
       ? top.searchRelevanceScore
       : null;
+  const tieEvidence =
+    topInfo.tieResolution?.resolved && top
+      ? [
+          "tie_resolved_by_hierarchy",
+          `preferred:${top.htsCode}`,
+          ...(topInfo.tieResolution.parentNormalized
+            ? [`parent:${topInfo.tieResolution.parentNormalized}`]
+            : []),
+          ...(topInfo.tieResolution.path.length > 0
+            ? [`hierarchy:${topInfo.tieResolution.path.join(">")}`]
+            : []),
+          `tie_resolution_reason:${topInfo.tieResolution.reason}`,
+        ]
+      : [];
   const base = {
     originalHtsCode: original,
     recommendedHtsCode: top?.htsCode ?? null,
@@ -370,7 +412,13 @@ export function evaluateHtsAutoApproval(
       approved: false,
       explanation:
         "The highest-ranked recommendation is tied or ambiguous. Manual review is required.",
-      evidence: ["CLASSIFICATION_AMBIGUOUS", "ambiguous_top_rank"],
+      evidence: [
+        "CLASSIFICATION_AMBIGUOUS",
+        "ambiguous_top_rank",
+        ...(topInfo.tieResolution?.reason
+          ? [`tie_unresolved:${topInfo.tieResolution.reason}`]
+          : []),
+      ],
     };
   }
 
@@ -434,6 +482,7 @@ export function evaluateHtsAutoApproval(
           ? softReviewerHints.map((hint) => `soft_hint:${hint}`)
           : []),
         ...(hierarchical?.reason ? [`hierarchy:${hierarchical.reason}`] : []),
+        ...tieEvidence,
       ],
     };
   }
@@ -503,6 +552,7 @@ export function evaluateHtsAutoApproval(
         `edition:${input.editionLabel ?? input.editionId ?? "active"}`,
         "mandatory_checks_passed",
         "verified_official_parent_child",
+        ...tieEvidence,
         ...(matchingChild.candidateLabel === "requires_more_information" ||
         top.candidateLabel === "requires_more_information"
           ? ["soft_label_requires_more_information_ignored_for_hierarchical_match"]
@@ -534,6 +584,7 @@ export function evaluateHtsAutoApproval(
       `confidence:${confidence ?? "unavailable"}`,
       `edition:${input.editionLabel ?? input.editionId ?? "active"}`,
       "mandatory_checks_passed",
+      ...tieEvidence,
       ...(top.candidateLabel === "requires_more_information"
         ? ["soft_label_requires_more_information_ignored_for_exact_match"]
         : []),

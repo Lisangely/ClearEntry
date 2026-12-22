@@ -13,9 +13,15 @@ export const HTS_AUTO_APPROVAL_HIERARCHICAL_METHOD =
  * v3: a later displayed recommendation may auto-approve when it is a verified
  * official descendant of the unique highest-ranked parent category and matches
  * the original document HTS. Live bulk apply still requires authorization.
+ * v4: a relevance tie between a parent and its verified descendant is resolved
+ * by preferring the most specific candidate on that single official branch.
+ * Competing branches and equally plausible children stay Needs Review.
  */
 export const HTS_AUTO_APPROVAL_RULE_VERSION =
-  "hierarchical-child-match-v3" as const;
+  "hierarchy-tie-resolution-v4" as const;
+
+export const HTS_TIE_RESOLUTION_EXPLANATION =
+  "Ranking tie resolved by official HTS hierarchy. The most specific candidate on a single verified branch is preferred.";
 
 export const HTS_AUTO_APPROVAL_EXPLANATION =
   "Original HTS code matches ClearEntry's top recommendation and passed mandatory validation checks.";

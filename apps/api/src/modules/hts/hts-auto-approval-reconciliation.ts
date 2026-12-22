@@ -374,22 +374,35 @@ export async function previewHtsAutoApprovalReconciliation(
   const service = createHtsAutoApprovalService({ database });
   for (let index = 0; index < all.length; index += 1) {
     const row = all[index]!;
-    if (row.action !== "no_exact_match") continue;
+    if (row.action !== "no_exact_match" && row.action !== "ambiguous_top") {
+      continue;
+    }
     if (row.currentStatus === "auto_approved") continue;
     try {
       const preview = await service.evaluateProduct(row.productId, {
         requireCompletedRecommendation: true,
         persist: false,
       });
-      if (
-        preview?.validationStatus === "auto_approved" &&
-        preview.approvalMethod === HTS_AUTO_APPROVAL_HIERARCHICAL_METHOD
-      ) {
+      if (preview?.validationStatus !== "auto_approved") continue;
+      if (preview.approvalMethod === HTS_AUTO_APPROVAL_HIERARCHICAL_METHOD) {
         all[index] = {
           ...row,
           recommendedHts: preview.recommendedHtsCode,
           relevance: preview.confidence,
           action: "propose_hierarchical_reevaluate",
+          proposedStatus: "auto_approved",
+        };
+        continue;
+      }
+      if (
+        row.action === "ambiguous_top" &&
+        preview.approvalMethod === "automatic_top_match"
+      ) {
+        all[index] = {
+          ...row,
+          recommendedHts: preview.recommendedHtsCode,
+          relevance: preview.confidence,
+          action: "propose_reevaluate",
           proposedStatus: "auto_approved",
         };
       }

@@ -249,6 +249,23 @@ export function HtsClassificationReviewPage() {
           <p className="text-sm text-muted-foreground">{autoApproval.explanation}</p>
           <dl className="grid gap-1 text-sm">
             <div>Original Document HTS: {autoApproval.originalHtsCode ?? "—"}</div>
+            {autoApproval.evidence.includes("tie_resolved_by_hierarchy") ? (
+              <>
+                <div>
+                  Preferred candidate:{" "}
+                  {autoApproval.evidence
+                    .find((item) => item.startsWith("preferred:"))
+                    ?.slice("preferred:".length) ?? "—"}
+                </div>
+                <div>
+                  Tie-resolution reason:{" "}
+                  {autoApproval.evidence
+                    .find((item) => item.startsWith("tie_resolution_reason:"))
+                    ?.slice("tie_resolution_reason:".length) ??
+                    "Ranking tie resolved by official HTS hierarchy."}
+                </div>
+              </>
+            ) : null}
             {autoApproval.approvalMethod ===
             "automatic_hierarchical_child_match" ? (
               <>

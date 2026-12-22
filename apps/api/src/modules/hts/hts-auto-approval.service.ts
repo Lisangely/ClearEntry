@@ -512,6 +512,12 @@ export function createHtsAutoApprovalService(options?: { database?: Database }) 
     const hardValidationErrors = await loadHardErrors(productId);
     const rankedCandidates = rankHtsCandidatesByRelevance(candidates);
     const top = rankedCandidates[0];
+    const tiedTopConflicts = rankedCandidates
+      .filter(
+        (candidate) =>
+          top && candidate.searchRelevanceScore === top.searchRelevanceScore,
+      )
+      .flatMap((candidate) => candidate.conflictFlags ?? []);
     // Soft "Requires More Information" reviewer hints must not become mandatory
     // blockers. Understanding gaps remain available for non-exact mismatches.
     const criticalMissingAttributes =
@@ -537,7 +543,7 @@ export function createHtsAutoApprovalService(options?: { database?: Database }) 
         normalizeHtsForApproval(original),
       ),
       hardValidationErrors,
-      classificationConflicts: top?.conflictFlags ?? [],
+      classificationConflicts: tiedTopConflicts,
       criticalMissingAttributes,
       hasManualApproval: manual,
       editionId: edition?.id ?? null,

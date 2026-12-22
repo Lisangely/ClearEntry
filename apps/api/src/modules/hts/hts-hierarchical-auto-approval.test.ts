@@ -453,7 +453,7 @@ describe("hierarchical HTS auto-approval persistence", () => {
     const recon = await previewHtsAutoApprovalReconciliation(db, {
       sampleLimit: 5,
     });
-    expect(recon.ruleVersion).toBe("hierarchical-child-match-v3");
+    expect(recon.ruleVersion).toBe("hierarchy-tie-resolution-v4");
   });
 
   it("20b. does not overwrite a confirmed manual approval during hierarchical evaluation", async () => {

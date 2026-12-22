@@ -5,7 +5,12 @@ import {
   cbpRulingSimilarityDisplay,
   cbpRulingStatusDisplay,
   htsAssignedValidationStatusLabel,
+  htsAutoApprovalStatusLabel,
   htsCandidateLabelDisplay,
+  htsClassificationLevelLabel,
+  HTS_TIE_RESOLUTION_EXPLANATION,
+  type HtsAutoApprovalRecord,
+  type HtsClassificationLevel,
   productWebMatchLevelDisplay,
   productWebResearchAutoStatusDisplay,
   verifiedMatchLabelDisplay,
@@ -33,6 +38,7 @@ import {
   confirmHtsRecommendation,
   confirmProductWebResearch,
   getProductAssignedHtsValidation,
+  getProductHtsAutoApproval,
   getProductWebResearchAutoStatus,
   getProductWebResearchAvailability,
   recordAssignedHtsValidationDecision,
@@ -64,6 +70,33 @@ function toneForAutoStatus(
     default:
       return "neutral";
   }
+}
+
+function hierarchyRoleLabel(
+  candidate: HtsRecommendationCandidate,
+  candidates: HtsRecommendationCandidate[],
+  approval: HtsAutoApprovalRecord | null,
+): string {
+  const level = htsClassificationLevelLabel(
+    candidate.classificationLevel as HtsClassificationLevel,
+  );
+  const preferred = approval?.evidence
+    .find((item) => item.startsWith("preferred:"))
+    ?.slice("preferred:".length);
+  const parent = approval?.evidence
+    .find((item) => item.startsWith("parent:"))
+    ?.slice("parent:".length);
+  if (preferred && candidate.htsCode === preferred) {
+    return `${level} · Preferred candidate`;
+  }
+  if (
+    parent &&
+    candidate.htsCode.replace(/\D/g, "") === parent.replace(/\D/g, "")
+  ) {
+    return `${level} · Parent category`;
+  }
+  void candidates;
+  return level;
 }
 
 function toneForLabel(
@@ -140,6 +173,9 @@ export function HtsRecommendationPage() {
     useState<ProductWebResearchAutoRun | null>(null);
   const [assignedValidation, setAssignedValidation] =
     useState<HtsAssignedValidationResult | null>(null);
+  const [autoApproval, setAutoApproval] = useState<HtsAutoApprovalRecord | null>(
+    null,
+  );
   const [assignedValidationLoading, setAssignedValidationLoading] =
     useState(false);
   const [decisionNotes, setDecisionNotes] = useState("");
@@ -294,6 +330,21 @@ export function HtsRecommendationPage() {
       cancelled = true;
     };
   }, [productId]);
+
+  useEffect(() => {
+    if (!productId) return;
+    let cancelled = false;
+    void getProductHtsAutoApproval(productId)
+      .then((result) => {
+        if (!cancelled) setAutoApproval(result.data);
+      })
+      .catch(() => {
+        if (!cancelled) setAutoApproval(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [productId, run?.id]);
 
   useEffect(() => {
     if (!productId) return;
@@ -1806,6 +1857,60 @@ export function HtsRecommendationPage() {
         </section>
       ) : null}
 
+      {autoApproval ? (
+        <section className="space-y-2 rounded-xl border border-border bg-card p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold">HTS hierarchy and approval</h2>
+            <StatusBadge
+              label={htsAutoApprovalStatusLabel(autoApproval.validationStatus)}
+              tone={
+                autoApproval.validationStatus === "auto_approved"
+                  ? "success"
+                  : "warning"
+              }
+            />
+          </div>
+          <p className="text-sm text-muted-foreground">{autoApproval.explanation}</p>
+          <dl className="grid gap-1 text-sm">
+            <div>Original Document HTS: {autoApproval.originalHtsCode ?? "—"}</div>
+            <div>
+              Preferred candidate:{" "}
+              {autoApproval.evidence
+                .find((item) => item.startsWith("preferred:"))
+                ?.slice("preferred:".length) ??
+                autoApproval.recommendedHtsCode ??
+                "—"}
+            </div>
+            <div>
+              Parent category:{" "}
+              {autoApproval.evidence
+                .find((item) => item.startsWith("parent:"))
+                ?.slice("parent:".length) ?? "—"}
+            </div>
+            <div>
+              Hierarchy relationship:{" "}
+              {autoApproval.evidence.find((item) => item.startsWith("hierarchy:")) ??
+                "—"}
+            </div>
+            {autoApproval.evidence.includes("tie_resolved_by_hierarchy") ? (
+              <div>
+                Tie-resolution reason:{" "}
+                {autoApproval.evidence
+                  .find((item) => item.startsWith("tie_resolution_reason:"))
+                  ?.slice("tie_resolution_reason:".length) ??
+                  HTS_TIE_RESOLUTION_EXPLANATION}
+              </div>
+            ) : null}
+            {autoApproval.validationStatus !== "auto_approved" ? (
+              <div>Remaining uncertainty: {autoApproval.explanation}</div>
+            ) : null}
+          </dl>
+          <p className="text-xs text-muted-foreground">
+            Alternative relevant candidates remain listed below.
+          </p>
+        </section>
+      ) : null}
+
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)]">
         <div className="space-y-6">
         <section className="overflow-hidden rounded-xl border border-border bg-card">
@@ -1823,6 +1928,7 @@ export function HtsRecommendationPage() {
               <thead className="bg-muted/50 text-xs uppercase tracking-wide text-muted-foreground">
                 <tr>
                   <th className="px-3 py-2">HTS Code</th>
+                  <th className="px-3 py-2">Hierarchy</th>
                   <th className="px-3 py-2">Official Description</th>
                   <th className="px-3 py-2">Search Relevance</th>
                   <th className="px-3 py-2">Label</th>
@@ -1839,6 +1945,9 @@ export function HtsRecommendationPage() {
                     onClick={() => setSelected(candidate)}
                   >
                     <td className="px-3 py-2 font-medium">{candidate.htsCode}</td>
+                    <td className="px-3 py-2 text-muted-foreground">
+                      {hierarchyRoleLabel(candidate, run?.candidates ?? [], autoApproval)}
+                    </td>
                     <td className="max-w-md px-3 py-2 text-muted-foreground">
                       {candidate.officialDescription}
                     </td>
@@ -1859,7 +1968,7 @@ export function HtsRecommendationPage() {
                 {(run?.candidates.length ?? 0) === 0 ? (
                   <tr>
                     <td
-                      colSpan={5}
+                      colSpan={6}
                       className="px-3 py-8 text-center text-muted-foreground"
                     >
                       No reliable HTS candidates can be recommended from the
