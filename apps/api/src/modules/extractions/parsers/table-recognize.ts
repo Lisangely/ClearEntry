@@ -1904,6 +1904,7 @@ export function recognizeProductTable(input: {
     }
     const unitWeight = get("unitWeight") || null;
     let documentHtsCode = get("documentHtsCode") || null;
+    const chapter98HtsCode = get("chapter98HtsCode") || null;
     let quantity = parseNumberCell(get("quantity"));
     let sku = get("sku") ?? null;
     // Description column sometimes captures qty when OCR collapses the row.
@@ -1987,6 +1988,7 @@ export function recognizeProductTable(input: {
       commoditySpecification,
       unitWeight,
       documentHtsCode,
+      chapter98HtsCode,
       quantity,
       unitOfMeasure: get("unitOfMeasure") || "EA",
       unitPrice: input.mode === "packing_list" ? null : unitPrice,

@@ -35,6 +35,10 @@ export const shipments = sqliteTable(
     estimatedArrival: integer("estimated_arrival", { mode: "timestamp_ms" }),
     currency: text("currency").notNull().default("USD"),
     status: text("status").notNull().default("draft"),
+    /** Optional shipment-level indicator. Product-level flags take precedence. */
+    containsReturnedGoods: integer("contains_returned_goods", { mode: "boolean" })
+      .notNull()
+      .default(false),
     createdAt: integer("created_at", { mode: "timestamp_ms" })
       .notNull()
       .default(sql`(unixepoch() * 1000)`),

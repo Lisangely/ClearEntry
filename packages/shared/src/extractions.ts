@@ -235,6 +235,8 @@ export const extractedLineSchema = z.object({
   documentHtsLookup: z.string().nullable().optional(),
   /** hs for 6 digits, hts for 8 or 10 digits, otherwise other. */
   documentHtsKind: z.enum(["hs", "hts", "other"]).nullable().optional(),
+  /** Chapter 98 / returned-goods HTS printed on the document; never replaces regular HTS. */
+  chapter98HtsCode: z.string().nullable().optional(),
   /** Per-row document HTS values kept when detail rows are consolidated. */
   sourceHtsCodes: z
     .array(

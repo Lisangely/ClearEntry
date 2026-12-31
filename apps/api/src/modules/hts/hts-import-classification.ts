@@ -397,6 +397,11 @@ async function runQueuedJob(item: QueuedJob) {
       { status: "completed", lastError: null, forceReclassify: false },
       item.database,
     );
+    void import("./returned-goods.service")
+      .then(({ scheduleReturnedGoodsClassification }) =>
+        scheduleReturnedGoodsClassification(product.id, item.database),
+      )
+      .catch(() => undefined);
   } catch (error) {
     const message =
       error instanceof Error && error.message.trim()

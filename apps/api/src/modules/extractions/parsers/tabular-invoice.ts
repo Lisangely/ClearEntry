@@ -113,12 +113,23 @@ const HEADER_ALIASES: Record<string, string[]> = {
     "tariff classification",
     "commodity code",
     "tariff code",
+    "regular hts code",
+    "regular hts",
     "hts number",
     "hts code",
     "htsus",
     "hs code",
     "hs tariff",
     "hts",
+  ],
+  chapter98HtsCode: [
+    "chapter 98 hts code",
+    "chapter 98 hts",
+    "chapter 98",
+    "returned goods hts",
+    "special hts",
+    "9801 hts",
+    "hts 9801",
   ],
   quantity: [
     "rcvd qty",
@@ -525,6 +536,7 @@ export function parseTabularInvoice(
     let commoditySpecification = cell(row, indexes.commoditySpecification);
     const unitWeight = cell(row, indexes.unitWeight);
     let documentHtsCode = preserveHtsCode(cell(row, indexes.documentHtsCode));
+    const chapter98HtsCode = preserveHtsCode(cell(row, indexes.chapter98HtsCode));
     // Keep Product Name and Description as separate fields when both exist.
     // Only fall back across fields when one column is missing.
     let description =
@@ -697,6 +709,7 @@ export function parseTabularInvoice(
       documentHtsCode,
       documentHtsLookup: lookupHtsCode(documentHtsCode),
       documentHtsKind: documentHtsKind(documentHtsCode),
+      chapter98HtsCode,
       quantity: quantity != null && Number.isFinite(quantity) ? quantity : null,
       unitOfMeasure,
       unitPrice,

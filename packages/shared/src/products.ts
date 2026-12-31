@@ -118,6 +118,19 @@ export interface Product {
   unitPriceDerived?: boolean;
   skuGenerated?: boolean;
   importOperationId?: string | null;
+  isReturnedGoods?: boolean | null;
+  documentChapter98HtsCode?: string | null;
+  chapter98HtsCode?: string | null;
+  chapter98ValidationStatus?: string | null;
+  returnedGoodsStatus?: string | null;
+  returnReason?: string | null;
+  originalExportDate?: string | null;
+  returnDate?: string | null;
+  countryOfExport?: string | null;
+  chapter98EligibilityStatus?: string | null;
+  chapter98ReviewNotes?: string | null;
+  chapter98ApprovalMethod?: string | null;
+  chapter98HtsEdition?: string | null;
 }
 
 export interface ProductTotals {

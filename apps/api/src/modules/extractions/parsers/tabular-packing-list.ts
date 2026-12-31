@@ -82,12 +82,23 @@ const HEADER_ALIASES: Record<string, string[]> = {
     "tariff classification",
     "commodity code",
     "tariff code",
+    "regular hts code",
+    "regular hts",
     "hts number",
     "hts code",
     "htsus",
     "hs code",
     "hs tariff",
     "hts",
+  ],
+  chapter98HtsCode: [
+    "chapter 98 hts code",
+    "chapter 98 hts",
+    "chapter 98",
+    "returned goods hts",
+    "special hts",
+    "9801 hts",
+    "hts 9801",
   ],
   description: [
     "item description",
@@ -466,6 +477,7 @@ export function parseTabularPackingList(
     const packageReferences = cell(row, indexes.packageReferences);
     const lineCountry = cell(row, indexes.countryOfOrigin);
     let documentHtsCode = preserveHtsCode(cell(row, indexes.documentHtsCode));
+    const chapter98HtsCode = preserveHtsCode(cell(row, indexes.chapter98HtsCode));
     if (
       documentHtsCode &&
       /^\d{4}(\.\d{2}){0,3}$/.test(documentHtsCode.replace(/\s/g, ""))
@@ -543,6 +555,7 @@ export function parseTabularPackingList(
       documentHtsCode,
       documentHtsLookup: lookupHtsCode(documentHtsCode),
       documentHtsKind: documentHtsKind(documentHtsCode),
+      chapter98HtsCode,
       packages,
       grossWeight,
       netWeight,

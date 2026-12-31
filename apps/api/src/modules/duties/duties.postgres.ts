@@ -109,6 +109,7 @@ export async function getProductWithShipmentPostgres(productId: string) {
     ProductRow & { currency: string; shipment_id_ref: string }
   >(
     `SELECT p.id, p.shipment_id, p.sku, p.hts_code, p.country_of_origin,
+            p.is_returned_goods, p.chapter98_hts_code, p.chapter98_eligibility_status,
             s.id AS shipment_id_ref, s.currency
      FROM products p
      INNER JOIN shipments s ON s.id = p.shipment_id
@@ -125,6 +126,15 @@ export async function getProductWithShipmentPostgres(productId: string) {
       sku: row.sku,
       htsCode: row.hts_code,
       countryOfOrigin: row.country_of_origin,
+      isReturnedGoods: Boolean(
+        (row as { is_returned_goods?: number | null }).is_returned_goods,
+      ),
+      chapter98HtsCode:
+        (row as { chapter98_hts_code?: string | null }).chapter98_hts_code ??
+        null,
+      chapter98EligibilityStatus:
+        (row as { chapter98_eligibility_status?: string | null })
+          .chapter98_eligibility_status ?? null,
     },
     shipment: { id: row.shipment_id_ref, currency: row.currency },
   };

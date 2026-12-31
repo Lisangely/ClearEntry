@@ -149,6 +149,7 @@ export interface Shipment {
   totalQuantity: number;
   /** Sum of product line totals in integer minor currency units. */
   totalDeclaredValue: number;
+  containsReturnedGoods?: boolean;
 }
 
 export type ShipmentDetails = Shipment;

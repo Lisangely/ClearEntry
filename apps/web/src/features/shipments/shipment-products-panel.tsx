@@ -9,7 +9,11 @@ import {
   type HtsAssignedValidationStatus,
   htsAutoApprovalMethodLabel,
   htsAutoApprovalStatusLabel,
+  chapter98EligibilityLabel,
+  chapter98ValidationLabel,
+  type Chapter98ClassificationRecord,
   type HtsAutoApprovalRecord,
+  type ShipmentDocument,
   type Product,
   type ProductComplianceWarning,
   type ProductTotals,
@@ -43,6 +47,16 @@ import {
   listProducts,
   updateProduct,
 } from "@/services/products";
+import {
+  approveProductReturnedGoods,
+  downloadCommercialInvoice,
+  getProductReturnedGoods,
+  rejectProductReturnedGoods,
+  revalidateProductReturnedGoods,
+  setShipmentReturnedGoods,
+  updateProductReturnedGoods,
+} from "@/services/returned-goods";
+import { listShipmentDocuments } from "@/services/documents";
 
 function validationTone(
   status: HtsAssignedValidationStatus | "not_yet_validated",
@@ -105,6 +119,19 @@ export function ShipmentProductsPanel({
   const [autoApprovalDetailId, setAutoApprovalDetailId] = useState<string | null>(
     null,
   );
+  const [returnedGoodsDetailId, setReturnedGoodsDetailId] = useState<
+    string | null
+  >(null);
+  const [returnedGoodsRecord, setReturnedGoodsRecord] =
+    useState<Chapter98ClassificationRecord | null>(null);
+  const [shipmentDocuments, setShipmentDocuments] = useState<ShipmentDocument[]>(
+    [],
+  );
+  const [containsReturnedGoods, setContainsReturnedGoods] = useState(
+    Boolean(shipment.containsReturnedGoods),
+  );
+  const [evidenceDraft, setEvidenceDraft] = useState("");
+  const [returnReasonDraft, setReturnReasonDraft] = useState("");
   const [bulkAutoApprovalSummary, setBulkAutoApprovalSummary] = useState<{
     autoApproved: number;
     needsReview: number;
@@ -511,12 +538,14 @@ export function ShipmentProductsPanel({
     }
   }
 
+  const showReturnedGoodsColumns =
+    containsReturnedGoods || products.some((product) => product.isReturnedGoods);
   const columns = useMemo<DataTableColumn<Product>[]>(
     () => [
       {
         id: "product",
         header: "Product",
-        className: "min-w-[12rem] max-w-[18rem]",
+        className: "min-w-[10rem] max-w-[16rem]",
         cell: (row) => {
           const title = row.productName?.trim() || row.description;
           const showDescription =
@@ -579,9 +608,83 @@ export function ShipmentProductsPanel({
         },
       },
       {
+        id: "returnedGoods",
+        header: "Returned",
+        className: "w-[5.5rem]",
+        cell: (row) => (
+          <button
+            type="button"
+            className="text-left"
+            onClick={() =>
+              void updateProductReturnedGoods(row.id, {
+                isReturnedGoods: !row.isReturnedGoods,
+              }).then(() => loadProducts())
+            }
+          >
+            {row.isReturnedGoods ? (
+              <StatusBadge tone="info">Returned</StatusBadge>
+            ) : (
+              <span
+                className="text-muted-foreground"
+                title="Mark returned"
+                aria-label={`Mark ${row.sku} as returned`}
+              >
+                —
+              </span>
+            )}
+          </button>
+        ),
+      },
+      {
+        id: "chapter98",
+        header: "Ch. 98",
+        className: "min-w-[7rem]",
+        cell: (row) => {
+          if (!row.isReturnedGoods) {
+            return <span className="text-muted-foreground">—</span>;
+          }
+          return (
+            <div className="space-y-1">
+              <StatusBadge
+                tone={
+                  row.chapter98EligibilityStatus === "eligible_approved"
+                    ? "success"
+                    : row.chapter98EligibilityStatus === "not_eligible"
+                      ? "danger"
+                      : "warning"
+                }
+              >
+                {chapter98EligibilityLabel(row.chapter98EligibilityStatus)}
+              </StatusBadge>
+              <button
+                type="button"
+                className="block text-[11px] text-muted-foreground underline-offset-2 hover:underline"
+                onClick={() => {
+                  const next = returnedGoodsDetailId === row.id ? null : row.id;
+                  setReturnedGoodsDetailId(next);
+                  setReturnedGoodsRecord(null);
+                  setReturnReasonDraft(row.returnReason ?? "");
+                  setEvidenceDraft("");
+                  if (next) {
+                    void getProductReturnedGoods(row.id)
+                      .then((result) => setReturnedGoodsRecord(result.data))
+                      .catch(() => undefined);
+                    void listShipmentDocuments(shipment.id)
+                      .then((result) => setShipmentDocuments(result.data))
+                      .catch(() => undefined);
+                  }
+                }}
+              >
+                Dual HTS
+              </button>
+            </div>
+          );
+        },
+      },
+      {
         id: "htsValidation",
         header: "Status",
-        className: "min-w-[10rem]",
+        className: "min-w-[8rem]",
         cell: (row) => {
           const approval = autoApprovalsByProduct[row.id];
           const validation = validationsByProduct[row.id];
@@ -737,7 +840,7 @@ export function ShipmentProductsPanel({
       {
         id: "compliance",
         header: "Flags",
-        className: "min-w-[6rem]",
+        className: "min-w-[4.5rem]",
         cell: (row) => {
           const warnings = warningsByProduct[row.id] ?? [];
           if (warnings.length === 0) {
@@ -811,46 +914,52 @@ export function ShipmentProductsPanel({
         header: "Actions",
         className: "w-[1%] whitespace-nowrap",
         cell: (row) => (
-          <div className="flex flex-wrap items-center gap-1">
+          <div className="flex flex-col items-start gap-0.5">
             <Link
               to={`/shipments/${shipment.id}/products/${row.id}/hts-matches`}
-              className="inline-flex h-7 items-center rounded-lg px-2 text-[0.75rem] font-medium text-foreground hover:bg-muted"
+              className="inline-flex h-6 items-center rounded-lg px-1.5 text-[0.7rem] font-medium text-foreground hover:bg-muted"
             >
               Find HTS
             </Link>
             <Link
               to={`/shipments/${shipment.id}/products/${row.id}/hts-review`}
-              className="inline-flex h-7 items-center rounded-lg px-2 text-[0.75rem] font-medium text-foreground hover:bg-muted"
+              className="inline-flex h-6 items-center rounded-lg px-1.5 text-[0.7rem] font-medium text-foreground hover:bg-muted"
             >
               Review
             </Link>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              aria-label={`Edit ${row.sku}`}
-              onClick={() => {
-                setFormMode("edit");
-                setSelectedProduct(row);
-                setFormOpen(true);
-              }}
-            >
-              <Pencil className="size-4" />
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              aria-label={`Delete ${row.sku}`}
-              onClick={() => setDeleteTarget(row)}
-            >
-              <Trash2 className="size-4" />
-            </Button>
+            <div className="flex items-center">
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label={`Edit ${row.sku}`}
+                onClick={() => {
+                  setFormMode("edit");
+                  setSelectedProduct(row);
+                  setFormOpen(true);
+                }}
+              >
+                <Pencil className="size-4" />
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label={`Delete ${row.sku}`}
+                onClick={() => setDeleteTarget(row)}
+              >
+                <Trash2 className="size-4" />
+              </Button>
+            </div>
           </div>
         ),
       },
-    ],
-    [shipment.id, validationsByProduct, warningsByProduct, autoApprovalsByProduct, autoApprovalDetailId, loadProducts],
+    ].filter(
+      (column) =>
+        showReturnedGoodsColumns ||
+        (column.id !== "returnedGoods" && column.id !== "chapter98"),
+    ),
+    [shipment.id, validationsByProduct, warningsByProduct, autoApprovalsByProduct, autoApprovalDetailId, returnedGoodsDetailId, returnedGoodsRecord, shipmentDocuments, evidenceDraft, returnReasonDraft, loadProducts, showReturnedGoodsColumns],
   );
 
   return (
@@ -907,6 +1016,63 @@ export function ShipmentProductsPanel({
                 onClick={() => void handleValidateAllHts()}
               >
                 {bulkValidating ? "Validating..." : "Validate All HTS Codes"}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() =>
+                  void setShipmentReturnedGoods(
+                    shipment.id,
+                    !containsReturnedGoods,
+                  ).then(() => {
+                    setContainsReturnedGoods((current) => !current);
+                    return loadProducts();
+                  })
+                }
+              >
+                {containsReturnedGoods
+                  ? "Returned Goods: On"
+                  : "Returned Goods: Off"}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() =>
+                  void downloadCommercialInvoice(shipment.id, "xlsx").then(
+                    (result) => {
+                      if (result.unresolvedReturnedGoods > 0) {
+                        pushToast({
+                          tone: "warning",
+                          title: "Unresolved Chapter 98 classifications",
+                          description:
+                            "This export still has returned-goods lines that need review before customs submission.",
+                        });
+                      }
+                    },
+                  )
+                }
+              >
+                Export Invoice Excel
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() =>
+                  void downloadCommercialInvoice(shipment.id, "pdf").then(
+                    (result) => {
+                      if (result.unresolvedReturnedGoods > 0) {
+                        pushToast({
+                          tone: "warning",
+                          title: "Unresolved Chapter 98 classifications",
+                          description:
+                            "This export still has returned-goods lines that need review before customs submission.",
+                        });
+                      }
+                    },
+                  )
+                }
+              >
+                Export Invoice PDF
               </Button>
               <Button
                 onClick={() => {
@@ -1079,6 +1245,176 @@ export function ShipmentProductsPanel({
               }
             />
           ) : null}
+
+          {loadState === "ready" && returnedGoodsDetailId
+            ? (() => {
+                const row = products.find(
+                  (item) => item.id === returnedGoodsDetailId,
+                );
+                if (!row) {
+                  return null;
+                }
+                return (
+                  <div className="space-y-3 rounded-lg border border-border bg-muted/20 p-4 text-sm">
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <p className="font-medium">Dual HTS — {row.sku}</p>
+                        <p className="text-xs text-muted-foreground">
+                          Regular classification and Chapter 98 treatment stay
+                          independent.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        className="text-xs text-muted-foreground underline"
+                        onClick={() => setReturnedGoodsDetailId(null)}
+                      >
+                        Close
+                      </button>
+                    </div>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <p>
+                        Regular HTS:{" "}
+                        {row.htsCode || row.documentHtsCode || "—"}
+                      </p>
+                      <p>
+                        Chapter 98 HTS: {row.chapter98HtsCode || "Pending"}
+                      </p>
+                      <p>
+                        Document Chapter 98:{" "}
+                        {row.documentChapter98HtsCode || "—"}
+                      </p>
+                      <p>
+                        Code status:{" "}
+                        {chapter98ValidationLabel(row.chapter98ValidationStatus)}
+                      </p>
+                      <p>Edition: {row.chapter98HtsEdition || "—"}</p>
+                      <p>
+                        Eligibility:{" "}
+                        {chapter98EligibilityLabel(
+                          row.chapter98EligibilityStatus,
+                        )}
+                      </p>
+                    </div>
+                    {returnedGoodsRecord?.productId === row.id ? (
+                      <div className="space-y-1 text-xs">
+                        <p>
+                          Official description:{" "}
+                          {returnedGoodsRecord.officialDescription || "—"}
+                        </p>
+                        <p>
+                          Mapping: {returnedGoodsRecord.mappingEvidence || "—"}
+                        </p>
+                        {returnedGoodsRecord.unresolvedRequirements.length >
+                        0 ? (
+                          <ul className="list-disc pl-4">
+                            {returnedGoodsRecord.unresolvedRequirements.map(
+                              (item) => (
+                                <li key={item}>{item}</li>
+                              ),
+                            )}
+                          </ul>
+                        ) : null}
+                      </div>
+                    ) : null}
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      <input
+                        className="rounded border border-border px-2 py-1 text-sm"
+                        placeholder="Return reason"
+                        value={returnReasonDraft}
+                        onChange={(event) =>
+                          setReturnReasonDraft(event.target.value)
+                        }
+                      />
+                      <input
+                        className="rounded border border-border px-2 py-1 text-sm"
+                        placeholder="Evidence note or declaration"
+                        value={evidenceDraft}
+                        onChange={(event) =>
+                          setEvidenceDraft(event.target.value)
+                        }
+                      />
+                    </div>
+                    {shipmentDocuments.length > 0 ? (
+                      <div className="flex flex-wrap gap-2 text-xs">
+                        {shipmentDocuments.slice(0, 6).map((document) => (
+                          <button
+                            key={document.id}
+                            type="button"
+                            className="underline"
+                            onClick={() =>
+                              setEvidenceDraft(
+                                `document:${document.id} ${document.originalFilename}`,
+                              )
+                            }
+                          >
+                            {document.originalFilename}
+                          </button>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-xs text-muted-foreground">
+                        No shipment documents linked yet.
+                      </p>
+                    )}
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() =>
+                          void updateProductReturnedGoods(row.id, {
+                            isReturnedGoods: true,
+                            returnReason: returnReasonDraft || undefined,
+                            evidence: evidenceDraft
+                              ? [evidenceDraft]
+                              : undefined,
+                          }).then(() => loadProducts())
+                        }
+                      >
+                        Save / Revalidate
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() =>
+                          void revalidateProductReturnedGoods(row.id).then(() =>
+                            loadProducts(),
+                          )
+                        }
+                      >
+                        Revalidate
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={() =>
+                          void approveProductReturnedGoods(row.id).then(() =>
+                            loadProducts(),
+                          )
+                        }
+                      >
+                        Approve
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() =>
+                          void rejectProductReturnedGoods(
+                            row.id,
+                            "Rejected from product review",
+                          ).then(() => loadProducts())
+                        }
+                      >
+                        Reject
+                      </Button>
+                    </div>
+                  </div>
+                );
+              })()
+            : null}
         </div>
       </DetailSection>
 

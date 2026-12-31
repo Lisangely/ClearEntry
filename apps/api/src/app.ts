@@ -40,6 +40,10 @@ import {
   htsRoutes,
 } from "./modules/hts/hts.routes";
 import {
+  createReturnedGoodsRoutesWithDb,
+  returnedGoodsRoutes,
+} from "./modules/hts/returned-goods.routes";
+import {
   createLearningRoutes,
   learningRoutes,
 } from "./modules/hts/learning.routes";
@@ -159,6 +163,12 @@ export function createApp(options?: {
   app.route(
     "/api",
     options?.db ? createHtsRoutesWithDb(options.db) : htsRoutes,
+  );
+  app.route(
+    "/api",
+    options?.db
+      ? createReturnedGoodsRoutesWithDb(options.db)
+      : returnedGoodsRoutes,
   );
   app.route(
     "/api",

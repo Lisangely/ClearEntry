@@ -235,6 +235,9 @@ export function createDutiesService(options?: {
         id: string;
         shipmentId: string;
         htsCode: string | null;
+        isReturnedGoods?: boolean | number | null;
+        chapter98HtsCode?: string | null;
+        chapter98EligibilityStatus?: string | null;
       };
       let shipmentId: string;
 
@@ -334,6 +337,27 @@ export function createDutiesService(options?: {
       const notes: string[] = [];
       if (parsed.notes?.trim()) {
         notes.push(parsed.notes.trim());
+      }
+      const returned =
+        productRow.isReturnedGoods === true || productRow.isReturnedGoods === 1;
+      if (returned) {
+        notes.push(
+          "Returned-goods / Chapter 98 treatment is conditional until eligibility is verified. Duty below is estimated from the regular HTS classification.",
+        );
+        if (productRow.chapter98HtsCode) {
+          notes.push(
+            `Proposed Chapter 98 code ${productRow.chapter98HtsCode} does not automatically eliminate duty, fees, or Chapter 99 obligations.`,
+          );
+        }
+        if (productRow.chapter98EligibilityStatus !== "eligible_approved") {
+          notes.push(
+            "Chapter 98 eligibility is unresolved and requires manual review before any preferential treatment is applied.",
+          );
+        } else {
+          notes.push(
+            "Chapter 98 eligibility was approved by an authorized user. Confirm remaining fees and Chapter 99 measures separately; do not treat this estimate as a final duty determination.",
+          );
+        }
       }
 
       const rate = parseDutyRateExpression(reference.generalRate);

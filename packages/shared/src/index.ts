@@ -23,6 +23,7 @@ export * from "./hts";
 export * from "./hts-assigned-validation";
 export * from "./hts-recommendations";
 export * from "./hts-auto-approval";
+export * from "./returned-goods";
 export * from "./client-hts-references";
 export * from "./continuous-learning";
 export * from "./learning-layout";
