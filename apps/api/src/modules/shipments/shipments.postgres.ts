@@ -35,6 +35,7 @@ type ShipmentRow = {
   estimated_arrival: number | string | null;
   currency: string;
   status: string;
+  contains_returned_goods?: number | null;
   created_at: number | string;
   updated_at: number | string;
   company_name?: string;
@@ -75,6 +76,7 @@ function toShipmentShape(row: ShipmentRow) {
         : new Date(requireEpochMs(row.estimated_arrival)),
     currency: row.currency,
     status: row.status,
+    containsReturnedGoods: Boolean(row.contains_returned_goods),
     createdAt: new Date(requireEpochMs(row.created_at)),
     updatedAt: new Date(requireEpochMs(row.updated_at)),
   };

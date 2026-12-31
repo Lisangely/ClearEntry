@@ -974,6 +974,7 @@ export function InvoiceExtractionReviewPage() {
                       <th className="px-2 py-2">Excel Row</th>
                       <th className="px-2 py-2">Worksheet</th>
                       <th className="px-2 py-2">Document HTS</th>
+                      <th className="px-2 py-2">Chapter 98 HTS</th>
                       <th className="px-2 py-2">SKU</th>
                       <th className="px-2 py-2">Product Name</th>
                       <th className="px-2 py-2">Description</th>
@@ -1044,6 +1045,20 @@ export function InvoiceExtractionReviewPage() {
                                 Source: {line.sourceTariffCode}
                               </p>
                             ) : null}
+                          </td>
+                          <td className="px-2 py-2 whitespace-nowrap">
+                            <Input
+                              aria-label="Chapter 98 HTS"
+                              value={line.chapter98HtsCode ?? ""}
+                              disabled={!canEdit}
+                              onChange={(event) =>
+                                updateLine(line.lineKey, {
+                                  chapter98HtsCode: event.target.value || null,
+                                  manuallyEdited: true,
+                                })
+                              }
+                              className="min-w-32 font-mono text-xs"
+                            />
                           </td>
                           <td className="px-2 py-2">
                             <SourceCell

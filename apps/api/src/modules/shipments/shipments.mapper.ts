@@ -72,5 +72,6 @@ export function mapShipment(
     documentCount: metrics.documentCount ?? 0,
     totalQuantity: metrics.totalQuantity ?? 0,
     totalDeclaredValue: metrics.totalDeclaredValue ?? 0,
+    containsReturnedGoods: Boolean(row.containsReturnedGoods),
   };
 }

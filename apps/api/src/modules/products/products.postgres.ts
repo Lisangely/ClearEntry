@@ -39,6 +39,21 @@ type ProductRow = {
   document_hts_lookup?: string | null;
   source_tariff_code?: string | null;
   import_operation_id?: string | null;
+  is_returned_goods?: number | null;
+  document_chapter98_hts_code?: string | null;
+  chapter98_hts_code?: string | null;
+  chapter98_validation_status?: string | null;
+  returned_goods_status?: string | null;
+  return_reason?: string | null;
+  original_export_date?: string | null;
+  return_date?: string | null;
+  country_of_export?: string | null;
+  returned_goods_evidence_json?: string | null;
+  chapter98_eligibility_status?: string | null;
+  chapter98_review_notes?: string | null;
+  chapter98_approval_method?: string | null;
+  chapter98_hts_edition?: string | null;
+  chapter98_mapping_json?: string | null;
   unit_price_derived?: number | null;
   sku_generated?: number | null;
   created_at: number | string;
@@ -80,6 +95,22 @@ function toProductShape(row: ProductRow) {
     documentHtsLookup: row.document_hts_lookup ?? null,
     sourceTariffCode: row.source_tariff_code ?? null,
     importOperationId: row.import_operation_id ?? null,
+    isReturnedGoods:
+      row.is_returned_goods == null ? null : Boolean(row.is_returned_goods),
+    documentChapter98HtsCode: row.document_chapter98_hts_code ?? null,
+    chapter98HtsCode: row.chapter98_hts_code ?? null,
+    chapter98ValidationStatus: row.chapter98_validation_status ?? null,
+    returnedGoodsStatus: row.returned_goods_status ?? null,
+    returnReason: row.return_reason ?? null,
+    originalExportDate: row.original_export_date ?? null,
+    returnDate: row.return_date ?? null,
+    countryOfExport: row.country_of_export ?? null,
+    returnedGoodsEvidenceJson: row.returned_goods_evidence_json ?? null,
+    chapter98EligibilityStatus: row.chapter98_eligibility_status ?? null,
+    chapter98ReviewNotes: row.chapter98_review_notes ?? null,
+    chapter98ApprovalMethod: row.chapter98_approval_method ?? null,
+    chapter98HtsEdition: row.chapter98_hts_edition ?? null,
+    chapter98MappingJson: row.chapter98_mapping_json ?? null,
     unitPriceDerived: Boolean(row.unit_price_derived),
     skuGenerated: Boolean(row.sku_generated),
     sourceOriginalName: null,

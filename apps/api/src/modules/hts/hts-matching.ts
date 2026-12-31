@@ -1307,6 +1307,14 @@ export function rankHtsCandidates(input: {
     ) {
       continue;
     }
+    if (
+      row.normalizedCode.startsWith("98") &&
+      !/returned|9801|chapter 98|special classification/.test(
+        normalizeSearchText(queryText),
+      )
+    ) {
+      continue;
+    }
 
     let overlap = 0;
     let distinctiveOverlap = 0;

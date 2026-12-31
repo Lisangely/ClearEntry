@@ -8,6 +8,13 @@ import {
 } from "./compliance-report.service";
 import { buildComplianceReportExcel } from "./excel-export";
 import { buildComplianceReportPdf } from "./pdf-export";
+import {
+  buildCommercialInvoiceExcel,
+  buildCommercialInvoicePdf,
+  commercialInvoiceExportWarnings,
+} from "./commercial-invoice-export";
+import { createProductsService } from "../products/products.service";
+import { createShipmentsService } from "../shipments/shipments.service";
 
 export function createReportsRoutes(
   service: ReturnType<typeof createComplianceReportService> = defaultComplianceReportService,
@@ -67,6 +74,53 @@ export function createReportsRoutes(
         "Content-Type":
           "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         "Content-Disposition": `attachment; filename="${filename}"`,
+      },
+    });
+  });
+
+  routes.get("/shipments/:shipmentId/commercial-invoice.xlsx", async (context) => {
+    const shipmentId = context.req.param("shipmentId");
+    const shipment = await createShipmentsService().getById(shipmentId);
+    const products = await createProductsService().list(shipmentId, {});
+    const input = {
+      shipmentReference: shipment.reference,
+      companyName: shipment.company.name,
+      currency: shipment.currency,
+      containsReturnedGoods: Boolean(shipment.containsReturnedGoods),
+      products: products.data,
+    };
+    const excel = buildCommercialInvoiceExcel(input);
+    const warnings = commercialInvoiceExportWarnings(input);
+    return new Response(new Uint8Array(excel), {
+      status: 200,
+      headers: {
+        "Content-Type":
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "Content-Disposition": `attachment; filename="commercial-invoice-${shipment.reference}.xlsx"`,
+        "X-ClearEntry-Review-Warnings": String(warnings.length),
+      },
+    });
+  });
+
+  routes.get("/shipments/:shipmentId/commercial-invoice.pdf", async (context) => {
+    const shipmentId = context.req.param("shipmentId");
+    const shipment = await createShipmentsService().getById(shipmentId);
+    const products = await createProductsService().list(shipmentId, {});
+    const input = {
+      shipmentReference: shipment.reference,
+      companyName: shipment.company.name,
+      currency: shipment.currency,
+      containsReturnedGoods: Boolean(shipment.containsReturnedGoods),
+      products: products.data,
+    };
+    const pdf = await buildCommercialInvoicePdf(input);
+    const warnings = commercialInvoiceExportWarnings(input);
+    return new Response(new Uint8Array(pdf), {
+      status: 200,
+      headers: {
+        "Content-Type": "application/pdf",
+        "Content-Disposition": `attachment; filename="commercial-invoice-${shipment.reference}.pdf"`,
+        "X-ClearEntry-Review-Warnings": String(warnings.length),
       },
     });
   });

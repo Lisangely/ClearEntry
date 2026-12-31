@@ -226,6 +226,11 @@ export function createProductsService(database: Database = defaultDb) {
           assignedHtsValidation.scheduleValidationBackground(created.productId);
         }
         await scheduleProductClassificationAfterSave(created.productId, database);
+        void import("../hts/returned-goods.service")
+          .then(({ scheduleReturnedGoodsClassification }) =>
+            scheduleReturnedGoodsClassification(created.productId, database),
+          )
+          .catch(() => undefined);
         return { data: created.data, meta: created.meta };
       }
 
@@ -279,6 +284,11 @@ export function createProductsService(database: Database = defaultDb) {
       }
 
       await scheduleProductClassificationAfterSave(id, database);
+      void import("../hts/returned-goods.service")
+        .then(({ scheduleReturnedGoodsClassification }) =>
+          scheduleReturnedGoodsClassification(id, database),
+        )
+        .catch(() => undefined);
 
       const meta = await getShipmentProductTotals(
         database,
@@ -313,6 +323,11 @@ export function createProductsService(database: Database = defaultDb) {
             force: true,
           });
         }
+        void import("../hts/returned-goods.service")
+          .then(({ scheduleReturnedGoodsClassification }) =>
+            scheduleReturnedGoodsClassification(id, database),
+          )
+          .catch(() => undefined);
         const shipment = await getShipmentCurrency(
           updated.product.shipmentId,
         );
@@ -423,6 +438,11 @@ export function createProductsService(database: Database = defaultDb) {
           force: true,
         });
       }
+      void import("../hts/returned-goods.service")
+        .then(({ scheduleReturnedGoodsClassification }) =>
+          scheduleReturnedGoodsClassification(id, database),
+        )
+        .catch(() => undefined);
 
       const shipment = await getShipmentCurrency(updated.product.shipmentId);
       await captureProductLearning({

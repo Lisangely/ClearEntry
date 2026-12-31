@@ -1107,6 +1107,7 @@ export function PackingListReviewPage() {
                           <th className="px-2 py-2">Extended Value</th>
                           <th className="px-2 py-2">COO</th>
                           <th className="px-2 py-2">Original HTS Code</th>
+                          <th className="px-2 py-2">Chapter 98 HTS</th>
                           <th className="px-2 py-2">Row Role</th>
                           <th className="px-2 py-2">FDA Reference</th>
                           <th className="px-2 py-2">Source OCR</th>
@@ -1125,6 +1126,7 @@ export function PackingListReviewPage() {
                           <th className="px-2 py-2">Origin</th>
                           <th className="px-2 py-2">Excel Row</th>
                           <th className="px-2 py-2">Original HTS Code</th>
+                          <th className="px-2 py-2">Chapter 98 HTS</th>
                           <th className="px-2 py-2">Row Role</th>
                           <th className="px-2 py-2" />
                         </>
@@ -1312,6 +1314,19 @@ export function PackingListReviewPage() {
                                   ) : null}
                                 </div>
                               ) : null}
+                            </td>
+                            <td className="px-2 py-2">
+                              <Input
+                                aria-label="Chapter 98 HTS"
+                                value={line.chapter98HtsCode ?? ""}
+                                disabled={!canEdit}
+                                onChange={(event) =>
+                                  updateLine(line.lineKey, {
+                                    chapter98HtsCode: event.target.value || null,
+                                  })
+                                }
+                                className="min-w-32 font-mono"
+                              />
                             </td>
                             <td className="px-2 py-2 text-xs">
                               {line.rowRole ?? "product"}
@@ -1535,6 +1550,19 @@ export function PackingListReviewPage() {
                           {!line.documentHtsCode ? (
                             <p className="text-[11px] text-amber-700">Missing</p>
                           ) : null}
+                        </td>
+                        <td className="px-2 py-2">
+                          <Input
+                            aria-label="Chapter 98 HTS"
+                            value={line.chapter98HtsCode ?? ""}
+                            disabled={!canEdit}
+                            onChange={(event) =>
+                              updateLine(line.lineKey, {
+                                chapter98HtsCode: event.target.value || null,
+                              })
+                            }
+                            className="min-w-32 font-mono"
+                          />
                         </td>
                         <td className="px-2 py-2 text-xs">
                           {line.rowRole ?? "product"}

@@ -21,6 +21,10 @@ export {
   learningRejectedScopes,
 } from "./schema/learning-layout";
 export { products } from "./schema/products";
+export {
+  chapter98ClassificationHistory,
+  chapter98CompanyReferences,
+} from "./schema/chapter98-returned-goods";
 export { documents } from "./schema/documents";
 export { documentExtractions } from "./schema/document-extractions";
 export { documentOcrPages } from "./schema/document-ocr-pages";

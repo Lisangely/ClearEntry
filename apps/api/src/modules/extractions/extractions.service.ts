@@ -1278,6 +1278,19 @@ export function createExtractionsService(options?: {
       ]);
 
       await prepareImportedProductClassification(importedProductIds, database);
+      try {
+        const { applyExtractedChapter98Codes } = await import(
+          "../hts/returned-goods.service"
+        );
+        await applyExtractedChapter98Codes(
+          shipment.id,
+          existing.extraction.id,
+          linesToImport,
+          database,
+        );
+      } catch {
+        // Regular invoice import must succeed if Chapter 98 persistence fails.
+      }
 
       schedulePostImportBackground(importedProductIds, {
         screenProductsByIds: (ids) => compliance.screenProductsByIds(ids),
@@ -1724,6 +1737,19 @@ export function createExtractionsService(options?: {
       ]);
 
       await prepareImportedProductClassification(importedProductIds, database);
+      try {
+        const { applyExtractedChapter98Codes } = await import(
+          "../hts/returned-goods.service"
+        );
+        await applyExtractedChapter98Codes(
+          existing.extraction.shipmentId,
+          existing.extraction.id,
+          linesToImport,
+          database,
+        );
+      } catch {
+        // Regular packing-list import must succeed if Chapter 98 persistence fails.
+      }
 
       schedulePostImportBackground(importedProductIds, {
         screenProductsByIds: (ids) => compliance.screenProductsByIds(ids),
